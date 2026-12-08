@@ -1,0 +1,133 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { hasRole, logout, session } from '@/stores/session'
+import ToastHost from '@/components/ToastHost.vue'
+import { toastError } from '@/stores/toast'
+
+const route = useRoute()
+const router = useRouter()
+
+const showShell = computed(() => route.name !== 'login')
+
+const navGroups = computed(() => {
+  const groups: { label: string; items: { label: string; to: string; active: boolean }[] }[] = []
+  const path = route.path
+  groups.push({
+    label: '通用',
+    items: [
+      { label: '首页', to: '/', active: path === '/' },
+      { label: '标注指南', to: '/guide', active: path.startsWith('/guide') }
+    ]
+  })
+  const formal: { label: string; to: string; active: boolean }[] = []
+  if (hasRole('CREATOR')) {
+    formal.push({ label: '文书与任务', to: '/documents', active: path.startsWith('/documents') })
+  }
+  formal.push({ label: '我的任务', to: '/tasks', active: path === '/tasks' })
+  if (hasRole('ANNOTATOR')) {
+    const taskId = currentTaskId()
+    if (taskId) {
+      formal.push({
+        label: '标注工作台',
+        to: `/tasks/${taskId}/workbench`,
+        active: path.endsWith('/workbench')
+      })
+    }
+  }
+  if (hasRole('ADJUDICATOR')) {
+    const taskId = currentTaskId()
+    if (taskId) {
+      formal.push({
+        label: '裁定工作台',
+        to: `/tasks/${taskId}/adjudication`,
+        active: path.endsWith('/adjudication')
+      })
+    }
+  }
+  if (formal.length > 0) {
+    groups.push({ label: '正式标注', items: formal })
+  }
+  groups.push({
+    label: '教学辅助',
+    items: [
+      { label: 'DEMO 示范', to: '/demo', active: path.startsWith('/demo') },
+      { label: '教学活动', to: '/activities', active: path.startsWith('/activities') || path.startsWith('/attempt') }
+    ]
+  })
+  if (hasRole('ADMIN')) {
+    groups.push({
+      label: '系统管理',
+      items: [
+        { label: '用户与角色', to: '/admin/users', active: path.startsWith('/admin/users') },
+        { label: '指南版本', to: '/admin/guides', active: path.startsWith('/admin/guides') },
+        { label: '一致性口径', to: '/admin/metrics', active: path.startsWith('/admin/metrics') }
+      ]
+    })
+  }
+  return groups
+})
+
+function currentTaskId(): string | null {
+  const id = route.params.id
+  return typeof id === 'string' ? id : null
+}
+
+async function doLogout() {
+  try {
+    await logout()
+    await router.push('/login')
+  } catch (error) {
+    toastError('退出失败，请重试')
+  }
+}
+</script>
+
+<template>
+  <div class="app-shell">
+    <template v-if="showShell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">法</div>
+          <div class="brand-text">
+            <b>法律论证标注与教学支持系统</b>
+            <i>Legal Argumentation Annotation &amp; Teaching</i>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span v-if="session.user" class="pill pill-role">
+            {{ session.user.roles.length ? session.user.roles.join(' / ') : '普通用户（无业务角色）' }}
+          </span>
+          <div v-if="session.user" class="user-chip">
+            <b>{{ session.user.displayName }}</b>
+            <em>{{ session.user.loginName }}</em>
+          </div>
+          <button class="btn btn-ghost sm" @click="doLogout">退出登录</button>
+        </div>
+      </header>
+
+      <nav class="navbar">
+        <template v-for="group in navGroups" :key="group.label">
+          <span class="nav-group">{{ group.label }}</span>
+          <router-link
+            v-for="item in group.items"
+            :key="item.to"
+            class="nav-item"
+            :class="{ active: item.active }"
+            :to="item.to"
+          >
+            {{ item.label }}
+          </router-link>
+        </template>
+      </nav>
+    </template>
+
+    <router-view v-slot="{ Component }">
+      <main class="main" :class="{ narrow: route.name === 'login' }">
+        <component :is="Component" />
+      </main>
+    </router-view>
+
+    <ToastHost />
+  </div>
+</template>

@@ -1,0 +1,85 @@
+# ============================================================================
+# 一键启动：PostgreSQL + Spring Boot 后端 + Nginx 静态前端
+#   docker compose up -d --build
+#   浏览器访问 http://localhost:${LAWARG_WEB_PORT:-8080}
+# ============================================================================
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: lawarg-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${LAWARG_DB_NAME:-lawarg}
+      POSTGRES_USER: ${LAWARG_DB_USER:-lawarg}
+      POSTGRES_PASSWORD: ${LAWARG_DB_PASSWORD:-changeme_local_dev}
+      TZ: Asia/Shanghai
+    ports:
+      - "${LAWARG_DB_PORT:-5432}:5432"
+    volumes:
+      - lawarg-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LAWARG_DB_USER:-lawarg} -d ${LAWARG_DB_NAME:-lawarg}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - lawarg
+
+  backend:
+    build:
+      context: ./backend
+    container_name: lawarg-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      LAWARG_DB_URL: jdbc:postgresql://db:5432/${LAWARG_DB_NAME:-lawarg}
+      LAWARG_DB_USER: ${LAWARG_DB_USER:-lawarg}
+      LAWARG_DB_PASSWORD: ${LAWARG_DB_PASSWORD:-changeme_local_dev}
+      LAWARG_DB_POOL: ${LAWARG_DB_POOL:-10}
+      LAWARG_PORT: 8080
+      LAWARG_SESSION_TTL: ${LAWARG_SESSION_TTL:-PT8H}
+      LAWARG_CSRF_SECRET: ${LAWARG_CSRF_SECRET:-local-dev-csrf-secret-change-me}
+      LAWARG_SECURE_COOKIES: ${LAWARG_SECURE_COOKIES:-false}
+      LAWARG_STORAGE_DIR: /app/data/storage
+      LAWARG_MAX_FILE_SIZE: ${LAWARG_MAX_FILE_SIZE:-20MB}
+      LAWARG_SEED_DEMO: ${LAWARG_SEED_DEMO:-true}
+      LAWARG_SEED_PASSWORD: ${LAWARG_SEED_PASSWORD:-demo1234}
+      LAWARG_LOG_LEVEL: ${LAWARG_LOG_LEVEL:-INFO}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${LAWARG_BACKEND_DEBUG_PORT:-8081}:8080"
+    volumes:
+      - lawarg-storage:/app/data/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - lawarg
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: lawarg-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      LAWARG_BACKEND_URL: http://backend:8080
+    ports:
+      - "${LAWARG_WEB_PORT:-8080}:80"
+    networks:
+      - lawarg
+
+volumes:
+  lawarg-db-data:
+  lawarg-storage:
+
+networks:
+  lawarg:
+    driver: bridge

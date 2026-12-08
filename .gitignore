@@ -1,0 +1,30 @@
+# 构建产物
+backend/target/
+frontend/dist/
+frontend/node_modules/
+frontend/.vite/
+
+# 运行数据
+data/
+*.log
+logs/
+
+# 本地环境
+.env
+.env.local
+backend/.env
+frontend/.env.local
+
+# 本地工具与缓存
+.tools/
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# 系统
+Thumbs.db
+.DS_Store

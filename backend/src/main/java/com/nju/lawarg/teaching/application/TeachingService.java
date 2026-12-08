@@ -1,0 +1,574 @@
+package com.nju.lawarg.teaching.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.nju.lawarg.argument.application.RelationValidator;
+import com.nju.lawarg.argument.application.ValidationResult;
+import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.CodePoints;
+import com.nju.lawarg.common.Hashes;
+import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.port.ScopeReadPort;
+import com.nju.lawarg.common.port.UserDirectoryPort;
+import com.nju.lawarg.guide.application.GuideService;
+import com.nju.lawarg.guide.domain.GuideRuleSet;
+import com.nju.lawarg.identity.application.AuthorizationPolicy;
+import com.nju.lawarg.identity.application.CurrentUser;
+import com.nju.lawarg.identity.application.CurrentUserHolder;
+import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
+import com.nju.lawarg.teaching.infrastructure.TeachingRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class TeachingService {
+
+    public record PlanSegment(String key, int startCp, int endCp, String quote) {
+    }
+
+    public record PlanInput(String key, int startCp, int endCp) {
+    }
+
+    public record MemberView(String userId, String displayName, String eligibility, boolean active) {
+    }
+
+    public record ActivityView(String id, String name, String teacherId, String teacherName,
+                               String scopeId, String documentTitle, String documentType,
+                               String guideVersionId, String state, long revision,
+                               String answerKeyId, Integer answerVersion, boolean answerPublished,
+                               List<MemberView> members, List<PlanSegment> segments,
+                               int memberCount, int submittedCount, String myRole) {
+    }
+
+    public record ItemView(String id, String itemKey, String dimension, String expectedValue,
+                           String guideSection, boolean enabled) {
+    }
+
+    public record AnswerKeyView(String id, String activityId, int versionNo, String state,
+                                List<ItemView> items) {
+    }
+
+    public record AttemptView(String activityId, String revision, String state, boolean submitted,
+                              List<PlanSegment> segments, String reasonText,
+                              List<TeachingAttemptPayload.ElementAnswer> elements,
+                              List<TeachingAttemptPayload.RelationAnswer> relationNodes,
+                              List<String> roots, String snapshotId, Integer correct, Integer comparable) {
+    }
+
+    public record FeedbackView(String itemKey, String dimension, String expected, String actual,
+                               Boolean correct, String difference, String guideRef) {
+    }
+
+    public record SummaryRow(String learnerId, String displayName, String state, Integer correct,
+                             Integer comparable) {
+    }
+
+    public record SummaryView(String activityId, String activityName, int memberCount,
+                              int submittedCount, List<SummaryRow> rows, String note) {
+    }
+
+    private final AuthorizationPolicy auth;
+    private final UserDirectoryPort users;
+    private final ScopeReadPort scopes;
+    private final GuideService guides;
+    private final TeachingRepository repository;
+    private final RelationValidator validator;
+    private final AnswerComparator comparator;
+
+    public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users,
+                           ScopeReadPort scopes, GuideService guides, TeachingRepository repository,
+                           RelationValidator validator, AnswerComparator comparator) {
+        this.auth = auth;
+        this.users = users;
+        this.scopes = scopes;
+        this.guides = guides;
+        this.repository = repository;
+        this.validator = validator;
+        this.comparator = comparator;
+    }
+
+    // ------------------------------------------------------------ 活动
+
+    @Transactional
+    public ActivityView create(String name, UUID scopeId, UUID guideVersionId, List<PlanInput> plan,
+                               List<UUID> memberIds) {
+        CurrentUser teacher = auth.requireRole(com.nju.lawarg.identity.domain.RoleCode.TEACHER);
+        if (name == null || name.isBlank()) {
+            throw ApiException.invalid("INVALID_ACTIVITY_NAME", "活动名称不能为空");
+        }
+        ScopeReadPort.ScopeView scope = scopes.scope(scopeId);
+        GuideRuleSet guide = guides.ruleSet(guideVersionId);
+        int length = CodePoints.length(scope.reasonText());
+        List<PlanSegment> segments = validatePlan(plan, scope, length);
+
+        UUID activityId = UUID.randomUUID();
+        TeachingRepository.ActivityRow row = new TeachingRepository.ActivityRow(activityId, name.trim(),
+                teacher.userId(), scopeId, guideVersionId, null, "OPEN", 0,
+                Json.write(segments), Instant.now());
+        repository.insertActivity(row);
+        if (memberIds != null) {
+            for (UUID memberId : new java.util.LinkedHashSet<>(memberIds)) {
+                addMemberInternal(activityId, memberId);
+            }
+        }
+        return view(activityId);
+    }
+
+    public List<ActivityView> list() {
+        CurrentUser user = auth.requireAuthenticated();
+        List<UUID> ids = new ArrayList<>();
+        if (user.roles().contains("TEACHER")) {
+            repository.activitiesByTeacher(user.userId()).forEach(a -> ids.add(a.id()));
+        }
+        repository.activitiesForLearner(user.userId()).forEach(a -> {
+            if (!ids.contains(a.id())) {
+                ids.add(a.id());
+            }
+        });
+        return ids.stream().map(this::view).toList();
+    }
+
+    public ActivityView view(UUID activityId) {
+        CurrentUser user = auth.requireAuthenticated();
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        boolean isTeacher = activity.teacherId().equals(user.userId());
+        boolean isMember = repository.activeMember(activityId, user.userId()).isPresent();
+        if (!isTeacher && !isMember) {
+            throw ApiException.notFound("教学活动不存在");
+        }
+        List<MemberView> members = new ArrayList<>();
+        for (var m : repository.members(activityId)) {
+            String name = users.find(m.learnerId())
+                    .map(UserDirectoryPort.UserSummary::displayName).orElse("未知账号");
+            members.add(new MemberView(m.learnerId().toString(), name, m.eligibility(),
+                    m.endedAt() == null));
+        }
+        List<PlanSegment> segments = Json.readList(activity.segmentPlan(), PlanSegment.class);
+        String guideVersionId = activity.guideVersionId().toString();
+        Integer answerVersion = null;
+        boolean answerPublished = false;
+        if (activity.answerKeyId() != null) {
+            var key = repository.findAnswerKey(activity.answerKeyId()).orElse(null);
+            if (key != null) {
+                answerVersion = key.versionNo();
+                answerPublished = "PUBLISHED".equals(key.state());
+            }
+        }
+        int memberCount = (int) members.stream().filter(MemberView::active).count();
+        int submitted = repository.countAttempts(activityId, "SUBMITTED");
+        String myRole = isTeacher ? "TEACHER" : "LEARNER";
+        return new ActivityView(activityId.toString(), activity.name(), activity.teacherId().toString(),
+                users.find(activity.teacherId()).map(UserDirectoryPort.UserSummary::displayName)
+                        .orElse("未知"), activity.scopeId().toString(), scopes.scope(activity.scopeId()).documentTitle(),
+                scopes.scope(activity.scopeId()).documentType(), guideVersionId, activity.state(),
+                activity.revision(), activity.answerKeyId() == null ? null : activity.answerKeyId().toString(),
+                answerVersion, answerPublished, members, segments, memberCount, submitted, myRole);
+    }
+
+    @Transactional
+    public void changeMembers(UUID activityId, List<UUID> add, List<UUID> remove) {
+        CurrentUser user = CurrentUserHolder.require();
+        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+        if (add != null) {
+            for (UUID memberId : new java.util.LinkedHashSet<>(add)) {
+                addMemberInternal(activityId, memberId);
+            }
+        }
+        if (remove != null) {
+            for (UUID memberId : remove) {
+                repository.endMember(activityId, memberId);
+            }
+        }
+    }
+
+    private void addMemberInternal(UUID activityId, UUID userId) {
+        UserDirectoryPort.UserSummary user = users.find(userId)
+                .orElseThrow(() -> ApiException.unprocessable("UNKNOWN_USER", "账号不存在"));
+        if (!user.active()) {
+            throw ApiException.unprocessable("INACTIVE_USER", "账号已停用");
+        }
+        String eligibility;
+        if (user.roles().contains("STUDENT")) {
+            eligibility = "STUDENT";
+        } else if (user.roles().contains("ANNOTATOR")) {
+            // 标注员参加试标需要显式的培训资格，由教师添加即为授予
+            eligibility = "TRAINED_ANNOTATOR";
+        } else {
+            throw ApiException.unprocessable("INELIGIBLE_LEARNER",
+                    user.displayName() + " 不具备学生身份或培训资格");
+        }
+        if (repository.activeMember(activityId, userId).isPresent()) {
+            return;
+        }
+        repository.addMember(activityId, userId, eligibility);
+    }
+
+    // ------------------------------------------------------------ 答案
+
+    public record AnswerItemInput(String itemKey, String dimension, JsonNode expectedValue,
+                                  String guideSection, Boolean enabled) {
+    }
+
+    @Transactional
+    public AnswerKeyView createAnswerKey(UUID activityId, List<AnswerItemInput> items) {
+        CurrentUser teacher = CurrentUserHolder.require();
+        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+        if (items == null || items.isEmpty()) {
+            throw ApiException.unprocessable("EMPTY_ANSWER_KEY", "答案版本至少需要一个题目项");
+        }
+        List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
+        Set<String> keys = new java.util.LinkedHashSet<>();
+        for (PlanSegment s : plan) {
+            keys.add(s.key());
+        }
+        int version = repository.nextAnswerVersion(activityId);
+        UUID keyId = UUID.randomUUID();
+        repository.insertAnswerKey(new TeachingRepository.AnswerKeyRow(keyId, activityId, version,
+                activity.guideVersionId(), "DRAFT", teacher.userId(), Instant.now()));
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (AnswerItemInput item : items) {
+            if (item.itemKey() == null || !seen.add(item.itemKey())) {
+                throw ApiException.unprocessable("DUPLICATE_ITEM", "题目键重复或为空");
+            }
+            if (!List.of("ELEMENT_LABEL", "RELATION_KEY", "RELATION_DIRECTION", "RELATION_MEMBER",
+                    "BOUNDARY").contains(item.dimension())) {
+                throw ApiException.unprocessable("INVALID_DIMENSION", "未知比较维度: " + item.dimension());
+            }
+            if ("ELEMENT_LABEL".equals(item.dimension()) && !keys.contains(item.itemKey())) {
+                throw ApiException.unprocessable("UNKNOWN_ITEM", "题目引用了不存在的片段键: " + item.itemKey());
+            }
+            repository.insertAnswerItem(new TeachingRepository.AnswerItemRow(UUID.randomUUID(), keyId,
+                    item.itemKey(), item.dimension(), Json.write(item.expectedValue()),
+                    item.guideSection() == null ? "" : item.guideSection(),
+                    item.enabled() == null || item.enabled()));
+        }
+        repository.setAnswerKey(activityId, keyId);
+        return answerKeyView(keyId);
+    }
+
+    @Transactional
+    public AnswerKeyView publishAnswerKey(UUID activityId, UUID answerKeyId) {
+        CurrentUser teacher = CurrentUserHolder.require();
+        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+        var key = repository.findAnswerKey(answerKeyId)
+                .orElseThrow(() -> ApiException.notFound("答案版本不存在"));
+        if (!key.activityId().equals(activityId)) {
+            throw ApiException.unprocessable("CROSS_ACTIVITY", "答案版本不属于本活动");
+        }
+        repository.publishAnswerKey(answerKeyId);
+        repository.setAnswerKey(activityId, answerKeyId);
+        return answerKeyView(answerKeyId);
+    }
+
+    public AnswerKeyView answerKey(UUID activityId) {
+        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+        if (activity.answerKeyId() == null) {
+            throw ApiException.notFound("尚未配置标准答案");
+        }
+        return answerKeyView(activity.answerKeyId());
+    }
+
+    private AnswerKeyView answerKeyView(UUID keyId) {
+        var key = repository.findAnswerKey(keyId).orElseThrow(() -> ApiException.notFound("答案版本不存在"));
+        List<ItemView> items = repository.answerItems(keyId).stream()
+                .map(i -> new ItemView(i.id().toString(), i.itemKey(), i.dimension(),
+                        i.expectedValue(), i.guideSection(), i.enabled()))
+                .toList();
+        return new AnswerKeyView(key.id().toString(), key.activityId().toString(), key.versionNo(),
+                key.state(), items);
+    }
+
+    // ------------------------------------------------------------ 试标
+
+    public AttemptView getOwnAttempt(UUID activityId) {
+        CurrentUser user = requireLearner(activityId);
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        var attempt = repository.findAttempt(activityId, user.userId()).orElse(null);
+        List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
+        String reasonText = scopes.scope(activity.scopeId()).reasonText();
+        if (attempt == null) {
+            return new AttemptView(activityId.toString(), "0", "DRAFT", false, plan, reasonText,
+                    List.of(), List.of(), List.of(), null, null, null);
+        }
+        TeachingAttemptPayload payload = Json.read(attempt.payload(), TeachingAttemptPayload.class);
+        Integer correct = null;
+        Integer comparable = null;
+        String snapshotId = null;
+        if ("SUBMITTED".equals(attempt.state())) {
+            var snapshots = repository.snapshotsForAttempt(attempt.id());
+            if (!snapshots.isEmpty()) {
+                snapshotId = snapshots.get(0).id().toString();
+                AnswerComparator.Outcome outcome = outcomeOf(snapshots.get(0));
+                correct = outcome.correct();
+                comparable = outcome.comparable();
+            }
+        }
+        return new AttemptView(activityId.toString(), String.valueOf(attempt.revision()), attempt.state(),
+                "SUBMITTED".equals(attempt.state()), plan, reasonText, payload.elements(),
+                payload.relationNodes(), payload.roots(), snapshotId, correct, comparable);
+    }
+
+    @Transactional
+    public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision) {
+        CurrentUser user = requireLearner(activityId);
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
+        validateAttempt(activity, payload, plan);
+
+        var attempt = repository.lockAttempt(activityId, user.userId()).orElse(null);
+        long currentRevision = attempt == null ? 0 : attempt.revision();
+        if (expectedRevision != currentRevision) {
+            throw ApiException.stale("STALE_REVISION", "试标草稿已在其他终端更新", currentRevision);
+        }
+        if (attempt != null && "SUBMITTED".equals(attempt.state())) {
+            throw ApiException.conflict("ATTEMPT_SUBMITTED", "已提交的试标不可再修改");
+        }
+        String json = Json.write(payload);
+        if (attempt == null) {
+            repository.insertAttempt(UUID.randomUUID(), activityId, user.userId(), json);
+        } else {
+            repository.updateAttempt(attempt.id(), json);
+        }
+        return getOwnAttempt(activityId);
+    }
+
+    @Transactional
+    public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId) {
+        CurrentUser user = requireLearner(activityId);
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        var attempt = repository.lockAttempt(activityId, user.userId())
+                .orElseThrow(() -> ApiException.unprocessable("NO_ATTEMPT", "尚未保存试标草稿"));
+        if (attempt.revision() != revision) {
+            throw ApiException.stale("STALE_REVISION", "试标草稿已更新", attempt.revision());
+        }
+        if ("SUBMITTED".equals(attempt.state())) {
+            return Map.of("attemptId", attempt.id().toString(), "state", "SUBMITTED");
+        }
+        TeachingAttemptPayload payload = Json.read(attempt.payload(), TeachingAttemptPayload.class);
+        List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
+        validateAttempt(activity, payload, plan);
+
+        UUID snapshotId = UUID.randomUUID();
+        String hash = Hashes.sha256(Json.write(payload));
+        UUID keyId = activity.answerKeyId();
+        if (keyId != null) {
+            var key = repository.findAnswerKey(keyId).orElse(null);
+            if (key == null || !"PUBLISHED".equals(key.state())) {
+                keyId = null;
+            }
+        }
+        repository.insertSnapshot(snapshotId, attempt.id(), keyId, Json.write(payload), hash);
+        repository.markAttemptSubmitted(attempt.id());
+
+        if (keyId != null) {
+            var specs = repository.answerItems(keyId).stream()
+                    .map(i -> new AnswerComparator.AnswerItemSpec(i.id().toString(), i.itemKey(),
+                            i.dimension(), i.expectedValue(), i.guideSection(), i.enabled()))
+                    .toList();
+            AnswerComparator.Outcome outcome = comparator.compare(payload, specs);
+            for (var item : outcome.items()) {
+                repository.insertFeedback(UUID.randomUUID(), snapshotId, UUID.fromString(item.itemId()),
+                        Json.write(Map.of("actual", item.actual())), item.correct(), item.difference(),
+                        item.guideRef());
+            }
+        }
+        return Map.of("snapshotId", snapshotId.toString(), "state", "SUBMITTED", "contentHash", hash);
+    }
+
+    // ------------------------------------------------------------ 反馈与汇总
+
+    public List<FeedbackView> feedback(UUID snapshotId) {
+        CurrentUser user = auth.requireAuthenticated();
+        var snapshot = repository.findSnapshot(snapshotId)
+                .orElseThrow(() -> ApiException.notFound("试标提交不存在"));
+        var attempt = repository.findAttemptById(snapshot.attemptId())
+                .orElseThrow(() -> ApiException.notFound("试标记录不存在"));
+        var activity = repository.findActivity(attempt.activityId())
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        boolean owner = attempt.learnerId().equals(user.userId());
+        boolean teacher = activity.teacherId().equals(user.userId());
+        if (!owner && !teacher) {
+            throw ApiException.notFound("试标提交不存在");
+        }
+        Map<UUID, String> itemKeys = new HashMap<>();
+        if (snapshot.answerKeyId() != null) {
+            for (var item : repository.answerItems(snapshot.answerKeyId())) {
+                itemKeys.put(item.id(), item.itemKey() + "|" + item.dimension());
+            }
+        }
+        List<FeedbackView> out = new ArrayList<>();
+        for (var f : repository.feedback(snapshotId)) {
+            String key = itemKeys.getOrDefault(f.answerItemId(), "?");
+            String[] parts = key.split("\\|", 2);
+            String actual = f.actualValue() == null ? "" : Json.readTree(f.actualValue())
+                    .path("actual").asText("");
+            out.add(new FeedbackView(parts[0], parts.length > 1 ? parts[1] : "?",
+                    "", actual, f.isCorrect(), f.difference(), f.guideRef()));
+        }
+        return out;
+    }
+
+    public SummaryView summary(UUID activityId) {
+        CurrentUser teacher = CurrentUserHolder.require();
+        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+        List<SummaryRow> rows = new ArrayList<>();
+        int submitted = 0;
+        for (var member : repository.members(activityId)) {
+            if (member.endedAt() != null) {
+                continue;
+            }
+            String name = users.find(member.learnerId())
+                    .map(UserDirectoryPort.UserSummary::displayName).orElse("未知账号");
+            var attempt = repository.findAttempt(activityId, member.learnerId()).orElse(null);
+            if (attempt == null || !"SUBMITTED".equals(attempt.state())) {
+                rows.add(new SummaryRow(member.learnerId().toString(), name, "NOT_SUBMITTED", null, null));
+                continue;
+            }
+            submitted++;
+            var snapshots = repository.snapshotsForAttempt(attempt.id());
+            if (snapshots.isEmpty()) {
+                rows.add(new SummaryRow(member.learnerId().toString(), name, "SUBMITTED", null, null));
+                continue;
+            }
+            AnswerComparator.Outcome outcome = outcomeOf(snapshots.get(0));
+            rows.add(new SummaryRow(member.learnerId().toString(), name, "SUBMITTED",
+                    outcome.hasScore() ? outcome.correct() : null,
+                    outcome.hasScore() ? outcome.comparable() : null));
+        }
+        String note = activity.answerKeyId() == null
+                ? "该活动尚未配置标准答案，只记录提交状态，不产生成绩。"
+                : "成绩只覆盖该活动实际配置且启用的题目项目，不代表整体法律论证能力测评。";
+        return new SummaryView(activityId.toString(), activity.name(),
+                rows.size(), submitted, rows, note);
+    }
+
+    @Transactional
+    public Map<String, Object> addNote(UUID activityId, String kind, String content,
+                                       List<String> sourceFeedbackIds) {
+        CurrentUser teacher = CurrentUserHolder.require();
+        requireTeacherOwns(activityId);
+        if (!List.of("DIFFICULT_ITEM", "CALIBRATION_SUGGESTION").contains(kind)) {
+            throw ApiException.invalid("INVALID_NOTE_KIND", "笔记类型只能为疑难题目或校准建议");
+        }
+        if (content == null || content.isBlank()) {
+            throw ApiException.invalid("EMPTY_NOTE", "内容不能为空");
+        }
+        UUID id = UUID.randomUUID();
+        repository.insertNote(id, activityId, Json.write(sourceFeedbackIds == null ? List.of()
+                : sourceFeedbackIds), kind, content.trim(), teacher.userId());
+        return Map.of("id", id.toString(), "noteKind", kind);
+    }
+
+    public List<Map<String, Object>> notes(UUID activityId) {
+        requireTeacherOwns(activityId);
+        return repository.notes(activityId);
+    }
+
+    // ------------------------------------------------------------ 校验
+
+    private AnswerComparator.Outcome outcomeOf(TeachingRepository.SnapshotRow snapshot) {
+        if (snapshot.answerKeyId() == null) {
+            return new AnswerComparator.Outcome(List.of(), 0, 0);
+        }
+        var specs = repository.answerItems(snapshot.answerKeyId()).stream()
+                .map(i -> new AnswerComparator.AnswerItemSpec(i.id().toString(), i.itemKey(),
+                        i.dimension(), i.expectedValue(), i.guideSection(), i.enabled()))
+                .toList();
+        return comparator.compare(Json.read(snapshot.payload(), TeachingAttemptPayload.class), specs);
+    }
+
+    private void validateAttempt(TeachingRepository.ActivityRow activity, TeachingAttemptPayload payload,
+                                 List<PlanSegment> plan) {
+        if (payload == null) {
+            throw ApiException.invalid("EMPTY_ATTEMPT", "试标载荷不能为空");
+        }
+        GuideRuleSet guide = guides.ruleSet(activity.guideVersionId());
+        Set<String> keys = new java.util.LinkedHashSet<>();
+        for (PlanSegment s : plan) {
+            keys.add(s.key());
+        }
+        Map<String, String> labels = new LinkedHashMap<>();
+        for (TeachingAttemptPayload.ElementAnswer e : safe(payload.elements())) {
+            if (e.segmentKey() == null || !keys.contains(e.segmentKey())) {
+                throw ApiException.unprocessable("UNKNOWN_SEGMENT", "试标引用了不存在的片段键");
+            }
+            if (e.labelCode() != null && !e.labelCode().isBlank()) {
+                if (!guide.hasLabel(e.labelCode())) {
+                    throw ApiException.unprocessable("UNKNOWN_LABEL", "未知标签: " + e.labelCode());
+                }
+                labels.put(e.segmentKey(), e.labelCode());
+            }
+        }
+        var argumentPayload = comparator.toArgumentPayload(payload);
+        ValidationResult result = validator.validate(argumentPayload, guide, labels, true, true);
+        if (!result.ok()) {
+            throw ApiException.unprocessable("RELATION_INVALID", "试标关系结构校验未通过",
+                    result.errors().stream().map(ValidationResult.Issue::toDetails).toList());
+        }
+    }
+
+    private List<PlanSegment> validatePlan(List<PlanInput> plan, ScopeReadPort.ScopeView scope, int length) {
+        if (plan == null || plan.isEmpty()) {
+            throw ApiException.unprocessable("EMPTY_SEGMENT_PLAN", "教学活动需要固定的片段计划");
+        }
+        List<PlanInput> sorted = new ArrayList<>(plan);
+        sorted.sort(java.util.Comparator.comparingInt(PlanInput::startCp));
+        int expected = 0;
+        List<PlanSegment> segments = new ArrayList<>();
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        for (PlanInput s : sorted) {
+            if (s.key() == null || !keys.add(s.key())) {
+                throw ApiException.unprocessable("DUPLICATE_SEGMENT_KEY", "片段键重复或为空");
+            }
+            if (s.startCp() != expected || s.endCp() <= s.startCp()) {
+                throw ApiException.unprocessable("SEGMENTATION_GAP", "片段计划必须连续覆盖裁判理由文本");
+            }
+            expected = s.endCp();
+            segments.add(new PlanSegment(s.key(), s.startCp(), s.endCp(),
+                    CodePoints.substring(scope.reasonText(), s.startCp(), s.endCp())));
+        }
+        if (expected != length) {
+            throw ApiException.unprocessable("SEGMENTATION_INCOMPLETE", "片段计划未完整覆盖裁判理由文本");
+        }
+        return segments;
+    }
+
+    private CurrentUser requireLearner(UUID activityId) {
+        CurrentUser user = auth.requireAuthenticated();
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        if (activity.teacherId().equals(user.userId())) {
+            return user;
+        }
+        if (repository.activeMember(activityId, user.userId()).isEmpty()) {
+            throw ApiException.forbidden("不是该教学活动的成员");
+        }
+        return user;
+    }
+
+    private TeachingRepository.ActivityRow requireTeacherOwns(UUID activityId) {
+        CurrentUser user = CurrentUserHolder.require();
+        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        if (!activity.teacherId().equals(user.userId())) {
+            throw ApiException.forbidden("只能管理本人负责的教学活动");
+        }
+        return activity;
+    }
+
+    private static <T> List<T> safe(List<T> list) {
+        return list == null ? List.of() : list;
+    }
+}

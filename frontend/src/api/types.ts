@@ -1,0 +1,503 @@
+export type RoleCode = 'ADMIN' | 'CREATOR' | 'ANNOTATOR' | 'ADJUDICATOR' | 'TEACHER' | 'STUDENT'
+
+export interface Me {
+  userId: string
+  loginName: string
+  displayName: string
+  roles: RoleCode[]
+  csrfToken: string
+}
+
+export interface GuideVersion {
+  id: string
+  versionCode: string
+  state: string
+  sourceHash: string
+  effectiveAt?: string
+}
+
+export interface GuideSection {
+  id: string
+  guideVersionId: string
+  sectionKey: string
+  title: string
+  body: string
+  exampleRef?: string
+  ordinal: number
+}
+
+export interface LabelDefinition {
+  id: string
+  guideVersionId: string
+  code: string
+  baseType: string
+  proposition: boolean
+  sectionKey: string
+  definition: string
+}
+
+export interface RuleSet {
+  versionId: string
+  versionCode: string
+  sections: GuideSection[]
+  labels: LabelDefinition[]
+}
+
+export interface MemberView {
+  userId: string
+  displayName: string
+  loginName: string
+  memberKind: string
+  active: boolean
+  assignedAt: string
+}
+
+export interface TaskView {
+  id: string
+  name: string
+  kind: 'FORMAL' | 'DEMO'
+  demoState?: string | null
+  documentType: string
+  documentTitle: string
+  answerPublic: boolean
+  guideVersionId: string
+  guideVersionCode: string
+  scopeId: string
+  scopeStartCp: number
+  scopeEndCp: number
+  reasonLengthCp: number
+  myRole: 'MANAGER' | 'ADJUDICATOR' | 'ANNOTATOR' | 'VIEWER'
+  revision: number
+  activeSegId?: string | null
+  currentFinalId?: string | null
+  unifiedConfirmed: boolean
+  finalExists: boolean
+  annotatorCount: number
+  submittedCount: number
+  pendingReviews: number
+  canAnnotate: boolean
+  canAdjudicate: boolean
+  members: MemberView[]
+  createdAt: string
+}
+
+export interface Span {
+  startCp: number
+  endCp: number
+}
+
+export interface SegmentView {
+  segmentId: string
+  ordinal: number
+  startCp: number
+  endCp: number
+  quote: string
+  labelCode?: string | null
+  propositionText?: string | null
+}
+
+export interface ProposalView {
+  segVersionId?: string | null
+  state: string
+  revision: number
+  spans: { segmentId?: string; ordinal: number; startCp: number; endCp: number; quote: string }[]
+  reasonLengthCp: number
+  reasonText: string
+  warnings: string[]
+}
+
+export interface ProposalSummary {
+  segVersionId: string
+  ownerId: string
+  ownerName: string
+  state: string
+  revision: number
+  segmentCount: number
+  boundaryEnds: number[]
+}
+
+export interface ArgumentArg {
+  segmentId?: string | null
+  relationId?: string | null
+}
+
+export interface RelationNodeInput {
+  id: string
+  kind: 'S' | 'A' | 'J' | 'M' | 'I'
+  args: ArgumentArg[]
+}
+
+export interface ElementInput {
+  segmentId: string
+  labelCode: string | null
+  propositionText?: string | null
+}
+
+export interface ValidationIssue {
+  code: string
+  message: string
+  path?: string
+  objectId?: string
+  guideSection?: string
+}
+
+export interface GraphNode {
+  id: string
+  kind: 'PROP' | 'REL'
+  relation?: string | null
+  label?: string | null
+  x: number
+  y: number
+  width: number
+  height: number
+  relationIds: string[]
+  segmentIds: string[]
+}
+
+export interface GraphEdge {
+  from: string
+  to: string
+  arrow: boolean
+  lateral: boolean
+  relationIds: string[]
+}
+
+export interface GraphView {
+  width: number
+  height: number
+  layered: boolean
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+}
+
+export interface DraftView {
+  segVersionId: string
+  guideVersionId: string
+  revision: number
+  segments: SegmentView[]
+  elements: ElementInput[]
+  relationNodes: RelationNodeInput[]
+  roots: string[]
+  expressions: string[]
+  graph: GraphView
+  graphStatus: string
+  warnings: ValidationIssue[]
+  submitted: boolean
+  validity: string
+  taskRevision: number
+  activeSegVersionId: string
+  staleSegmentation: boolean
+}
+
+export interface TaskProgress {
+  submittedCount: number
+}
+
+export interface ComparisonSubmission {
+  snapshotId: string
+  ownerId: string
+  ownerName: string
+  submittedAt: string
+  elementCount: number
+  relationCount: number
+}
+
+export interface ElementDiff {
+  segmentId: string
+  labelA?: string | null
+  labelB?: string | null
+  kind: string
+}
+
+export interface RelationDiff {
+  kind: string
+  nodeA?: string | null
+  nodeB?: string | null
+  expressionA?: string | null
+  expressionB?: string | null
+  detail: string
+}
+
+export interface BoundaryDiff {
+  kind: string
+  position: number
+  detail: string
+}
+
+export interface DiffReport {
+  sameSegmentation: boolean
+  boundaryDiffs: BoundaryDiff[]
+  elementDiffs: ElementDiff[]
+  relationDiffs: RelationDiff[]
+  totalDifferences: number
+}
+
+export interface ComparisonResult {
+  segVersionId: string
+  submissions: ComparisonSubmission[]
+  differences: { snapshotA: string; snapshotB: string; report: DiffReport }[]
+}
+
+export interface DecisionView {
+  id: string
+  targetKind: string
+  targetKey: string
+  action: string
+  sourceSnapshotId?: string | null
+  sourceItemId?: string | null
+  decidedValue?: string | null
+  reason: string
+  decidedBy: string
+  createdAt: string
+  previousDecisionId?: string | null
+}
+
+export interface SubmissionColumn {
+  snapshotId: string
+  ownerId: string
+  ownerName: string
+  submittedAt: string
+  contentHash: string
+  labels: Record<string, string>
+  expressions: string[]
+  rootNodeIds: string[]
+  valid: boolean
+}
+
+export interface AdjudicationDraft {
+  segVersionId: string
+  guideVersionId: string
+  revision: number
+  graphConfirmed: boolean
+  elements: ElementInput[]
+  relationNodes: RelationNodeInput[]
+  roots: string[]
+  expressions: string[]
+  graph: GraphView
+  warnings: ValidationIssue[]
+  elementSources: Record<string, string>
+  decisions: DecisionView[]
+  submissions: SubmissionColumn[]
+  pendingReviews: number
+  validity: string
+  taskRevision: number
+}
+
+export interface ReviewIssue {
+  id: string
+  taskId: string
+  objectRef: string
+  question: string
+  state: string
+  opinion?: string | null
+  confirmedPerson?: string | null
+  evidence?: string | null
+  recordedBy: string
+  resolvedAt?: string | null
+  createdAt: string
+}
+
+export interface PlanSegment {
+  key: string
+  startCp: number
+  endCp: number
+  quote: string
+}
+
+export interface ActivityMember {
+  userId: string
+  displayName: string
+  eligibility: string
+  active: boolean
+}
+
+export interface ActivityView {
+  id: string
+  name: string
+  teacherId: string
+  teacherName: string
+  scopeId: string
+  documentTitle: string
+  documentType: string
+  guideVersionId: string
+  state: string
+  revision: number
+  answerKeyId?: string | null
+  answerVersion?: number | null
+  answerPublished: boolean
+  members: ActivityMember[]
+  segments: PlanSegment[]
+  memberCount: number
+  submittedCount: number
+  myRole: 'TEACHER' | 'LEARNER'
+}
+
+export interface AnswerItemView {
+  id: string
+  itemKey: string
+  dimension: string
+  expectedValue: string
+  guideSection: string
+  enabled: boolean
+}
+
+export interface AnswerKeyView {
+  id: string
+  activityId: string
+  versionNo: number
+  state: string
+  items: AnswerItemView[]
+}
+
+export interface TrainingElement {
+  segmentKey: string
+  labelCode: string | null
+  propositionText?: string | null
+}
+
+export interface TrainingRelation {
+  id: string
+  kind: string
+  args: { segmentKey?: string | null; relationId?: string | null }[]
+}
+
+export interface AttemptView {
+  activityId: string
+  revision: string
+  state: string
+  submitted: boolean
+  segments: PlanSegment[]
+  reasonText: string
+  elements: TrainingElement[]
+  relationNodes: TrainingRelation[]
+  roots: string[]
+  snapshotId?: string | null
+  correct?: number | null
+  comparable?: number | null
+}
+
+export interface FeedbackView {
+  itemKey: string
+  dimension: string
+  expected: string
+  actual: string
+  correct?: boolean | null
+  difference: string
+  guideRef: string
+}
+
+export interface SummaryRow {
+  learnerId: string
+  displayName: string
+  state: string
+  correct?: number | null
+  comparable?: number | null
+}
+
+export interface SummaryView {
+  activityId: string
+  activityName: string
+  memberCount: number
+  submittedCount: number
+  rows: SummaryRow[]
+  note: string
+}
+
+export interface ResultBundle {
+  result: Record<string, unknown>
+  svg: string
+  graph: GraphView
+  valid: boolean
+  warnings: ValidationIssue[]
+}
+
+export interface ExportResult {
+  exportId: string
+  fileId: string
+  format: string
+  contentHash: string
+  originalName: string
+}
+
+export interface ImportResult {
+  documentId: string
+  revisionId: string
+  title: string
+  documentType: string
+  answerPublic: boolean
+  frozenText: string
+  textLengthCp: number
+  revisionNo: number
+  parseNote: string
+  warnings: string[]
+  candidateStartCp: number
+  candidateEndCp: number
+  candidateBasis: string
+}
+
+export interface MetricDefinition {
+  id: string
+  stage: string
+  unit: string
+  formula: string
+  missingPolicy: string
+  versionCode: string
+  state: string
+  confirmedBy?: string | null
+  confirmedAt?: string | null
+}
+
+export interface MetricView {
+  id: string
+  definitionId: string
+  definitionCode: string
+  value?: string | null
+  numerator?: string | null
+  denominator?: string | null
+  evidence: string
+  inputIds: string[]
+}
+
+export interface AdminUser {
+  id: string
+  loginName: string
+  displayName: string
+  status: string
+  roles: string[]
+  createdAt: string
+}
+
+export interface RoleApplication {
+  id: string
+  userId: string
+  requestedRole: string
+  state: string
+  reason?: string | null
+  decidedBy?: string | null
+  decidedAt?: string | null
+  createdAt: string
+}
+
+export interface CaseMetadata {
+  caseNo?: string | null
+  courtName?: string | null
+  courtLevel?: string | null
+  trialLevel?: string | null
+  judgmentDate?: string | null
+  caseNature?: string | null
+  causeOfAction?: string | null
+  resultType?: string | null
+  caseName?: string | null
+  publicationDate?: string | null
+  caseType?: string | null
+  relatedArticles?: string | null
+  keyPoints?: string | null
+  repositoryNo?: string | null
+  holdingSummary?: string | null
+}
+
+export interface DocumentDetail {
+  document: { id: string; documentType: string; title: string; answerPublic: boolean }
+  revision: { id: string; frozenText: string; revisionNo: number }
+  metadata: CaseMetadata
+}

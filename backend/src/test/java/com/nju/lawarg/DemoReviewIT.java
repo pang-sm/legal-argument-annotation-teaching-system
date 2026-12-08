@@ -1,0 +1,133 @@
+package com.nju.lawarg;
+
+import com.nju.lawarg.support.TestApi;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** DEMO 示范：允许单人准备，但必须经指定审核人人工审核后发布，不适用一致率门槛。 */
+class DemoReviewIT extends SupportFlows {
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview() {
+        String creator = uniqueLogin("demo-creator");
+        String annotator = uniqueLogin("demo-ann");
+        String reviewer = uniqueLogin("demo-reviewer");
+        UUID creatorId = fixtures.user(creator, "CREATOR");
+        UUID annotatorId = fixtures.user(annotator, "ANNOTATOR");
+        UUID reviewerId = fixtures.user(reviewer, "ADJUDICATOR");
+        UUID guideId = fixtures.guide(creatorId);
+        var document = fixtures.document(creatorId, "甲".repeat(60), true);
+
+        TestApi.Session creatorSession = login(creator);
+        ResponseEntity<Map> created = api().post(creatorSession, "/api/v1/tasks", Map.of(
+                "name", "DEMO 单人事先准备",
+                "scopeId", document.scopeId().toString(),
+                "guideVersionId", guideId.toString(),
+                "kind", "DEMO",
+                "annotatorIds", List.of(annotatorId.toString()),
+                "adjudicatorId", reviewerId.toString()), Map.class);
+        assertThat(created.getStatusCode().value()).as(String.valueOf(created.getBody())).isEqualTo(201);
+        UUID taskId = UUID.fromString(String.valueOf(created.getBody().get("id")));
+        assertThat(created.getBody().get("demoState")).isEqualTo("PREPARING");
+
+        List<Map<String, Object>> spans = spans(20, 40, 60);
+        saveProposal(annotator, taskId, spans, 0);
+        saveProposal(annotator, taskId, spans, 1);
+        long revision = ((Number) getProposal(annotator, taskId).get("revision")).longValue();
+        assertThat(submitProposal(annotator, taskId, revision).getStatusCode().value()).isEqualTo(200);
+        String proposalId = String.valueOf(getProposal(annotator, taskId).get("segVersionId"));
+
+        TestApi.Session reviewerSession = login(reviewer);
+        ResponseEntity<Map> unified = confirmUnified(reviewerSession, taskId, List.of(proposalId),
+                spans, UUID.randomUUID());
+        assertThat(unified.getStatusCode().value()).as(String.valueOf(unified.getBody())).isEqualTo(200);
+        UUID segVersionId = UUID.fromString(String.valueOf(unified.getBody().get("unifiedId")));
+
+        Map<String, Object> draft = getDraft(annotator, taskId);
+        List<Map<String, Object>> segments = (List<Map<String, Object>>) draft.get("segments");
+        List<Map<String, Object>> elements = new java.util.ArrayList<>();
+        for (var segment : segments) {
+            elements.add(Map.of("segmentId", segment.get("segmentId"), "labelCode", "SF"));
+        }
+        var saved = saveDraft(annotator, taskId, elements, List.of(), List.of(), 0);
+        assertThat(saved.getStatusCode().value()).as(String.valueOf(saved.getBody())).isEqualTo(200);
+        var submitted = submitAnnotation(annotator, taskId,
+                ((Number) saved.getBody().get("revision")).longValue(), segVersionId);
+        assertThat(submitted.getStatusCode().value()).as(String.valueOf(submitted.getBody())).isEqualTo(200);
+        String snapshotId = String.valueOf(submitted.getBody().get("snapshotId"));
+
+        for (String segmentId : segments.stream().map(s -> String.valueOf(s.get("segmentId"))).toList()) {
+            decide(reviewerSession, taskId, Map.of(
+                    "targetKind", "ELEMENT",
+                    "targetKey", segmentId,
+                    "sourceSnapshotId", snapshotId,
+                    "sourceItemId", segmentId,
+                    "action", "ADOPT",
+                    "reason", "审核采纳示范标注"));
+        }
+        api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/graph-confirmation",
+                Map.of("reason", "审核示范图"), Map.class);
+        Map<String, Object> adjudication = adjudicationDraft(reviewerSession, taskId);
+        ResponseEntity<Map> finalized = finalizeTask(reviewerSession, taskId,
+                ((Number) adjudication.get("revision")).longValue(), true);
+        assertThat(finalized.getStatusCode().value()).as(String.valueOf(finalized.getBody())).isEqualTo(200);
+
+        // 未审核前不能出现在示范列表
+        List<Map<String, Object>> before = api().get(login(annotator), "/api/v1/demo-samples",
+                List.class).getBody();
+        assertThat(before).noneMatch(m -> taskId.toString().equals(m.get("id")));
+
+        ResponseEntity<Map> submittedForReview = api().post(creatorSession,
+                "/api/v1/tasks/" + taskId + "/demo/submit", Map.of(), Map.class);
+        assertThat(submittedForReview.getStatusCode().value()).isEqualTo(200);
+
+        // 未指定审核人不能发布
+        ResponseEntity<Map> forbidden = api().post(login(annotator), "/api/v1/tasks/" + taskId + "/demo/review",
+                Map.of("approve", true, "note", "自审"), Map.class);
+        assertThat(forbidden.getStatusCode().value()).isEqualTo(403);
+
+        ResponseEntity<Map> approved = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
+                Map.of("approve", true, "note", "已人工核对示范答案"), Map.class);
+        assertThat(approved.getStatusCode().value()).isEqualTo(200);
+        assertThat(approved.getBody().get("demoState")).isEqualTo("PUBLISHED");
+
+        List<Map<String, Object>> after = api().get(login(annotator), "/api/v1/demo-samples",
+                List.class).getBody();
+        assertThat(after).extracting(m -> m.get("id")).contains(taskId.toString());
+    }
+
+    @Test
+    void demoCannotBePublishedWithoutFinalResult() {
+        String creator = uniqueLogin("demo2-creator");
+        String annotator = uniqueLogin("demo2-ann");
+        String reviewer = uniqueLogin("demo2-reviewer");
+        UUID creatorId = fixtures.user(creator, "CREATOR");
+        UUID annotatorId = fixtures.user(annotator, "ANNOTATOR");
+        UUID reviewerId = fixtures.user(reviewer, "ADJUDICATOR");
+        UUID guideId = fixtures.guide(creatorId);
+        var document = fixtures.document(creatorId, "乙".repeat(40), true);
+        TestApi.Session creatorSession = login(creator);
+        ResponseEntity<Map> created = api().post(creatorSession, "/api/v1/tasks", Map.of(
+                "name", "DEMO 未完成",
+                "scopeId", document.scopeId().toString(),
+                "guideVersionId", guideId.toString(),
+                "kind", "DEMO",
+                "annotatorIds", List.of(annotatorId.toString()),
+                "adjudicatorId", reviewerId.toString()), Map.class);
+        UUID taskId = UUID.fromString(String.valueOf(created.getBody().get("id")));
+
+        api().post(creatorSession, "/api/v1/tasks/" + taskId + "/demo/submit", Map.of(), Map.class);
+        ResponseEntity<Map> approved = api().post(login(reviewer),
+                "/api/v1/tasks/" + taskId + "/demo/review",
+                Map.of("approve", true, "note", "无最终结果"), Map.class);
+        assertThat(approved.getStatusCode().value()).isEqualTo(409);
+        assertThat(approved.getBody().get("code")).isEqualTo("NO_FINAL_RESULT");
+    }
+}

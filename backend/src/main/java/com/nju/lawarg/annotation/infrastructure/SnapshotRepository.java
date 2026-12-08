@@ -1,0 +1,223 @@
+package com.nju.lawarg.annotation.infrastructure;
+
+import com.nju.lawarg.argument.domain.NormalizedRelations;
+import com.nju.lawarg.common.port.SnapshotReadPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public class SnapshotRepository {
+
+    public record SnapshotRow(UUID id, UUID taskId, UUID ownerId, String sourceKind, UUID segVersionId,
+                              UUID guideVersionId, String contentHash, Instant submittedAt,
+                              Long sourceDraftRevision) {
+    }
+
+    private final JdbcTemplate jdbc;
+
+    public SnapshotRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public void insertSnapshot(UUID id, UUID taskId, UUID ownerId, String sourceKind, UUID segVersionId,
+                               UUID guideVersionId, String contentHash, Long sourceDraftRevision) {
+        jdbc.update("""
+                insert into annotation_snapshot (id, task_id, owner_id, source_kind, seg_version_id,
+                                                 guide_version_id, content_hash, source_draft_revision)
+                values (?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, taskId, ownerId, sourceKind, segVersionId, guideVersionId, contentHash,
+                sourceDraftRevision);
+    }
+
+    public void insertElement(UUID snapshotId, UUID segVersionId, UUID segmentId, String labelCode,
+                              UUID guideVersionId, String propositionText) {
+        jdbc.update("""
+                insert into element_annotation (snapshot_id, seg_version_id, segment_id, label_code,
+                                               guide_version_id, proposition_text)
+                values (?, ?, ?, ?, ?, ?)
+                """, snapshotId, segVersionId, segmentId, labelCode, guideVersionId, propositionText);
+    }
+
+    public void insertRelation(UUID snapshotId, String nodeId, String kind, String canonicalHash) {
+        jdbc.update("insert into relation_expr (snapshot_id, node_id, kind, canonical_hash) "
+                + "values (?, ?, ?, ?)", snapshotId, UUID.fromString(nodeId), kind, canonicalHash);
+    }
+
+    public void insertArgument(UUID snapshotId, String parentId, int index, String segmentId, String childId) {
+        jdbc.update("""
+                insert into relation_argument (snapshot_id, parent_node_id, arg_index, segment_id, child_node_id)
+                values (?, ?, ?, ?, ?)
+                """, snapshotId, UUID.fromString(parentId), index,
+                segmentId == null ? null : UUID.fromString(segmentId),
+                childId == null ? null : UUID.fromString(childId));
+    }
+
+    public void insertRoot(UUID snapshotId, int order, String nodeId) {
+        jdbc.update("insert into relation_root (snapshot_id, root_order, node_id) values (?, ?, ?)",
+                snapshotId, order, UUID.fromString(nodeId));
+    }
+
+    public Optional<SnapshotRow> find(UUID taskId, UUID id) {
+        return jdbc.query("""
+                        select id, task_id, owner_id, source_kind, seg_version_id, guide_version_id,
+                               content_hash, submitted_at, source_draft_revision
+                        from annotation_snapshot where task_id = ? and id = ?
+                        """,
+                (rs, i) -> new SnapshotRow(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("task_id", UUID.class),
+                        rs.getObject("owner_id", UUID.class),
+                        rs.getString("source_kind"),
+                        rs.getObject("seg_version_id", UUID.class),
+                        rs.getObject("guide_version_id", UUID.class),
+                        rs.getString("content_hash"),
+                        rs.getTimestamp("submitted_at").toInstant(),
+                        (Long) rs.getObject("source_draft_revision")),
+                taskId, id).stream().findFirst();
+    }
+
+    public boolean existsPersonal(UUID taskId, UUID ownerId, UUID segVersionId) {
+        Integer n = jdbc.queryForObject("select count(*) from annotation_snapshot where task_id = ? "
+                        + "and owner_id = ? and seg_version_id = ? and source_kind = 'PERSONAL'",
+                Integer.class, taskId, ownerId, segVersionId);
+        return n != null && n > 0;
+    }
+
+    public List<SnapshotRow> personal(UUID taskId, UUID segVersionId) {
+        return jdbc.query("""
+                        select id, task_id, owner_id, source_kind, seg_version_id, guide_version_id,
+                               content_hash, submitted_at, source_draft_revision
+                        from annotation_snapshot
+                        where task_id = ? and seg_version_id = ? and source_kind = 'PERSONAL'
+                        order by submitted_at
+                        """,
+                (rs, i) -> new SnapshotRow(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("task_id", UUID.class),
+                        rs.getObject("owner_id", UUID.class),
+                        rs.getString("source_kind"),
+                        rs.getObject("seg_version_id", UUID.class),
+                        rs.getObject("guide_version_id", UUID.class),
+                        rs.getString("content_hash"),
+                        rs.getTimestamp("submitted_at").toInstant(),
+                        (Long) rs.getObject("source_draft_revision")),
+                taskId, segVersionId);
+    }
+
+    public boolean existsFinal(UUID taskId) {
+        Integer n = jdbc.queryForObject("select count(*) from annotation_snapshot where task_id = ? "
+                + "and source_kind = 'FINAL'", Integer.class, taskId);
+        return n != null && n > 0;
+    }
+
+    public int countSubmittedAnnotators(UUID taskId, UUID segVersionId) {
+        Integer n = jdbc.queryForObject("select count(distinct owner_id) from annotation_snapshot "
+                + "where task_id = ? and seg_version_id = ? and source_kind = 'PERSONAL'",
+                Integer.class, taskId, segVersionId);
+        return n == null ? 0 : n;
+    }
+
+    public SnapshotReadPort.SnapshotView load(UUID taskId, UUID snapshotId) {
+        SnapshotRow row = find(taskId, snapshotId)
+                .orElseThrow(() -> com.nju.lawarg.common.ApiException.notFound("提交不存在"));
+        List<SnapshotReadPort.ElementItem> elements = new ArrayList<>();
+        jdbc.query("select segment_id, label_code, proposition_text from element_annotation "
+                        + "where snapshot_id = ?",
+                rs -> {
+                    elements.add(new SnapshotReadPort.ElementItem(
+                            rs.getObject("segment_id", UUID.class).toString(),
+                            rs.getString("label_code"),
+                            rs.getString("proposition_text")));
+                }, snapshotId);
+
+        Map<UUID, String> kinds = new LinkedHashMap<>();
+        jdbc.query("select node_id, kind from relation_expr where snapshot_id = ?",
+                rs -> {
+                    kinds.put(rs.getObject("node_id", UUID.class), rs.getString("kind"));
+                }, snapshotId);
+
+        Map<UUID, List<SnapshotReadPort.ArgumentItem>> args = new LinkedHashMap<>();
+        jdbc.query("select parent_node_id, arg_index, segment_id, child_node_id from relation_argument "
+                        + "where snapshot_id = ? order by parent_node_id, arg_index",
+                rs -> {
+                    UUID parent = rs.getObject("parent_node_id", UUID.class);
+                    UUID segment = rs.getObject("segment_id", UUID.class);
+                    UUID child = rs.getObject("child_node_id", UUID.class);
+                    args.computeIfAbsent(parent, k -> new ArrayList<>())
+                            .add(new SnapshotReadPort.ArgumentItem(rs.getInt("arg_index"),
+                                    segment != null ? segment.toString() : child.toString(),
+                                    child != null));
+                }, snapshotId);
+
+        List<SnapshotReadPort.RelationItem> relations = new ArrayList<>();
+        for (var entry : kinds.entrySet()) {
+            relations.add(new SnapshotReadPort.RelationItem(entry.getKey().toString(), entry.getValue(),
+                    args.getOrDefault(entry.getKey(), List.of())));
+        }
+        List<String> roots = new ArrayList<>();
+        jdbc.query("select node_id from relation_root where snapshot_id = ? order by root_order",
+                rs -> {
+                    roots.add(rs.getObject("node_id", UUID.class).toString());
+                }, snapshotId);
+
+        boolean valid = currentValidity("ANNOTATION_SNAPSHOT", snapshotId) != "STALE";
+        return new SnapshotReadPort.SnapshotView(row.id(), row.taskId(), row.ownerId(), row.sourceKind(),
+                row.segVersionId(), row.guideVersionId(), row.contentHash(), row.submittedAt(),
+                elements, relations, roots, valid);
+    }
+
+    private String currentValidity(String objectKind, UUID objectId) {
+        List<String> states = jdbc.queryForList("select state from version_validity "
+                        + "where object_kind = ? and object_id = ? order by created_at desc limit 1",
+                String.class, objectKind, objectId);
+        return states.isEmpty() ? "VALID" : states.get(0);
+    }
+
+    public List<Integer> segmentEnds(UUID segVersionId) {
+        return jdbc.queryForList("select end_cp from segment where seg_version_id = ? order by ordinal",
+                Integer.class, segVersionId);
+    }
+
+    /** 写入快照时把规范关系同时落成关系表、参数表与根表。 */
+    public void insertNormalized(UUID snapshotId, UUID segVersionId, UUID guideVersionId,
+                                 List<SnapshotReadPort.ElementItem> elements,
+                                 NormalizedRelations relations) {
+        for (var e : elements) {
+            insertElement(snapshotId, segVersionId, UUID.fromString(e.segmentId()), e.labelCode(),
+                    guideVersionId, e.propositionText());
+        }
+        for (var node : relations.nodes()) {
+            // canonical_hash 保存规范键的摘要；完整可读结构保留在载荷与导出 JSON 中
+            insertRelation(snapshotId, node.nodeId(), node.kind().name(),
+                    com.nju.lawarg.common.Hashes.sha256(node.canonicalKey()));
+        }
+        for (var node : relations.nodes()) {
+            int index = 0;
+            for (var arg : node.args()) {
+                if (arg instanceof NormalizedRelations.SegmentArg segment) {
+                    insertArgument(snapshotId, node.nodeId(), index++, segment.segmentId(), null);
+                } else if (arg instanceof NormalizedRelations.NodeArg child) {
+                    insertArgument(snapshotId, node.nodeId(), index++, null, child.nodeId());
+                }
+            }
+        }
+        int order = 0;
+        for (String root : relations.roots()) {
+            insertRoot(snapshotId, order++, root);
+        }
+    }
+
+    public Optional<UUID> currentFinal(UUID taskId) {
+        List<UUID> rows = jdbc.queryForList("select id from annotation_snapshot where task_id = ? "
+                + "and source_kind = 'FINAL' order by submitted_at desc limit 1", UUID.class, taskId);
+        return rows.stream().findFirst();
+    }
+}

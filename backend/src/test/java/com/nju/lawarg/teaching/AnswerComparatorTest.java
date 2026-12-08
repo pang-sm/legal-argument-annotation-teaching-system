@@ -1,0 +1,82 @@
+package com.nju.lawarg.teaching;
+
+import com.nju.lawarg.teaching.application.AnswerComparator;
+import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class AnswerComparatorTest {
+
+    private final AnswerComparator comparator = new AnswerComparator();
+
+    private static TeachingAttemptPayload attempt(List<TeachingAttemptPayload.ElementAnswer> elements,
+                                                  List<TeachingAttemptPayload.RelationAnswer> relations,
+                                                  List<String> roots) {
+        return new TeachingAttemptPayload("1.0", elements, relations, roots);
+    }
+
+    @Test
+    void comparesEnabledElementItemsOnly() {
+        var payload = attempt(List.of(
+                new TeachingAttemptPayload.ElementAnswer("S1", "SF", null),
+                new TeachingAttemptPayload.ElementAnswer("S2", "GM-L", null)),
+                List.of(), List.of());
+        var outcome = comparator.compare(payload, List.of(
+                new AnswerComparator.AnswerItemSpec("i1", "S1", "ELEMENT_LABEL",
+                        "{\"labelCode\":\"SF\"}", "§4.2", true),
+                new AnswerComparator.AnswerItemSpec("i2", "S2", "ELEMENT_LABEL",
+                        "{\"labelCode\":\"SM\"}", "§4.2", true),
+                new AnswerComparator.AnswerItemSpec("i3", "S2", "ELEMENT_LABEL",
+                        "{\"labelCode\":\"GM-L\"}", "§4.2", false)));
+        assertThat(outcome.comparable()).isEqualTo(2);
+        assertThat(outcome.correct()).isEqualTo(1);
+        assertThat(outcome.items()).extracting(AnswerComparator.ItemOutcome::correct)
+                .containsExactly(true, false);
+    }
+
+    @Test
+    void comparesRelationCanonicalKeysAndDirection() {
+        String relId = java.util.UUID.randomUUID().toString();
+        var payload = attempt(List.of(
+                new TeachingAttemptPayload.ElementAnswer("S1", "SF", null),
+                new TeachingAttemptPayload.ElementAnswer("S2", "SM", null)),
+                List.of(new TeachingAttemptPayload.RelationAnswer(relId, "S",
+                        List.of(new TeachingAttemptPayload.Arg("S1", null),
+                                new TeachingAttemptPayload.Arg("S2", null)))),
+                List.of(relId));
+        var outcome = comparator.compare(payload, List.of(
+                new AnswerComparator.AnswerItemSpec("i1", "rel", "RELATION_KEY",
+                        "{\"canonicalKey\":\"S(P:S1,P:S2)\"}", "§5.1.1", true),
+                new AnswerComparator.AnswerItemSpec("i2", "rel", "RELATION_KEY",
+                        "{\"canonicalKey\":\"S(P:S2,P:S1)\"}", "§5.1.1", true)));
+        assertThat(outcome.correct()).isEqualTo(1);
+        assertThat(outcome.items().get(0).correct()).isTrue();
+        assertThat(outcome.items().get(1).correct()).isFalse();
+    }
+
+    @Test
+    void noConfiguredItemsProducesNoScore() {
+        var outcome = comparator.compare(attempt(List.of(), List.of(), List.of()), List.of());
+        assertThat(outcome.hasScore()).isFalse();
+        assertThat(outcome.comparable()).isZero();
+    }
+
+    @Test
+    void jointMembershipIsOrderInsensitive() {
+        String relId = java.util.UUID.randomUUID().toString();
+        var payload = attempt(List.of(
+                new TeachingAttemptPayload.ElementAnswer("S2", "SF", null),
+                new TeachingAttemptPayload.ElementAnswer("S1", "SM", null)),
+                List.of(new TeachingAttemptPayload.RelationAnswer(relId, "J",
+                        List.of(new TeachingAttemptPayload.Arg("S2", null),
+                                new TeachingAttemptPayload.Arg("S1", null)))),
+                List.of(relId));
+        var outcome = comparator.compare(payload, List.of(
+                new AnswerComparator.AnswerItemSpec("i1", "rel", "RELATION_KEY",
+                        "{\"canonicalKey\":\"J(P:S1,P:S2)\"}", "§5.1.2", true)));
+        assertThat(outcome.correct()).isEqualTo(1);
+    }
+}

@@ -1,0 +1,400 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { api, errorMessage } from '@/api/client'
+import type { CaseMetadata, GuideVersion, ImportResult, TaskView } from '@/api/types'
+import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { sliceCp } from '@/utils/codepoints'
+
+interface DirectoryUser {
+  id: string
+  loginName: string
+  displayName: string
+  roles: string[]
+}
+
+const router = useRouter()
+
+const form = reactive({
+  documentType: 'ORDINARY',
+  title: '',
+  answerPublic: false,
+  text: '',
+  file: null as File | null
+})
+const metadata = reactive<CaseMetadata>({})
+const busy = ref(false)
+const imported = ref<ImportResult | null>(null)
+const scopeStart = ref(0)
+const scopeEnd = ref(0)
+const scopeId = ref<string | null>(null)
+
+const guideVersions = ref<GuideVersion[]>([])
+const annotators = ref<DirectoryUser[]>([])
+const adjudicators = ref<DirectoryUser[]>([])
+const myDocuments = ref<{ id: string; title: string; documentType: string; answerPublic: boolean }[]>([])
+
+const taskForm = reactive({
+  name: '',
+  guideVersionId: '',
+  kind: 'FORMAL',
+  annotatorIds: [] as string[],
+  adjudicatorId: ''
+})
+
+const reasonPreview = computed(() => {
+  if (!imported.value) return ''
+  return sliceCp(imported.value.frozenText, scopeStart.value, scopeEnd.value)
+})
+
+const canFormal = computed(() => imported.value !== null && !imported.value.answerPublic)
+
+const canCreate = computed(() => {
+  if (!scopeId.value || !taskForm.guideVersionId || !taskForm.adjudicatorId) return false
+  if (taskForm.kind === 'FORMAL') {
+    return taskForm.annotatorIds.length >= 2 && !taskForm.annotatorIds.includes(taskForm.adjudicatorId)
+  }
+  return taskForm.annotatorIds.length >= 1
+})
+
+function onFileChange(event: Event) {
+  const target = event.target as HTMLInputElement
+  form.file = target.files?.[0] ?? null
+  if (form.file && !form.title) {
+    form.title = form.file.name.replace(/\.[^.]+$/, '')
+  }
+}
+
+function metadataPayload(): string {
+  return JSON.stringify(metadata)
+}
+
+async function doImport() {
+  busy.value = true
+  try {
+    const data = new FormData()
+    data.append('documentType', form.documentType)
+    data.append('title', form.title || '未命名文书')
+    data.append('answerPublic', String(form.answerPublic))
+    data.append('metadata', metadataPayload())
+    if (form.file) {
+      data.append('file', form.file)
+    } else if (form.text.trim()) {
+      data.append('text', form.text)
+    } else {
+      toastWarn('请上传文件或粘贴文书正文')
+      return
+    }
+    const result = await api.form<ImportResult>('/documents/import', data)
+    imported.value = result
+    scopeStart.value = result.candidateStartCp
+    scopeEnd.value = result.candidateEndCp
+    scopeId.value = null
+    taskForm.name = result.title + ' 标注任务'
+    taskForm.kind = result.answerPublic ? 'DEMO' : 'FORMAL'
+    if (result.warnings.length) {
+      toastWarn('文书已导入，但范围识别存在提示，请人工确认边界')
+    } else {
+      toastOk('文书已导入，请确认裁判理由范围')
+    }
+    await loadDocuments()
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function confirmScope() {
+  if (!imported.value) return
+  busy.value = true
+  try {
+    const scope = await api.post<{ id: string }>(`/documents/${imported.value.documentId}/scopes`, {
+      revisionId: imported.value.revisionId,
+      startCp: scopeStart.value,
+      endCp: scopeEnd.value
+    })
+    scopeId.value = scope.id
+    toastOk('裁判理由范围已确认，可以创建任务')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function createTask() {
+  busy.value = true
+  try {
+    const task = await api.post<TaskView>('/tasks', {
+      name: taskForm.name,
+      scopeId: scopeId.value,
+      guideVersionId: taskForm.guideVersionId,
+      kind: taskForm.kind,
+      annotatorIds: taskForm.annotatorIds,
+      adjudicatorId: taskForm.adjudicatorId
+    })
+    toastOk('任务已创建')
+    await router.push(`/tasks/${task.id}/result`)
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadDocuments() {
+  try {
+    const data = await api.get<{ items: { id: string; title: string; documentType: string; answerPublic: boolean }[] }>(
+      '/documents/mine'
+    )
+    myDocuments.value = data.items
+  } catch {
+    myDocuments.value = []
+  }
+}
+
+async function loadOptions() {
+  try {
+    guideVersions.value = await api.get<GuideVersion[]>('/guides')
+    const active = guideVersions.value.find((v) => v.state === 'ACTIVE')
+    taskForm.guideVersionId = active?.id ?? guideVersions.value[0]?.id ?? ''
+    annotators.value = await api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
+    adjudicators.value = await api.get<DirectoryUser[]>('/directory/users?role=ADJUDICATOR')
+  } catch (e) {
+    toastError(errorMessage(e))
+  }
+}
+
+function toggleAnnotator(id: string) {
+  const index = taskForm.annotatorIds.indexOf(id)
+  if (index >= 0) {
+    taskForm.annotatorIds.splice(index, 1)
+  } else {
+    taskForm.annotatorIds.push(id)
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([loadOptions(), loadDocuments()])
+})
+</script>
+
+<template>
+  <div class="page-head">
+    <h1>文书与任务</h1>
+    <p>
+      支持 TXT、DOCX 与含文本层的 PDF；扫描件 PDF 仅保留文件并提示无法抽取文本，系统不提供 OCR。
+      自动识别只给出裁判理由范围候选，必须由创建者人工确认。
+    </p>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head"><h2>① 导入文书</h2></div>
+      <div class="card-body">
+        <div class="form-grid">
+          <label class="fld">
+            文书类别
+            <select v-model="form.documentType">
+              <option value="ORDINARY">普通裁判文书</option>
+              <option value="GUIDING">指导性案例</option>
+              <option value="REFERENCE">参考案例</option>
+            </select>
+          </label>
+          <label class="fld">
+            标题
+            <input v-model="form.title" placeholder="用于任务列表展示" />
+          </label>
+        </div>
+
+        <label class="fld">
+          上传文件
+          <input type="file" accept=".txt,.docx,.pdf" @change="onFileChange" />
+        </label>
+        <label class="fld">
+          或粘贴正文
+          <textarea v-model="form.text" rows="6" placeholder="也可以直接粘贴裁判文书正文"></textarea>
+        </label>
+
+        <label class="chk">
+          <input v-model="form.answerPublic" type="checkbox" />
+          该案例已公开完整标准答案（只能用于 DEMO 示范与教学试标，不能建立正式盲标任务）
+        </label>
+
+        <h4 class="mt">案件信息（可选，未填保留为空，不推测补全）</h4>
+        <div v-if="form.documentType === 'ORDINARY'" class="form-grid">
+          <label class="fld">案号<input v-model="metadata.caseNo" /></label>
+          <label class="fld">裁判法院<input v-model="metadata.courtName" /></label>
+          <label class="fld">
+            法院层级
+            <select v-model="metadata.courtLevel">
+              <option value="">未填写</option>
+              <option value="基层">基层</option>
+              <option value="中级">中级</option>
+              <option value="高级">高级</option>
+              <option value="最高">最高</option>
+            </select>
+          </label>
+          <label class="fld">
+            审级
+            <select v-model="metadata.trialLevel">
+              <option value="">未填写</option>
+              <option value="一审">一审</option>
+              <option value="二审">二审</option>
+              <option value="再审">再审</option>
+            </select>
+          </label>
+          <label class="fld">裁判日期<input v-model="metadata.judgmentDate" type="date" /></label>
+          <label class="fld">案件性质<input v-model="metadata.caseNature" placeholder="民事 / 刑事 / 行政" /></label>
+          <label class="fld">案由<input v-model="metadata.causeOfAction" /></label>
+          <label class="fld">裁判结果类型<input v-model="metadata.resultType" placeholder="全部支持 / 部分支持 / 驳回" /></label>
+        </div>
+        <div v-else-if="form.documentType === 'GUIDING'" class="form-grid">
+          <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
+          <label class="fld">发布时间<input v-model="metadata.publicationDate" type="date" /></label>
+          <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
+          <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
+          <label class="fld" style="grid-column: 1 / -1">裁判要点<textarea v-model="metadata.keyPoints" rows="2"></textarea></label>
+        </div>
+        <div v-else class="form-grid">
+          <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
+          <label class="fld">入库编号<input v-model="metadata.repositoryNo" /></label>
+          <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
+          <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
+          <label class="fld" style="grid-column: 1 / -1">裁判要旨<textarea v-model="metadata.holdingSummary" rows="2"></textarea></label>
+        </div>
+
+        <button class="btn btn-primary" :disabled="busy" @click="doImport">导入并识别范围</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>② 确认裁判理由范围</h2>
+        <span class="spacer"></span>
+        <span v-if="imported" class="pill pill-ok">{{ imported.parseNote }}</span>
+      </div>
+      <div class="card-body">
+        <div v-if="!imported" class="empty">先导入文书，系统会给出裁判理由范围候选。</div>
+        <template v-else>
+          <div v-if="imported.warnings.length" class="alert alert-warn">
+            <b>范围识别提示</b>
+            <div v-for="(warning, index) in imported.warnings" :key="index">{{ warning }}</div>
+          </div>
+          <div class="rule-inline">
+            <p>{{ imported.candidateBasis }}</p>
+            <p class="note">正文长度 {{ imported.textLengthCp }} 码点 · 编码/解析：{{ imported.parseNote }}</p>
+          </div>
+
+          <div class="form-grid mt">
+            <label class="fld">
+              范围起始（码点）
+              <input v-model.number="scopeStart" type="number" min="0" :max="imported.textLengthCp - 1" />
+            </label>
+            <label class="fld">
+              范围结束（码点，不含）
+              <input v-model.number="scopeEnd" type="number" :min="scopeStart + 1" :max="imported.textLengthCp" />
+            </label>
+          </div>
+
+          <h4>理由正文预览</h4>
+          <div class="text-frame" style="max-height: 220px">{{ reasonPreview || '（当前范围为空）' }}</div>
+
+          <div class="row mt">
+            <button class="btn btn-primary" :disabled="busy || scopeEnd <= scopeStart" @click="confirmScope">
+              确认该范围
+            </button>
+            <span v-if="scopeId" class="pill pill-ok">范围已确认</span>
+            <span class="spacer"></span>
+            <span class="note">{{ form.answerPublic ? '公开答案案例只能建立 DEMO 任务' : '可建立正式任务' }}</span>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>③ 创建任务</h2></div>
+    <div class="card-body">
+      <div v-if="!scopeId" class="empty">确认裁判理由范围后即可创建任务。</div>
+      <template v-else>
+        <div class="form-grid">
+          <label class="fld">
+            任务名称
+            <input v-model="taskForm.name" />
+          </label>
+          <label class="fld">
+            指南版本
+            <select v-model="taskForm.guideVersionId">
+              <option v-for="version in guideVersions" :key="version.id" :value="version.id">
+                {{ version.versionCode }}（{{ version.state }}）
+              </option>
+            </select>
+          </label>
+          <label class="fld">
+            任务性质
+            <select v-model="taskForm.kind">
+              <option value="FORMAL" :disabled="!canFormal">正式任务（双人独立标注）</option>
+              <option value="DEMO">DEMO 示范任务（单人准备 + 人工审核发布）</option>
+            </select>
+          </label>
+          <label class="fld">
+            指定裁定者
+            <select v-model="taskForm.adjudicatorId">
+              <option value="">请选择</option>
+              <option v-for="user in adjudicators" :key="user.id" :value="user.id">
+                {{ user.displayName }}（{{ user.loginName }}）
+              </option>
+            </select>
+          </label>
+        </div>
+
+        <h4>标注员</h4>
+        <p class="note">
+          正式任务至少需要两名不同账号的独立标注员，且裁定者不得兼任被比较的标注员。
+          已公开标准答案的案例不能建立正式盲标任务。
+        </p>
+        <div class="member-list">
+          <label v-for="user in annotators" :key="user.id" class="member-row" style="cursor: pointer">
+            <input
+              type="checkbox"
+              :checked="taskForm.annotatorIds.includes(user.id)"
+              @change="toggleAnnotator(user.id)"
+            />
+            <b>{{ user.displayName }}</b>
+            <span class="mono">{{ user.loginName }}</span>
+            <span class="spacer"></span>
+            <span v-if="taskForm.adjudicatorId === user.id" class="pill pill-demo">同时被选为裁定者</span>
+          </label>
+        </div>
+
+        <div class="row">
+          <button class="btn btn-primary" :disabled="busy || !canCreate" @click="createTask">创建任务</button>
+          <span class="note">
+            已选标注员 {{ taskForm.annotatorIds.length }} 人
+            <template v-if="taskForm.kind === 'FORMAL'">（正式任务至少 2 人）</template>
+          </span>
+        </div>
+      </template>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>我导入的文书</h2></div>
+    <div class="card-body">
+      <div v-if="myDocuments.length === 0" class="empty">暂无文书。</div>
+      <table v-else class="tbl">
+        <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>文档 ID</th></tr></thead>
+        <tbody>
+          <tr v-for="document in myDocuments" :key="document.id">
+            <td>{{ document.title }}</td>
+            <td>{{ document.documentType }}</td>
+            <td>{{ document.answerPublic ? '是（仅示范/试标）' : '否' }}</td>
+            <td class="mono">{{ document.id }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>

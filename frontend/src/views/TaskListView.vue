@@ -1,0 +1,149 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { api, errorMessage } from '@/api/client'
+import type { TaskView } from '@/api/types'
+import { hasRole } from '@/stores/session'
+import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { chipClass, demoStateLabel, taskKindLabel, taskStages } from '@/utils/task'
+
+const tasks = ref<TaskView[]>([])
+const loading = ref(true)
+const filter = ref<'ALL' | 'FORMAL' | 'DEMO'>('ALL')
+
+const filtered = computed(() =>
+  tasks.value.filter((task) => filter.value === 'ALL' || task.kind === filter.value)
+)
+
+async function load() {
+  loading.value = true
+  try {
+    tasks.value = await api.get<TaskView[]>('/tasks')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    loading.value = false
+  }
+}
+
+const busy = ref(false)
+
+async function submitDemo(task: TaskView) {
+  busy.value = true
+  try {
+    await api.post(`/tasks/${task.id}/demo/submit`, {})
+    toastOk('已提交指定审核人审核')
+    await load()
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reviewDemo(task: TaskView, approve: boolean) {
+  const note = window.prompt(approve ? '审核通过说明（将记录审核依据）' : '退回收到的具体问题')
+  if (note === null) return
+  if (approve && !note.trim()) {
+    toastWarn('发布前请填写审核说明')
+    return
+  }
+  busy.value = true
+  try {
+    await api.post(`/tasks/${task.id}/demo/review`, { approve, note })
+    toastOk(approve ? '示范任务已发布，可在 DEMO 示范学习中查看' : '已退回修改')
+    await load()
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+function primaryLink(task: TaskView): string {
+  if (task.myRole === 'ADJUDICATOR') return `/tasks/${task.id}/adjudication`
+  if (task.myRole === 'ANNOTATOR') return `/tasks/${task.id}/workbench`
+  return `/tasks/${task.id}/result`
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div class="page-head">
+    <h1>我的任务</h1>
+    <p>只显示本人创建、被分配或经授权管理的任务。任务进度来自真实提交与裁定数据，不能手动修改。</p>
+  </div>
+
+  <div class="row" style="margin-bottom: 12px">
+    <div class="tabs" style="margin: 0">
+      <button class="tab" :class="{ on: filter === 'ALL' }" @click="filter = 'ALL'">全部</button>
+      <button class="tab" :class="{ on: filter === 'FORMAL' }" @click="filter = 'FORMAL'">正式任务</button>
+      <button class="tab" :class="{ on: filter === 'DEMO' }" @click="filter = 'DEMO'">示范任务</button>
+    </div>
+    <span class="spacer"></span>
+    <router-link v-if="hasRole('CREATOR')" class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
+    <button class="btn btn-ghost sm" @click="load">刷新</button>
+  </div>
+
+  <div v-if="loading" class="empty">加载中…</div>
+  <div v-else-if="filtered.length === 0" class="empty">暂无符合条件的任务。</div>
+  <div v-else>
+    <div v-for="task in filtered" :key="task.id" class="card">
+      <div class="row">
+        <b style="font-size: 15px">{{ task.name }}</b>
+        <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
+        <span v-if="task.demoState" class="pill pill-off">{{ demoStateLabel(task.demoState) }}</span>
+        <span v-if="task.answerPublic" class="pill pill-demo">公开答案</span>
+        <span class="spacer"></span>
+        <span class="note">指南 {{ task.guideVersionCode }} · 我的身份 {{ task.myRole }}</span>
+      </div>
+
+      <div class="row tight" style="margin: 10px 0">
+        <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">{{ stage.label }}</span>
+        <span class="spacer"></span>
+        <span class="note">
+          独立提交 {{ task.submittedCount }}/{{ task.annotatorCount }}
+          <template v-if="task.pendingReviews > 0"> · 待复核 {{ task.pendingReviews }}</template>
+        </span>
+      </div>
+
+      <div class="row">
+        <span class="note">
+          {{ task.documentTitle }} · {{ task.documentType }} · 理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）
+        </span>
+        <span class="spacer"></span>
+        <router-link v-if="task.canAnnotate" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
+        <router-link v-if="task.canAdjudicate" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
+        <button
+          v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
+          class="btn-mini"
+          :disabled="busy"
+          @click="submitDemo(task)"
+        >
+          提交审核
+        </button>
+        <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
+          <button class="btn-mini" :disabled="busy" @click="reviewDemo(task, true)">审核通过并发布</button>
+          <button class="btn-mini" :disabled="busy" @click="reviewDemo(task, false)">退回</button>
+        </template>
+        <router-link class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
+        <router-link class="btn btn-ghost sm" :to="primaryLink(task)">进入</router-link>
+      </div>
+
+      <details class="ref-box" style="margin-top: 10px">
+        <summary>任务成员</summary>
+        <table class="tbl">
+          <thead><tr><th>成员</th><th>账号</th><th>任务身份</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="member in task.members" :key="member.userId + member.memberKind">
+              <td>{{ member.displayName }}</td>
+              <td class="mono">{{ member.loginName }}</td>
+              <td>{{ member.memberKind }}</td>
+              <td>{{ member.active ? '有效' : '已移除（历史保留）' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </details>
+    </div>
+  </div>
+</template>

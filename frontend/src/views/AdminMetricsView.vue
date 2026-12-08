@@ -1,0 +1,90 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { api, errorMessage } from '@/api/client'
+import type { MetricDefinition } from '@/api/types'
+import { toastError, toastOk } from '@/stores/toast'
+import { formatDate } from '@/utils/task'
+
+const definitions = ref<MetricDefinition[]>([])
+const loading = ref(true)
+const busy = ref(false)
+
+async function load() {
+  loading.value = true
+  try {
+    definitions.value = await api.get<MetricDefinition[]>('/admin/metric-definitions')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function confirmDefinition(definition: MetricDefinition) {
+  if (!confirm('确认该一致性口径可用于正式统一确认？此操作代表项目负责人已批准该计算口径。')) return
+  busy.value = true
+  try {
+    await api.post(`/admin/metric-definitions/${definition.id}/confirm`, {})
+    toastOk('口径已确认')
+    await load()
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div class="page-head">
+    <h1>一致性口径</h1>
+    <p>
+      指南要求双人切割一致性“超过 80%”，但未给出软件计算口径（TBD-01）。系统只登记可版本化的指标定义；
+      未经确认的口径不能用于正式统一确认，也不会用演示百分比绕过门槛。
+    </p>
+  </div>
+
+  <div class="alert alert-info">
+    正式统一确认要求：指标口径已确认 + 指标记录绑定本次实际提案 + 计算值严格大于 0.80（正好 0.80 不通过）。
+  </div>
+
+  <div v-if="loading" class="empty">加载中…</div>
+  <div v-else class="card">
+    <div class="card-head"><h2>指标定义</h2></div>
+    <div class="card-body">
+      <div v-if="definitions.length === 0" class="empty">尚未登记任何口径。</div>
+      <table v-else class="tbl">
+        <thead>
+          <tr><th>版本码</th><th>阶段</th><th>计算单位</th><th>公式</th><th>缺失值策略</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="definition in definitions" :key="definition.id">
+            <td class="mono">{{ definition.versionCode }}</td>
+            <td>{{ definition.stage }}</td>
+            <td>{{ definition.unit }}</td>
+            <td class="small">{{ definition.formula }}</td>
+            <td class="small">{{ definition.missingPolicy }}</td>
+            <td>
+              <span :class="definition.state === 'CONFIRMED' ? 'chip chip-ok' : 'pill pill-demo'">
+                {{ definition.state }}
+              </span>
+              <div v-if="definition.confirmedAt" class="note">{{ formatDate(definition.confirmedAt) }}</div>
+            </td>
+            <td>
+              <button
+                v-if="definition.state !== 'CONFIRMED'"
+                class="btn-mini"
+                :disabled="busy"
+                @click="confirmDefinition(definition)"
+              >
+                确认口径
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>

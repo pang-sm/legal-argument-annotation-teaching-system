@@ -1,0 +1,156 @@
+package com.nju.lawarg.adjudication.infrastructure;
+
+import com.nju.lawarg.adjudication.domain.AdjudicationDecision;
+import com.nju.lawarg.adjudication.domain.ReviewIssue;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public class AdjudicationRepository {
+
+    public record DraftRow(UUID id, UUID taskId, UUID segVersionId, UUID guideVersionId,
+                           String payload, long revision, boolean graphConfirmed) {
+    }
+
+    private static final RowMapper<AdjudicationDecision> DECISION_MAPPER = (rs, i) -> new AdjudicationDecision(
+            rs.getObject("id", UUID.class),
+            rs.getObject("task_id", UUID.class),
+            rs.getObject("seg_version_id", UUID.class),
+            rs.getString("target_kind"),
+            rs.getString("target_key"),
+            rs.getObject("source_snapshot_id", UUID.class),
+            rs.getString("source_item_id"),
+            rs.getString("decided_value"),
+            rs.getString("action"),
+            rs.getString("reason"),
+            rs.getObject("decided_by", UUID.class),
+            rs.getObject("previous_decision_id", UUID.class),
+            rs.getTimestamp("created_at").toInstant());
+
+    private static final RowMapper<ReviewIssue> REVIEW_MAPPER = (rs, i) -> new ReviewIssue(
+            rs.getObject("id", UUID.class),
+            rs.getObject("task_id", UUID.class),
+            rs.getString("object_ref"),
+            rs.getString("question"),
+            rs.getString("state"),
+            rs.getString("opinion"),
+            rs.getString("confirmed_person"),
+            rs.getString("evidence"),
+            rs.getObject("recorded_by", UUID.class),
+            rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
+            rs.getTimestamp("created_at").toInstant());
+
+    private final JdbcTemplate jdbc;
+
+    public AdjudicationRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // ------------------------------------------------------------ 决定
+
+    public void insertDecision(AdjudicationDecision d) {
+        jdbc.update("""
+                insert into adjudication_decision (id, task_id, seg_version_id, target_kind, target_key,
+                        source_snapshot_id, source_item_id, decided_value, action, reason, decided_by,
+                        previous_decision_id)
+                values (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
+                """, d.id(), d.taskId(), d.segVersionId(), d.targetKind(), d.targetKey(),
+                d.sourceSnapshotId(), d.sourceItemId(), d.decidedValue(), d.action(), d.reason(),
+                d.decidedBy(), d.previousDecisionId());
+    }
+
+    public Optional<AdjudicationDecision> findDecision(UUID id) {
+        return jdbc.query("select * from adjudication_decision where id = ?", DECISION_MAPPER, id)
+                .stream().findFirst();
+    }
+
+    public List<AdjudicationDecision> decisions(UUID taskId) {
+        return jdbc.query("select * from adjudication_decision where task_id = ? order by created_at, id",
+                DECISION_MAPPER, taskId);
+    }
+
+    public void insertFinalMapping(UUID finalSnapshotId, UUID decisionId) {
+        jdbc.update("insert into final_snapshot_decision (final_snapshot_id, decision_id) values (?, ?) "
+                + "on conflict do nothing", finalSnapshotId, decisionId);
+    }
+
+    // ------------------------------------------------------------ 裁定草稿
+
+    public Optional<DraftRow> draft(UUID taskId) {
+        return jdbc.query("select * from adjudication_draft where task_id = ?",
+                        (rs, i) -> new DraftRow(
+                                rs.getObject("id", UUID.class),
+                                rs.getObject("task_id", UUID.class),
+                                rs.getObject("seg_version_id", UUID.class),
+                                rs.getObject("guide_version_id", UUID.class),
+                                rs.getString("payload"),
+                                rs.getLong("revision"),
+                                rs.getBoolean("graph_confirmed")),
+                        taskId)
+                .stream().findFirst();
+    }
+
+    public void upsertDraft(UUID taskId, UUID segVersionId, UUID guideVersionId, String payload,
+                            boolean graphConfirmed) {
+        Optional<DraftRow> existing = draft(taskId);
+        if (existing.isEmpty()) {
+            jdbc.update("""
+                    insert into adjudication_draft (id, task_id, seg_version_id, guide_version_id, payload,
+                                                    revision, graph_confirmed)
+                    values (?, ?, ?, ?, ?::jsonb, 1, ?)
+                    """, UUID.randomUUID(), taskId, segVersionId, guideVersionId, payload, graphConfirmed);
+        } else {
+            jdbc.update("""
+                    update adjudication_draft set seg_version_id = ?, guide_version_id = ?, payload = ?::jsonb,
+                           revision = revision + 1, graph_confirmed = ?, updated_at = now()
+                    where task_id = ?
+                    """, segVersionId, guideVersionId, payload, graphConfirmed, taskId);
+        }
+    }
+
+    public void setGraphConfirmed(UUID taskId, boolean confirmed) {
+        jdbc.update("update adjudication_draft set graph_confirmed = ?, revision = revision + 1, "
+                + "updated_at = now() where task_id = ?", confirmed, taskId);
+    }
+
+    // ------------------------------------------------------------ 复核
+
+    public void insertReview(ReviewIssue issue) {
+        jdbc.update("""
+                insert into review_issue (id, task_id, object_ref, question, state, opinion,
+                        confirmed_person, evidence, recorded_by, resolved_at)
+                values (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?)
+                """, issue.id(), issue.taskId(), issue.objectRef(), issue.question(), issue.state(),
+                issue.opinion(), issue.confirmedPerson(), issue.evidence(), issue.recordedBy(),
+                issue.resolvedAt() == null ? null : java.sql.Timestamp.from(issue.resolvedAt()));
+    }
+
+    public Optional<ReviewIssue> findReview(UUID id) {
+        return jdbc.query("select * from review_issue where id = ?", REVIEW_MAPPER, id)
+                .stream().findFirst();
+    }
+
+    public List<ReviewIssue> reviews(UUID taskId) {
+        return jdbc.query("select * from review_issue where task_id = ? order by created_at",
+                REVIEW_MAPPER, taskId);
+    }
+
+    public void resolveReview(UUID id, String opinion, String confirmedPerson, String evidence) {
+        jdbc.update("""
+                update review_issue set state = 'RESOLVED', opinion = ?, confirmed_person = ?,
+                       evidence = ?, resolved_at = now()
+                where id = ? and state = 'PENDING'
+                """, opinion, confirmedPerson, evidence, id);
+    }
+
+    public int pendingReviews(UUID taskId) {
+        Integer n = jdbc.queryForObject("select count(*) from review_issue where task_id = ? "
+                + "and state = 'PENDING'", Integer.class, taskId);
+        return n == null ? 0 : n;
+    }
+}

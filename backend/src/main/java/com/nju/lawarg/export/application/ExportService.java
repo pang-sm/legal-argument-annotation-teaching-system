@@ -1,0 +1,319 @@
+package com.nju.lawarg.export.application;
+
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.nju.lawarg.annotation.application.AnnotationService;
+import com.nju.lawarg.annotation.application.SegmentationService;
+import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
+import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
+import com.nju.lawarg.argument.application.ExpressionFormatter;
+import com.nju.lawarg.argument.application.RelationValidator;
+import com.nju.lawarg.argument.application.ValidationResult;
+import com.nju.lawarg.argument.domain.ArgumentPayload;
+import com.nju.lawarg.argument.graph.GraphProjector;
+import com.nju.lawarg.argument.graph.GraphView;
+import com.nju.lawarg.argument.graph.SvgRenderer;
+import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.Hashes;
+import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.port.FileStore;
+import com.nju.lawarg.common.port.SnapshotReadPort;
+import com.nju.lawarg.common.port.TaskContext;
+import com.nju.lawarg.common.port.TaskContextPort;
+import com.nju.lawarg.export.infrastructure.ExportRepository;
+import com.nju.lawarg.guide.application.GuideService;
+import com.nju.lawarg.guide.domain.GuideRuleSet;
+import com.nju.lawarg.identity.application.AuthorizationPolicy;
+import com.nju.lawarg.identity.application.CurrentUser;
+import com.nju.lawarg.identity.application.CurrentUserHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class ExportService {
+
+    public record ResultBundle(ObjectNode json, String svg, GraphView graph, boolean valid,
+                               List<ValidationResult.Issue> warnings) {
+    }
+
+    public record ExportResult(String exportId, String fileId, String format, String contentHash,
+                               String originalName) {
+    }
+
+    public record ExportRecordView(String id, String format, String state, String snapshotId,
+                                   String fileId, String contentHash, String errorCode, String createdAt) {
+    }
+
+    private final AuthorizationPolicy auth;
+    private final TaskContextPort taskContext;
+    private final GuideService guides;
+    private final AnnotationService annotations;
+    private final SegmentationService segmentation;
+    private final SnapshotRepository snapshots;
+    private final ExportRepository exports;
+    private final RelationValidator validator;
+    private final ExpressionFormatter formatter;
+    private final GraphProjector projector;
+    private final SvgRenderer svgRenderer;
+    private final FileStore files;
+    private final ValidityRepository validity;
+    private final com.nju.lawarg.common.AuditLog auditLog;
+
+    public ExportService(AuthorizationPolicy auth, TaskContextPort taskContext, GuideService guides,
+                         AnnotationService annotations, SegmentationService segmentation,
+                         SnapshotRepository snapshots, ExportRepository exports,
+                         RelationValidator validator, ExpressionFormatter formatter,
+                         GraphProjector projector, SvgRenderer svgRenderer, FileStore files,
+                         ValidityRepository validity,
+                               com.nju.lawarg.common.AuditLog auditLog) {
+        this.auth = auth;
+        this.taskContext = taskContext;
+        this.guides = guides;
+        this.annotations = annotations;
+        this.segmentation = segmentation;
+        this.snapshots = snapshots;
+        this.exports = exports;
+        this.validator = validator;
+        this.formatter = formatter;
+        this.projector = projector;
+        this.svgRenderer = svgRenderer;
+        this.files = files;
+        this.validity = validity;
+        this.auditLog = auditLog;
+    }
+
+    // ------------------------------------------------------------ 结果视图
+
+    public ResultBundle result(UUID taskId, UUID snapshotId) {
+        CurrentUser user = CurrentUserHolder.require();
+        TaskContext ctx = taskContext.context(taskId);
+        boolean publicDemo = "DEMO".equals(ctx.kind()) && "PUBLISHED".equals(ctx.demoState());
+        SnapshotReadPort.SnapshotView snapshot;
+        if (publicDemo) {
+            // 已发布的 DEMO 示范是对所有登录用户开放的教学材料，但只暴露最终版，不暴露个人草稿
+            snapshot = snapshots.load(taskId, snapshotId);
+            if (!"FINAL".equals(snapshot.sourceKind())) {
+                throw ApiException.notFound("示范任务只公开最终结果");
+            }
+        } else {
+            auth.requireTaskRead(taskId);
+            snapshot = annotations.getAuthorized(taskId, snapshotId);
+        }
+        GuideRuleSet guide = guides.ruleSet(snapshot.guideVersionId());
+
+        Map<String, String> labels = new LinkedHashMap<>();
+        for (var e : snapshot.elements()) {
+            labels.put(e.segmentId(), e.labelCode());
+        }
+        ArgumentPayload payload = toPayload(snapshot);
+        ValidationResult validation = validator.validate(payload, guide, labels, true, false);
+        var segments = segmentation.segments(snapshot.segVersionId());
+        Map<String, Integer> ordinals = new HashMap<>();
+        for (var s : segments) {
+            ordinals.put(s.id().toString(), s.ordinal());
+        }
+        java.util.function.Function<String, String> labeler = id -> {
+            Integer o = ordinals.get(id);
+            return o == null ? "?" : "P" + o;
+        };
+        GraphView graph = projector.project(validation.normalized(), labeler, ordinals::get);
+        List<String> expressions = formatter.formatRoots(validation.normalized(), labeler);
+
+        ObjectNode json = buildJson(ctx, snapshot, guide, segments, expressions, user, validation);
+        String svg = graph.nodes().isEmpty() ? "" : svgRenderer.render(graph, Map.of(
+                "snapshotId", snapshot.snapshotId().toString(),
+                "guideVersionId", snapshot.guideVersionId().toString(),
+                "contentHash", snapshot.contentHash()));
+        boolean valid = snapshot.valid() && !"STALE".equals(currentValidity(taskId, snapshot));
+        return new ResultBundle(json, svg, graph, valid, validation.warnings());
+    }
+
+    // ------------------------------------------------------------ 导出
+
+    @Transactional
+    public ExportResult export(UUID taskId, UUID snapshotId, String format, UUID operationId) {
+        CurrentUser user = CurrentUserHolder.require();
+        String fmt = format == null ? "" : format.toUpperCase();
+        if (!"JSON".equals(fmt) && !"SVG".equals(fmt)) {
+            throw ApiException.unsupportedMedia("仅支持 JSON 与 SVG 导出，Excel/PNG/JPG 未实现");
+        }
+        ResultBundle bundle = result(taskId, snapshotId);
+        if (!bundle.valid()) {
+            throw ApiException.conflict("STALE_RESULT", "该结果已失效（切割版本已更换），不能作为当前成果导出");
+        }
+        byte[] bytes;
+        String contentType;
+        String extension;
+        if ("JSON".equals(fmt)) {
+            try {
+                bytes = Json.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(bundle.json())
+                        .getBytes(StandardCharsets.UTF_8);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalStateException("JSON 序列化失败", e);
+            }
+            contentType = "application/json";
+            extension = "json";
+        } else {
+            if (bundle.svg() == null || bundle.svg().isBlank()) {
+                throw ApiException.unprocessable("NO_GRAPH", "当前结果没有关系结构，无法导出 SVG");
+            }
+            bytes = bundle.svg().getBytes(StandardCharsets.UTF_8);
+            contentType = "image/svg+xml";
+            extension = "svg";
+        }
+        String hash = Hashes.sha256(bytes);
+        String name = "result-" + taskId + "-" + snapshotId + "." + extension;
+        FileStore.StoredFile stored = files.store(bytes, name, contentType, user.userId());
+        UUID exportId = UUID.randomUUID();
+        exports.insert(exportId, taskId, snapshotId, fmt, user.userId(), "SUCCESS", stored.id(), hash, null);
+        auditLog.record(user.userId(), "RESULT_EXPORTED", "EXPORT_RECORD", exportId, operationId,
+                java.util.Map.of("format", fmt, "snapshotId", snapshotId.toString()));
+        return new ExportResult(exportId.toString(), stored.id().toString(), fmt, hash, name);
+    }
+
+    public FileStore.StoredFile downloadFile(UUID fileId) {
+        CurrentUser user = CurrentUserHolder.require();
+        var record = exports.findByFileId(fileId)
+                .orElseThrow(() -> ApiException.notFound("文件不存在"));
+        if (!"SUCCESS".equals(record.state())) {
+            throw ApiException.notFound("文件不存在");
+        }
+        auth.requireTaskRead(record.taskId());
+        return files.meta(fileId);
+    }
+
+    public byte[] downloadBytes(UUID fileId) {
+        downloadFile(fileId);
+        return files.load(fileId);
+    }
+
+    public List<ExportRecordView> records(UUID taskId) {
+        auth.requireTaskRead(taskId);
+        List<ExportRecordView> out = new ArrayList<>();
+        for (var r : exports.listForTask(taskId)) {
+            out.add(new ExportRecordView(r.id().toString(), r.format(), r.state(),
+                    r.snapshotId().toString(), String.valueOf(r.fileId()), r.contentHash(),
+                    r.errorCode(), ""));
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------ 组装
+
+    private ArgumentPayload toPayload(SnapshotReadPort.SnapshotView snapshot) {
+        List<ArgumentPayload.ElementInput> elements = new ArrayList<>();
+        for (var e : snapshot.elements()) {
+            elements.add(new ArgumentPayload.ElementInput(e.segmentId(), e.labelCode(), e.propositionText()));
+        }
+        List<ArgumentPayload.RelationNodeInput> nodes = new ArrayList<>();
+        for (var n : snapshot.relationNodes()) {
+            List<ArgumentPayload.ArgInput> args = new ArrayList<>();
+            for (var a : n.args()) {
+                args.add(new ArgumentPayload.ArgInput(a.relationRef() ? null : a.segmentOrRelationId(),
+                        a.relationRef() ? a.segmentOrRelationId() : null));
+            }
+            nodes.add(new ArgumentPayload.RelationNodeInput(n.nodeId(), n.kind(), args));
+        }
+        return new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), elements, nodes, snapshot.roots());
+    }
+
+    private ObjectNode buildJson(TaskContext ctx, SnapshotReadPort.SnapshotView snapshot,
+                                 GuideRuleSet guide, List<com.nju.lawarg.annotation.domain.Segment> segments,
+                                 List<String> expressions, CurrentUser user, ValidationResult validation) {
+        ObjectNode root = Json.object();
+        root.put("schemaVersion", "1.0");
+        root.put("offsetUnit", "UNICODE_CODE_POINT");
+
+        ObjectNode document = root.putObject("document");
+        document.put("documentType", ctx.documentType());
+        document.put("title", ctx.documentTitle());
+        document.put("answerPublic", ctx.answerPublic());
+        ObjectNode revision = root.putObject("documentRevision");
+        revision.put("taskScopeId", ctx.scopeId().toString());
+        revision.put("textLengthCp", com.nju.lawarg.common.CodePoints.length(ctx.frozenText()));
+
+        ObjectNode scope = root.putObject("reasonScope");
+        scope.put("startCp", ctx.scopeStartCp());
+        scope.put("endCp", ctx.scopeEndCp());
+        scope.put("scopeHash", ctx.scopeHash());
+
+        ObjectNode guideNode = root.putObject("guide");
+        guideNode.put("versionId", guide.versionId().toString());
+        guideNode.put("versionCode", guide.versionCode());
+
+        ObjectNode seg = root.putObject("segmentation");
+        seg.put("segVersionId", snapshot.segVersionId().toString());
+        ArrayNode segs = seg.putArray("segments");
+        for (var s : segments) {
+            ObjectNode item = segs.addObject();
+            item.put("segmentId", s.id().toString());
+            item.put("ordinal", s.ordinal());
+            item.put("startCp", ctx.scopeStartCp() + s.startCp());
+            item.put("endCp", ctx.scopeStartCp() + s.endCp());
+            item.put("quote", s.quoteText());
+        }
+
+        ArrayNode elements = root.putArray("elements");
+        for (var e : snapshot.elements()) {
+            ObjectNode item = elements.addObject();
+            item.put("segmentId", e.segmentId());
+            item.put("labelCode", e.labelCode());
+            item.put("baseType", guide.baseTypeOf(e.labelCode()));
+            item.put("isProposition", guide.isProposition(e.labelCode()));
+            if (e.propositionText() != null) {
+                item.put("propositionText", e.propositionText());
+            }
+        }
+
+        ArrayNode nodes = root.putArray("relationNodes");
+        for (var n : snapshot.relationNodes()) {
+            ObjectNode item = nodes.addObject();
+            item.put("id", n.nodeId());
+            item.put("kind", n.kind());
+            ArrayNode args = item.putArray("args");
+            for (var a : n.args()) {
+                ObjectNode arg = args.addObject();
+                if (a.relationRef()) {
+                    arg.put("relationId", a.segmentOrRelationId());
+                } else {
+                    arg.put("segmentId", a.segmentOrRelationId());
+                }
+            }
+        }
+        ArrayNode roots = root.putArray("roots");
+        snapshot.roots().forEach(roots::add);
+        ArrayNode expr = root.putArray("expressions");
+        expressions.forEach(expr::add);
+
+        ObjectNode provenance = root.putObject("provenance");
+        provenance.put("sourceKind", snapshot.sourceKind());
+        provenance.put("snapshotId", snapshot.snapshotId().toString());
+        provenance.put("contentHash", snapshot.contentHash());
+        if (snapshot.ownerId() != null) {
+            provenance.put("ownerId", snapshot.ownerId().toString());
+        }
+        provenance.put("requestedBy", user.userId().toString());
+        provenance.put("exportedAt", java.time.Instant.now().toString());
+
+        ArrayNode warnings = root.putArray("warnings");
+        for (var w : validation.warnings()) {
+            ObjectNode item = warnings.addObject();
+            item.put("code", w.code());
+            item.put("message", w.message());
+            item.put("guideSection", w.guideSection());
+        }
+        return root;
+    }
+
+    private String currentValidity(UUID taskId, SnapshotReadPort.SnapshotView snapshot) {
+        return validity.current("ANNOTATION_SNAPSHOT", snapshot.snapshotId());
+    }
+}

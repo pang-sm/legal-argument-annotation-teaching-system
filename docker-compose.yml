@@ -1,3 +1,5 @@
+name: lawarg
+
 # ============================================================================
 # 一键启动：PostgreSQL + Spring Boot 后端 + Nginx 静态前端
 #   docker compose up -d --build

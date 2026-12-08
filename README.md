@@ -109,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Mode local
 
 前端 http://localhost:5173（Vite 代理 `/api` 到 8080），后端 http://localhost:8080。
 
-也可以手动分别启动：
+也可以手动分别启动。直接运行 Maven 时不会自动读取根目录 `.env`；请先在当前 PowerShell 会话设置 `LAWARG_DB_URL`、`LAWARG_DB_USER`、`LAWARG_DB_PASSWORD` 等环境变量，或使用默认本地开发配置：
 
 ```powershell
 cd backend
@@ -201,7 +201,7 @@ npm run dev
 powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
 ```
 
-- 后端：JUnit 5 + Spring Boot Test，集成测试使用**真实 PostgreSQL 16**（嵌入式实例），不依赖 Docker。
+- 后端：JUnit 5 + Spring Boot Test；脚本运行 `mvn -B test`；Surefire 已配置包含 `*Test` 和 `*IT`，集成测试使用嵌入式 PostgreSQL 16。
 - 前端：Vitest + @vue/test-utils（jsdom）。
 
 覆盖重点：码点偏移（中文/emoji/扩展区汉字）、关系校验与循环、图示投影 §6.3 特例、80% 边界（0.80 拒绝 / 0.833 通过）、双人独立提交、并发保存、切割版本替换与失效传播、If-Match 缺失与过期、幂等重放、裁定撤销、DEMO 发布审核、教学与正式隔离、跨任务外键、未提交答案泄露、JSON/SVG 一致性。
@@ -243,3 +243,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
 - 源码压缩包不包含 `node_modules`、`target`、`dist`、数据库数据、Docker 镜像与本地工具。
 - 依赖声明与锁定文件（`pom.xml`、`package.json`、`package-lock.json`）、数据库迁移、环境配置与自动安装脚本均已保留。
 - 数据库结构与种子数据可重复创建；重新解压后按 README 安装依赖即可运行。
+
+
+## 10. Git 协作与提交规范
+
+以 `main` 为主分支；新功能和修复从最新主分支创建独立工作分支。修改前检查 `git status`、当前分支与远程地址，保留其他人的未提交工作。完成后运行相关测试、检查 `git diff` 和暂存内容，确认没有密钥、运行数据及无关文件，使用 Conventional Commits 提交并推送工作分支；不擅自合并、强制推送或删除分支。项目级完整规则见 [AGENTS.md](AGENTS.md)。
+
+示例提交类型：`feat`（新增功能）、`fix`（修复）、`refactor`（重构）、`docs`（文档）、`test`（测试）、`chore`（维护），例如 `docs: 补充部署说明`。
+
+裁判文书、标注数据和课程资料在加入版本管理前必须确认隐私、来源和上传授权；私有仓库也不是上传敏感数据的许可。

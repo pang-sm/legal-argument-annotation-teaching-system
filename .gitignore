@@ -28,3 +28,36 @@ frontend/.env.local
 # 系统
 Thumbs.db
 .DS_Store
+
+# 环境变量：示例文件可提交
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# 本地数据库、备份和运行时上传数据
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.sql.gz
+*.dump
+*.backup
+/backend/data/
+/frontend/data/
+/uploads/
+/backend/uploads/
+
+# 临时文件与其他工具缓存
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+*.log.*

@@ -164,9 +164,9 @@ public class DemoDataInitializer implements ApplicationRunner {
             return;
         }
         ScopeSeed ordinary = seedDocument("ORDINARY", "虚构案例：服务合同争议（示范）",
-                true, "seed/case-ordinary.txt", "本院认为", "判决如下");
+                true, "seed/synthetic-ordinary.txt", "本院认为", "判决如下");
         ScopeSeed guiding = seedDocument("GUIDING", "虚构案例：咨询合同争议（示范）",
-                false, "seed/case-guiding.txt", "裁判理由", "裁判要旨");
+                false, "seed/synthetic-guiding.txt", "裁判理由", "裁判要旨");
         if (ordinary == null || guiding == null) {
             return;
         }

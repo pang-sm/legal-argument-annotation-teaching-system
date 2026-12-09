@@ -87,7 +87,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 
 启动后访问 **http://localhost:8080**（前端 + 反向代理），后端仅供本机调试：http://localhost:8081/api/v1/health。
 
-首次启动会自动执行 Flyway 迁移，并写入 v1.2 指南、演示账号与两份示例文书。
+首次启动会自动执行 Flyway 迁移，并写入指南、演示账号与两份完全虚构的教学示例文书。指南中的真实案例示例已替换为虚构说明。
 
 停止：
 
@@ -252,3 +252,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
 示例提交类型：`feat`（新增功能）、`fix`（修复）、`refactor`（重构）、`docs`（文档）、`test`（测试）、`chore`（维护），例如 `docs: 补充部署说明`。
 
 裁判文书、标注数据和课程资料在加入版本管理前必须确认隐私、来源和上传授权；私有仓库也不是上传敏感数据的许可。
+
+### 示例数据与本地原始文书
+
+仓库提供 `synthetic-ordinary.txt` 和 `synthetic-guiding.txt`，均为虚构教学数据，供初始化演示任务使用。`case-ordinary.txt` 和 `case-guiding.txt` 是仅在原机器保留的原始文书，已从 Git 历史排除并忽略，不需要复制给其他组员。Maven 构建和 Docker 构建上下文也排除这两份文件；如曾构建过旧版本，请在确认构建目录可清理后执行 `mvn clean` 清除旧产物，再重新构建。不要上传备份或旧构建产物。

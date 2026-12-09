@@ -61,3 +61,7 @@ __pycache__/
 *.swo
 *~
 *.log.*
+
+# 本机保留的原始裁判文书，禁止提交
+/backend/src/main/resources/seed/case-ordinary.txt
+/backend/src/main/resources/seed/case-guiding.txt

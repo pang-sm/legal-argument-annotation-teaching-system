@@ -1,0 +1,3 @@
+target/
+src/main/resources/seed/case-ordinary.txt
+src/main/resources/seed/case-guiding.txt

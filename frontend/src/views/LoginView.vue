@@ -60,38 +60,16 @@ async function submit() {
 </script>
 
 <template>
-  <div class="auth-wrap">
-    <section class="auth-brand">
-      <div class="brand" style="gap: 12px">
-        <div class="brand-mark" style="width: 46px; height: 46px; font-size: 22px" aria-hidden="true">法</div>
+  <div class="auth-shell">
+    <header class="auth-header">
+      <div class="brand auth-brand-row">
+        <div class="brand-mark auth-brand-mark" aria-hidden="true">法</div>
         <div class="brand-text">
-          <b style="font-size: 16.5px">法律论证标注与教学支持系统</b>
-          <i>南京大学《软件工程与计算 2》课程项目 · 指南 v1.2 修订版</i>
+          <h1 class="auth-title">法律论证标注与教学支持系统</h1>
+          <p class="auth-meta">指南 v1.2 修订版 · 课程标注与教学支持</p>
         </div>
       </div>
-
-      <h1>以结构化方法分析裁判说理</h1>
-      <p class="auth-sub">阅读裁判理由，标注论证结构，开展独立试标与教学反馈。</p>
-
-      <details v-if="showDemoAccounts" class="ref-box mt demo-accounts">
-        <summary>本地课程演示账号（点击展开）</summary>
-        <p class="note">仅限演示环境，口令 demo1234。</p>
-        <div class="demo-users">
-          <button
-            v-for="demo in demos"
-            :key="demo.login"
-            class="demo-user"
-            type="button"
-            @click="fill(demo.login)"
-          >
-            <div class="row tight" style="justify-content: space-between">
-              <b>{{ demo.name }}</b>
-              <span class="pill pill-off" >{{ demo.role.split(' + ').map(accountRoleLabel).join(' · ') }}</span>
-            </div>
-          </button>
-        </div>
-      </details>
-    </section>
+    </header>
 
     <section class="card auth-card">
       <div class="tabs">
@@ -143,10 +121,104 @@ async function submit() {
       </form>
 
       <div v-if="mode === 'register'" class="rule-inline mt">
-        <p>
-          注册后可申请学生或标注员角色，由管理员审批。
-        </p>
+        <p>注册后可申请学生或标注员角色，由管理员审批。</p>
       </div>
     </section>
+
+    <details v-if="showDemoAccounts" class="ref-box demo-accounts">
+      <summary>本地课程演示账号（点击展开）</summary>
+      <p class="note">仅限演示环境，口令 demo1234。</p>
+      <div class="demo-users">
+        <button
+          v-for="demo in demos"
+          :key="demo.login"
+          class="demo-user"
+          type="button"
+          @click="fill(demo.login)"
+        >
+          <div class="row tight" style="justify-content: space-between">
+            <b>{{ demo.name }}</b>
+            <span class="pill pill-off">{{ demo.role.split(' + ').map(accountRoleLabel).join(' · ') }}</span>
+          </div>
+        </button>
+      </div>
+    </details>
   </div>
 </template>
+
+<style scoped>
+.auth-shell {
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 40px 0 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.auth-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-brand-row {
+  gap: 12px;
+  align-items: center;
+}
+
+.auth-brand-mark {
+  width: 44px;
+  height: 44px;
+  font-size: 21px;
+}
+
+.auth-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: normal;
+}
+
+.auth-meta {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.auth-card {
+  margin-bottom: 0;
+  padding: 26px;
+  order: 0;
+  max-width: none;
+  width: 100%;
+}
+
+.demo-accounts {
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .auth-shell {
+    padding: 10px 0 24px;
+    gap: 14px;
+  }
+
+  .auth-brand-mark {
+    width: 38px;
+    height: 38px;
+    font-size: 19px;
+  }
+
+  .auth-title {
+    font-size: 20px;
+  }
+
+  .auth-card {
+    padding: 20px;
+  }
+}
+</style>

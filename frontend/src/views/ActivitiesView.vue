@@ -137,11 +137,9 @@ onMounted(load)
   <div class="teaching-view activities-view">
   <PageHeader
     title="教学活动"
-    subtitle="选择活动，基于固定片段完成独立试标与课后反馈。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动' }]"
   >
     <template #actions>
-      <router-link class="btn btn-ghost sm" to="/demo">DEMO 示范学习</router-link>
       <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button>
     </template>
   </PageHeader>

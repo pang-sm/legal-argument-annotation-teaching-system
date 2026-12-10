@@ -129,7 +129,7 @@ onMounted(load)
 <template>
   <PageHeader
     title="用户与角色"
-    subtitle="管理员负责账号与角色维护，不会因管理员身份自动获得任务、标注或学生数据访问资格。撤销角色立即收回对应入口，历史记录保留。"
+    subtitle="维护账号状态与角色授权；撤销角色立即收回对应入口，历史记录保留。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '用户与角色' }]"
   >
     <template #actions>
@@ -146,9 +146,9 @@ onMounted(load)
       <div class="card-head">
         <h2>待审批角色申请</h2>
         <span class="spacer"></span>
-        <span :class="pending.length ? 'pill pill-demo' : 'pill pill-off'">{{ pending.length }} 条待审</span>
+        <span v-if="pending.length" class="pill pill-demo">{{ pending.length }} 条待审</span>
       </div>
-      <div v-if="pending.length === 0" class="empty">没有待审批的申请。</div>
+      <p v-if="pending.length === 0" class="pending-empty">没有待审批的申请。</p>
       <div v-else class="table-wrap">
         <table class="tbl">
           <thead><tr><th>账号</th><th>申请角色</th><th>理由</th><th>提交时间</th><th>操作</th></tr></thead>
@@ -248,3 +248,12 @@ onMounted(load)
     </section>
   </template>
 </template>
+
+<style scoped>
+.pending-empty {
+  margin: 0;
+  padding: 6px 0;
+  font-size: 16px;
+  color: var(--ink-3);
+}
+</style>

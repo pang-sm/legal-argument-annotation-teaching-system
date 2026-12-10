@@ -64,8 +64,6 @@ onMounted(load)
   <section v-else-if="!error || loaded" class="card">
     <div class="card-head">
       <h2>指标定义</h2>
-      <span class="spacer"></span>
-
     </div>
     <div v-if="definitions.length === 0" class="empty">尚未登记任何口径。</div>
     <div v-else class="table-wrap">
@@ -94,7 +92,7 @@ onMounted(load)
               >
                 确认口径
               </button>
-              <span v-else class="note">已批准</span>
+              <span v-else class="note">—</span>
             </td>
           </tr>
         </tbody>

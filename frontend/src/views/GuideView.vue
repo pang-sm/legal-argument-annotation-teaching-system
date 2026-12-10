@@ -6,6 +6,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError } from '@/stores/toast'
+import { groupLabelsByGuide } from '@/utils/labelGuide'
 
 const requestedVersion = new URLSearchParams(window.location.search).get('version')
 const ruleSet = ref<RuleSet | null>(null)
@@ -15,8 +16,12 @@ const loaded = ref(false)
 const tocOpen = ref(false)
 const labelFilter = ref<'ALL' | 'PROP' | 'NP'>('ALL')
 
+const orderedLabels = computed(() =>
+  groupLabelsByGuide(ruleSet.value?.labels ?? []).flatMap((group) => group.labels)
+)
+
 const filteredLabels = computed(() => {
-  const list = ruleSet.value?.labels ?? []
+  const list = orderedLabels.value
   if (labelFilter.value === 'PROP') return list.filter((l) => l.proposition)
   if (labelFilter.value === 'NP') return list.filter((l) => !l.proposition)
   return list

@@ -8,7 +8,6 @@ import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole } from '@/stores/session'
 import { toastError } from '@/stores/toast'
-import { taskKindLabel } from '@/utils/task'
 
 const samples = ref<TaskView[]>([])
 const selected = ref<TaskView | null>(null)
@@ -123,8 +122,6 @@ onMounted(load)
             </option>
           </select>
         </label>
-        <span class="spacer"></span>
-        <span class="pill pill-demo">{{ taskKindLabel(selected?.kind ?? 'DEMO') }}</span>
       </div>
       <p class="demo-summary">{{ selected?.documentTitle }}<template v-if="selected?.guideVersionCode"> · 指南 {{ selected.guideVersionCode }}</template></p>
     </div>
@@ -262,8 +259,6 @@ onMounted(load)
     <div class="row">
       <button type="button" class="btn btn-ghost sm" :disabled="step === 0" @click="step--">上一步</button>
       <button type="button" class="btn btn-primary sm" :disabled="step === steps.length - 1" @click="step++">下一步</button>
-      <span class="spacer"></span>
-      <router-link v-if="hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')" class="btn btn-ghost sm" to="/activities">前往教学活动与独立试标</router-link>
     </div>
   </template>
 </template>

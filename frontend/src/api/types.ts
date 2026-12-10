@@ -126,7 +126,37 @@ export interface SegmentationComparison {
   guideVersionId: string
   reasonText: string
   proposals: ProposalSummary[]
-  confirmed: { segVersionId: string; boundaryEnds: number[]; proposalIds: string[] } | null
+  confirmed: { segVersionId: string; boundaryEnds: number[]; proposalIds: string[]; metricId?: string | null } | null
+  unifiedVersions?: { segVersionId: string; confirmedAt: string }[]
+}
+
+export type MigrationFlag = 'EXACT' | 'SPLIT' | 'MERGE' | 'OVERLAP' | 'UNMATCHED'
+
+export interface SegmentationMigrationAdvice {
+  oldSegVersionId: string
+  newSegVersionId: string
+  oldTextHash: string
+  newTextHash: string
+  requiresAlignment: boolean
+  code: string
+  entries: {
+    oldSegmentId: string
+    oldStartCp: number
+    oldEndCp: number
+    candidateNewSegmentIds: string[]
+    flags: MigrationFlag[]
+    candidates: {
+      newSegmentId: string
+      newStartCp: number
+      newEndCp: number
+      overlapCp: number
+      oldCoverage: number
+      newCoverage: number
+      iou: number
+      flags: MigrationFlag[]
+    }[]
+  }[]
+  unmatchedNewSegmentIds: string[]
 }
 
 export interface ArgumentArg {
@@ -246,6 +276,7 @@ export interface DiffReport {
 }
 
 export interface ComparisonResult {
+  comparisonRoundId?: string
   segVersionId: string
   submissions: ComparisonSubmission[]
   differences: { snapshotA: string; snapshotB: string; report: DiffReport }[]
@@ -253,6 +284,8 @@ export interface ComparisonResult {
 
 export interface DecisionView {
   id: string
+  effective?: boolean
+  sourceInvalid?: boolean
   targetKind: string
   targetKey: string
   action: string
@@ -277,7 +310,48 @@ export interface SubmissionColumn {
   valid: boolean
 }
 
+export interface ComparisonRoundMember {
+  ownerId: string
+  ownerName: string
+  snapshotId?: string
+  submittedAt?: string
+  authorState: string
+  valid?: boolean
+}
+
+export interface ComparisonRound {
+  id: string
+  revision: number
+  state: string
+  segVersionId: string
+  guideVersionId: string
+  baseFinalSnapshotId?: string
+  members: ComparisonRoundMember[]
+}
+
+export interface ComparisonRoundWorkspace {
+  currentRound?: ComparisonRound
+  candidates: ComparisonRoundMember[]
+  historicalSubmissions: (ComparisonRoundMember & { segVersionId: string })[]
+  history: ComparisonRound[]
+  newerSubmissionCount: number
+  taskRevision: number
+}
+
+export interface RelationTarget {
+  targetKey: string
+  status: string
+  sources: { snapshotId: string; rootNodeId: string }[]
+  decisionId?: string
+}
+
 export interface AdjudicationDraft {
+  comparisonRoundId?: string
+  roundRevision?: number
+  roundBlocked?: boolean
+  historyDecisions?: DecisionView[]
+  relationTargets?: RelationTarget[]
+  baseFinalRoots?: { targetKey: string; rootNodeId: string }[]
   segVersionId: string
   guideVersionId: string
   revision: number
@@ -298,6 +372,9 @@ export interface AdjudicationDraft {
 
 export interface ReviewIssue {
   id: string
+  revision?: number
+  segVersionId?: string
+  historical?: boolean
   taskId: string
   objectRef: string
   question: string
@@ -315,6 +392,12 @@ export interface PlanSegment {
   startCp: number
   endCp: number
   quote: string
+  segmentId?: string | null
+}
+
+export interface TeachingScore {
+  correct: number
+  comparable: number
 }
 
 export interface ActivityMember {
@@ -343,6 +426,9 @@ export interface ActivityView {
   memberCount: number
   submittedCount: number
   myRole: 'TEACHER' | 'LEARNER'
+  demoTaskId?: string | null
+  demoFinalSnapshotId?: string | null
+  standardSegVersionId?: string | null
 }
 
 export interface AnswerItemView {
@@ -352,6 +438,8 @@ export interface AnswerItemView {
   expectedValue: string
   guideSection: string
   enabled: boolean
+  answerStatus?: 'NOT_CONFIGURED' | 'ANSWERABLE' | 'UNANSWERABLE'
+  unanswerableReason?: string | null
 }
 
 export interface AnswerKeyView {
@@ -389,6 +477,8 @@ export interface AttemptView {
   answerVersion?: number | null
   correct?: number | null
   comparable?: number | null
+  historicalScore?: TeachingScore | null
+  standardSegVersionId?: string | null
 }
 
 export interface FeedbackView {
@@ -401,6 +491,7 @@ export interface FeedbackView {
   guideRef: string
   answerKeyId: string
   answerVersion: number
+  answerStatus?: 'ANSWERED' | 'NOT_ANSWERED' | 'UNANSWERABLE' | 'NOT_RECORDED'
 }
 
 export interface SummaryRow {
@@ -412,6 +503,10 @@ export interface SummaryRow {
   differences: FeedbackView[]
   correct?: number | null
   comparable?: number | null
+  configured?: number | null
+  answerable?: number | null
+  answered?: number | null
+  historicalScore?: TeachingScore | null
 }
 
 export interface SummaryView {
@@ -467,6 +562,10 @@ export interface MetricDefinition {
   state: string
   confirmedBy?: string | null
   confirmedAt?: string | null
+  algorithmCode?: string | null
+  approvalEvidence?: string | null
+  approvedBy?: string | null
+  approvedOn?: string | null
 }
 
 export interface MetricView {
@@ -478,6 +577,21 @@ export interface MetricView {
   denominator?: string | null
   evidence: string
   inputIds: string[]
+  minimumValue?: string | null
+  pairCount?: number | null
+  scopeHash?: string
+  createdAt?: string
+  basisSegVersionId?: string | null
+  passesFormalGate?: boolean
+  pairs?: {
+    leftOwnerId: string
+    rightOwnerId: string
+    leftProposalId: string
+    rightProposalId: string
+    intersection: number
+    union: number
+    value: number
+  }[]
 }
 
 export interface AdminUser {

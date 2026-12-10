@@ -28,7 +28,8 @@ class TransactionCorrectnessIT extends SupportFlows {
     }
 
     private ResponseEntity<Map> unify(Flow f, TestApi.Session session, Map<String, Object> body) {
-        return api().post(session, "/api/v1/tasks/" + f.taskId() + "/unified-segmentations", body, Map.class);
+        Long revision = jdbc.queryForObject("select revision from annotation_task where id=?", Long.class, f.taskId());
+        return versionedPost(session, "/api/v1/tasks/" + f.taskId() + "/unified-segmentations", body, revision);
     }
 
     @Test
@@ -257,7 +258,7 @@ class TransactionCorrectnessIT extends SupportFlows {
                 "elements", elements(f.segmentIds().get(0), "SF", f.segmentIds().get(1), "SM", f.segmentIds().get(2), "GM-L"),
                 "relationNodes", List.of(), "roots", List.of());
         var replies = concurrently(() -> api().put(session, "/api/v1/tasks/" + f.taskId() + "/drafts/me", body, expected, Map.class));
-        assertThat(replies.stream().map(r -> r.getStatusCode().value()).toList()).containsExactlyInAnyOrder(200, 409);
+        assertThat(replies.stream().map(r -> r.getStatusCode().value()).toList()).containsExactlyInAnyOrder(200, 412);
         assertThat(revision(getDraft(f.world().annotatorALogin(), f.taskId()))).isEqualTo(expected + 1);
     }
 

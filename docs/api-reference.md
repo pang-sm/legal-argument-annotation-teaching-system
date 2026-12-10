@@ -1,5 +1,23 @@
 # REST 接口参考
 
+## 最终核心业务接口
+
+| 接口（前缀 `/api/v1`） | 权限、版本与结果 |
+| --- | --- |
+| `GET /tasks/{id}/comparison-rounds` | 指定裁定者读取候选、当前轮、历史轮和源状态，响应包含 `taskRevision`。候选投影禁止缓存，以反映独立新提交。 |
+| `POST /tasks/{id}/comparison-rounds` | 指定裁定者以 `If-Match`、`Idempotency-Key` 和明确确认的 `snapshotIds` 冻结。版本过期 412。集合含不合格来源或不足两名作者时拒绝。相同键与载荷回放原轮。 |
+| `POST /tasks/{id}/comparisons` | FORMAL 默认读取当前冻结轮。显式传快照列表用于只读核对。写入裁定仍受当前轮限制。DEMO 保留单人准备。 |
+| `POST /tasks/{id}/snapshots/{snapshotId}/withdrawal` | 有资格的本人撤回个人作品，或指定裁定者明确判定来源失效。`reason` 必填。成功 204，相关最终版进入历史并停止新导出、下载失效来源的文件。 |
+| `POST /tasks/{id}/decisions` | 正式决定绑定当前比较轮和草稿依据。关系 `EXCLUDE` 要求规范目标键、来源快照、根节点和理由。`KEEP_CURRENT` 要求轮次登记的基准最终版及同上下文根。图示与最终确认校验必要关系目标及待复核事项。 |
+| `GET /tasks/{id}/segmentation-migration-advice?oldSegVersionId=&newSegVersionId=` | 按任务处理权限读两个统一版的区间建议。返回重叠码点、双向覆盖率、IoU、多对多标志和无匹配；需要跨文本对齐时返回 `NEEDS_ALIGNMENT`。 |
+| `POST /admin/metric-definitions/{id}/confirm` | 管理员登记已取得的书面依据 `approvalEvidence`、批准人 `approvedBy` 和日期 `approvedOn`。历史无依据的确认状态不能用于新正式统一。 |
+| `POST /tasks/{id}/metrics` | 指定裁定者登记真实提案。保存输入、逐对证据、均值、最低值和批准依据。 |
+| `POST /tasks/{id}/unified-segmentations` | 以任务修订的 `If-Match` 确认。正式任务关联已登记指标及一致提案，精确比较严格大于 0.80。多人聚合政策待批准时返回 409。DEMO 人工统一豁免指标。 |
+| `POST /activities`、`GET /activities/{id}/answer-keys` | 新选教学素材可固定 `demoTaskId`、`demoFinalSnapshotId` 和 `standardSegVersionId`。教师可读已有答案版次，学生按本人已交快照读取反馈。 |
+| `POST /tasks/{id}/exports` | 当前有效快照才生成新文件。JSON 及带图的 SVG 绑定比较轮；包含私人来源的版本按裁定权限下载。标准幂等键可回放导出回执。 |
+
+在支持对应 HTTP 条件头的接口中，缺少 `If-Match` 返回 428，头部版本失配返回 412，依据失效或同键请求内容改变返回 409。显式支持旧 JSON 修订字段的接口继续识别旧客户端，旧载荷的冲突响应保持兼容。新写入应以服务端返回的资源版本作为依据。
+
 前缀 `/api/v1`，UTF-8 JSON，同源 Cookie 会话。写请求需要 `X-XSRF-TOKEN`（登录与注册除外）。
 
 ## 约定
@@ -67,10 +85,10 @@
 | GET | `/tasks/{id}/segmentation-proposals` | 当前任务已提交提案（指定裁定者） |
 | GET | `/tasks/{id}/metric-definitions` | 指标口径列表 |
 | POST | `/tasks/{id}/metrics` | 登记一致性结果（服务端按已确认口径重算） |
-| GET | `/tasks/{id}/metrics` | 一致性记录 |
-| POST | `/tasks/{id}/unified-segmentations` | 确认统一切割（严格大于 80%） |
+| GET | `/tasks/{id}/metrics` | 一致性记录与逐对来源，仅指定裁定者可读 |
+| POST | `/tasks/{id}/unified-segmentations` | If-Match 保护任务修订。正式切割需要合格指标且严格大于 80%，DEMO 豁免 |
 | GET | `/admin/metric-definitions` | 口径列表（管理员） |
-| POST | `/admin/metric-definitions/{id}/confirm` | 确认口径 |
+| POST | `/admin/metric-definitions/{id}/confirm` | 登记已有的书面口径批准、批准人和批准日期 |
 
 ## 标注与提交
 
@@ -88,12 +106,12 @@
 | --- | --- | --- |
 | POST | `/tasks/{id}/comparisons` | 结构化差异（边界/要素/关系方向/成员） |
 | GET | `/tasks/{id}/adjudication-draft` | 裁定草稿、决定、提交列、图示 |
-| POST | `/tasks/{id}/decisions` | ADOPT / RELABEL / REVOKE / CONFIRM_GRAPH |
+| POST | `/tasks/{id}/decisions` | 采纳、要素重标、撤销、关系明确不采纳、保留基准结构 |
 | POST | `/decisions/{id}/revoke` | 撤销某决定（追加记录） |
 | POST | `/tasks/{id}/graph-confirmation` | 确认图示复核 |
 | POST | `/tasks/{id}/review-issues` | 登记待复核事项 |
-| GET | `/tasks/{id}/review-issues` | 复核事项列表 |
-| POST | `/review-issues/{id}/opinion` | 登记真实复核意见 |
+| GET | `/tasks/{id}/review-issues` | 仅指定裁定者。`segVersionId` 绑定切割，`historical` 标记只读旧记录 |
+| POST | `/review-issues/{id}/opinion` | 登记真实复核意见。旧切割或历史无切割依据的记录返回 409 |
 | POST | `/tasks/{id}/finalizations` | 最终确认（幂等） |
 
 ## 教学
@@ -108,7 +126,7 @@
 | POST | `/activities/{id}/answer-keys/{keyId}/publish` | 发布答案版本 |
 | GET | `/activities/{id}/answer-keys/current` | 本活动负责教师的答案配置入口 |
 | GET | `/activities/{id}/attempts/me` | 本人试标；已交卷时含提交快照与当次绑定的答案版本 |
-| PUT | `/activities/{id}/attempts/me` | 保存本人试标草稿，请求体携带 `expectedRevision` |
+| PUT | `/activities/{id}/attempts/me` | 保存本人试标草稿，支持 If-Match。旧活动兼容 `expectedRevision` 请求体 |
 | POST | `/activities/{id}/attempts/submit` | 提交试标（幂等） |
 | GET | `/training-snapshots/{id}/feedback` | 已交快照本人或本活动负责教师可读。逐题返回 `expected`、`actual`、`correct`、`difference`、`guideRef`、`answerKeyId` 和 `answerVersion` |
 | GET | `/activities/{id}/summary` | 本活动负责教师可读。`rows`、`submittedCount` 对应当前成员，`formerRows` 保留已离组提交，`historicalSubmittedCount` 为累计已交人数 |

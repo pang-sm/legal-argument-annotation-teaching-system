@@ -6,6 +6,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.adjudication.domain.AdjudicationDecision;
 import com.nju.lawarg.adjudication.domain.ReviewIssue;
 import com.nju.lawarg.adjudication.infrastructure.AdjudicationRepository;
+import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository;
+import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.Member;
+import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.Round;
+import com.nju.lawarg.adjudication.application.AdjudicationDraftView.RelationSource;
+import com.nju.lawarg.adjudication.application.AdjudicationDraftView.RelationTarget;
+import com.nju.lawarg.adjudication.application.AdjudicationDraftView.BaseFinalRoot;
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.annotation.application.SegmentationService;
 import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
@@ -26,7 +32,6 @@ import com.nju.lawarg.common.port.ReviewProgressPort;
 import com.nju.lawarg.common.port.SnapshotReadPort;
 import com.nju.lawarg.common.port.TaskContext;
 import com.nju.lawarg.common.port.TaskContextPort;
-import com.nju.lawarg.common.port.TaskMemberPort;
 import com.nju.lawarg.common.port.TaskPointerPort;
 import com.nju.lawarg.common.port.UserDirectoryPort;
 import com.nju.lawarg.guide.application.GuideService;
@@ -37,7 +42,6 @@ import com.nju.lawarg.identity.application.CurrentUserHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -46,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -55,7 +60,7 @@ public class AdjudicationService implements ReviewProgressPort {
     private final AdjudicationMaterializer materializer;
 
     public record ComparisonResult(String segVersionId, List<SubmissionInfo> submissions,
-                                   List<PairDiff> differences) {
+                                   List<PairDiff> differences, UUID comparisonRoundId) {
     }
 
     public record SubmissionInfo(String snapshotId, String ownerId, String ownerName, String submittedAt,
@@ -70,7 +75,7 @@ public class AdjudicationService implements ReviewProgressPort {
 
     private final AuthorizationPolicy auth;
     private final TaskContextPort taskContext;
-    private final TaskMemberPort taskMembers;
+    private final ComparisonRoundRepository rounds;
     private final TaskPointerPort taskPointers;
     private final GuideService guides;
     private final SegmentationService segmentation;
@@ -87,7 +92,7 @@ public class AdjudicationService implements ReviewProgressPort {
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
     private final com.nju.lawarg.common.AuditLog auditLog;
 
-    public AdjudicationService(AuthorizationPolicy auth, TaskContextPort taskContext, TaskMemberPort taskMembers,
+    public AdjudicationService(AuthorizationPolicy auth, TaskContextPort taskContext, ComparisonRoundRepository rounds,
                                TaskPointerPort taskPointers, GuideService guides,
                                SegmentationService segmentation, AnnotationService annotations,
                                SnapshotRepository snapshots, AdjudicationRepository repository,
@@ -100,7 +105,7 @@ public class AdjudicationService implements ReviewProgressPort {
         this.materializer = materializer;
         this.auth = auth;
         this.taskContext = taskContext;
-        this.taskMembers = taskMembers;
+        this.rounds = rounds;
         this.taskPointers = taskPointers;
         this.guides = guides;
         this.segmentation = segmentation;
@@ -120,15 +125,28 @@ public class AdjudicationService implements ReviewProgressPort {
 
     // ------------------------------------------------------------ 对照
 
+    @Transactional
     public ComparisonResult compare(UUID taskId, List<UUID> snapshotIds) {
+        auth.requireTaskAdjudicator(taskId);
+        taskLocks.lockTask(taskId);
         auth.requireTaskAdjudicator(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
         }
         List<SnapshotReadPort.SnapshotView> views = new ArrayList<>();
+        UUID comparisonRoundId = null;
         if (snapshotIds == null || snapshotIds.isEmpty()) {
-            views.addAll(annotations.personalSnapshots(taskId, ctx.activeSegId()));
+            if (ComparisonRoundService.formal(ctx)) {
+                Round round = rounds.current(taskId);
+                if (round != null) {
+                    comparisonRoundId = round.id();
+                    var members = requireValidRound(ctx, round);
+                    members.forEach(member -> views.add(snapshots.load(taskId, member.snapshotId())));
+                }
+            } else {
+                views.addAll(annotations.personalSnapshots(taskId, ctx.activeSegId()));
+            }
         } else {
             for (UUID id : new LinkedHashSet<>(snapshotIds)) {
                 SnapshotReadPort.SnapshotView view = snapshots.load(taskId, id);
@@ -155,31 +173,54 @@ public class AdjudicationService implements ReviewProgressPort {
                 diffs.add(new PairDiff(a.snapshotId().toString(), b.snapshotId().toString(), report));
             }
         }
-        return new ComparisonResult(ctx.activeSegId().toString(), infos, diffs);
+        return new ComparisonResult(ctx.activeSegId().toString(), infos, diffs, comparisonRoundId);
     }
 
     // ------------------------------------------------------------ 裁定草稿
 
     @Transactional
     public AdjudicationDraftView getDraft(UUID taskId) {
-        CurrentUser actor = requireAdjudicator(taskId);
+        requireAdjudicator(taskId);
         // The response's graph, context and revision must describe one reviewed state.
         taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
         }
-        AdjudicationMaterializer.Materialized m = materializer.materialize(taskId, ctx);
-        return view(taskId, ctx, m);
+        Round round = rounds.current(taskId);
+        boolean blocked = round != null && rounds.members(round.id()).stream().anyMatch(member -> !member.valid());
+        try {
+            var materialized = blocked || (ComparisonRoundService.formal(ctx) && round == null)
+                    ? materializer.empty() : materializer.materialize(taskId, ctx, roundId(round));
+            return view(taskId, ctx, round, blocked, materialized);
+        } catch (ApiException ex) {
+            if (!"COMPARISON_BASE_SOURCE_INVALID".equals(ex.code())) {
+                throw ex;
+            }
+            return view(taskId, ctx, round, true, materializer.empty());
+        }
     }
 
     @Transactional
     public AdjudicationDraftView decide(UUID taskId, DecisionInput input) {
         CurrentUser actor = requireAdjudicator(taskId);
         taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
+        }
+        String decisionHash = input.operationId() == null ? null : Hashes.sha256("decision:" + Json.write(input));
+        if (input.operationId() != null) {
+            var existing = receipts.find(actor.userId(), "TASK", taskId, input.operationId());
+            if (!existing.isEmpty()) {
+                var receipt = existing.getFirst();
+                if (!decisionHash.equals(receipt.requestHash()) || receipt.responseBody() == null) {
+                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+                }
+                return Json.read(receipt.responseBody(), AdjudicationDraftView.class);
+            }
         }
         var draft = repository.draft(taskId).orElse(null);
         long currentRevision = draft == null ? 0 : draft.revision();
@@ -189,13 +230,24 @@ public class AdjudicationService implements ReviewProgressPort {
         if (input.expectedRevision() != null && input.expectedRevision() != currentRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "裁定草稿已在其他终端更新，请重新加载", currentRevision);
         }
-        if ("CONFIRM_GRAPH".equalsIgnoreCase(input.action())) {
-            if (input.expectedSegVersionId() == null) {
-                throw ApiException.invalid(ErrorCodes.MISSING_SOURCE, "图示确认必须携带实际审阅的切割版本");
-            }
-            if (!ctx.activeSegId().equals(input.expectedSegVersionId())) {
-                throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "图示基于旧切割版本，请重新加载并审阅当前图示");
-            }
+        if ("CONFIRM_GRAPH".equalsIgnoreCase(input.action()) && input.expectedSegVersionId() == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_SOURCE, "图示确认必须携带实际审阅的切割版本");
+        }
+        if (input.expectedSegVersionId() != null && !ctx.activeSegId().equals(input.expectedSegVersionId())) {
+            throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "裁定基于旧切割版本，请重新加载当前依据");
+        }
+        String action = input.action() == null ? "" : input.action().toUpperCase(java.util.Locale.ROOT);
+        if (Set.of("ADOPT", "EXCLUDE", "KEEP_CURRENT").contains(action)
+                && input.sourceSnapshotId() != null && snapshots.find(taskId, input.sourceSnapshotId()).isEmpty()) {
+            throw ApiException.notFound("提交不存在或不可访问");
+        }
+        Round round = rounds.current(taskId);
+        List<Member> roundMembers = requireValidRound(ctx, round);
+        if (input.expectedComparisonRoundId() != null && !input.expectedComparisonRoundId().equals(roundId(round))) {
+            throw ApiException.conflict("STALE_COMPARISON_ROUND", "裁定依据的比较轮已更换，请重新加载");
+        }
+        if (round != null && input.expectedComparisonRoundId() == null && input.expectedRevision() == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_REVISION, "请携带实际审阅的裁定草稿修订号或比较轮");
         }
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         Set<String> segments = new HashSet<>();
@@ -203,26 +255,41 @@ public class AdjudicationService implements ReviewProgressPort {
             segments.add(s.id().toString());
         }
 
-        String action = input.action() == null ? "" : input.action().toUpperCase();
-        String targetKind = input.targetKind() == null ? "" : input.targetKind().toUpperCase();
+        String targetKind = input.targetKind() == null ? "" : input.targetKind().toUpperCase(java.util.Locale.ROOT);
         String targetKey;
         String sourceItemId = input.sourceItemId();
         UUID sourceSnapshotId = input.sourceSnapshotId();
         String decidedValue = null;
 
         switch (action) {
-            case "ADOPT" -> {
+            case "ADOPT", "EXCLUDE", "KEEP_CURRENT" -> {
                 if (sourceSnapshotId == null || sourceItemId == null) {
-                    throw ApiException.invalid(ErrorCodes.MISSING_SOURCE, "采纳必须引用真实来源快照与来源项");
+                    throw ApiException.invalid(ErrorCodes.MISSING_SOURCE, "关系处理及采纳必须引用真实来源快照与来源项");
                 }
-                SnapshotReadPort.SnapshotView source = snapshots.load(taskId, sourceSnapshotId);
-                if (!"PERSONAL".equals(source.sourceKind())) {
-                    throw ApiException.unprocessable(ErrorCodes.NOT_A_SUBMISSION, "采纳来源必须是个人独立提交");
+                UUID requestedSource = sourceSnapshotId;
+                if (!"ADOPT".equals(action) && !"RELATION".equals(targetKind)) {
+                    throw ApiException.invalid(ErrorCodes.INVALID_TARGET_KIND, "明确不采纳和保留当前结构只支持关系根");
                 }
-                if (!source.segVersionId().equals(ctx.activeSegId())) {
-                    throw ApiException.conflict(ErrorCodes.STALE_INPUT, "来源提交基于旧切割版本，不能作为有效裁定来源");
+                boolean keep = "KEEP_CURRENT".equals(action);
+                if (keep) {
+                    if (round == null || !requestedSource.equals(round.baseFinalSnapshotId())) {
+                        throw ApiException.conflict("NO_COMPARISON_BASE_FINAL", "本轮没有可用于保留结构的基准最终成果");
+                    }
+                } else if (round != null && roundMembers.stream().noneMatch(member -> member.snapshotId().equals(requestedSource))) {
+                    throw ApiException.conflict("SOURCE_OUTSIDE_COMPARISON_ROUND", "提交不是本轮已冻结的来源");
+                } else if (round == null && "EXCLUDE".equals(action)) {
+                    throw ApiException.conflict("NO_COMPARISON_ROUND", "明确不采纳须基于已冻结的比较轮");
                 }
-                if (!source.valid()) {
+
+                SnapshotReadPort.SnapshotView source = snapshots.load(taskId, requestedSource);
+                String expectedKind = keep ? "FINAL" : "PERSONAL";
+                if (!expectedKind.equals(source.sourceKind())) {
+                    throw ApiException.unprocessable(ErrorCodes.NOT_A_SUBMISSION, "裁定来源类型不符合本次操作");
+                }
+                if (!source.segVersionId().equals(ctx.activeSegId()) || !source.guideVersionId().equals(ctx.guideVersionId())) {
+                    throw ApiException.conflict(ErrorCodes.STALE_INPUT, "来源提交拘束于其他切割或指南版本");
+                }
+                if (!keep && !source.valid()) {
                     throw ApiException.conflict(ErrorCodes.STALE_INPUT, "来源提交已失效");
                 }
                 if ("ELEMENT".equals(targetKind)) {
@@ -239,12 +306,14 @@ public class AdjudicationService implements ReviewProgressPort {
                     sourceItemId = segId;
                 } else if ("RELATION".equals(targetKind)) {
                     final String itemId = sourceItemId;
-                    var node = source.relationNodes().stream()
-                            .filter(n -> n.nodeId().equals(itemId))
-                            .findFirst()
-                            .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.SOURCE_ITEM_MISSING,
-                                    "来源提交中没有该关系节点"));
-                    targetKey = AdjudicationMaterializer.canonicalOf(source, node);
+                    targetKey = canonicalRoot(source, itemId);
+                    if (input.targetKey() != null && !input.targetKey().equals(targetKey)
+                            || !"ADOPT".equals(action) && input.targetKey() == null) {
+                        throw ApiException.unprocessable("RELATION_TARGET_MISMATCH", "关系目标与真实来源的根结构不一致");
+                    }
+                    if (keep) {
+                        decidedValue = Json.write(AdjudicationMaterializer.freezeSubtree(source, itemId));
+                    }
                 } else {
                     throw ApiException.invalid(ErrorCodes.INVALID_TARGET_KIND, "采纳只支持 ELEMENT 或 RELATION");
                 }
@@ -268,7 +337,7 @@ public class AdjudicationService implements ReviewProgressPort {
                     if (preview == null) {
                         throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "重标的关系结构不合法");
                     }
-                    targetKey = materializer.validateRelabel(preview, taskId, ctx, segments, validator);
+                    targetKey = materializer.validateRelabel(preview, taskId, ctx, roundId(round), segments, validator);
                 } else {
                     throw ApiException.invalid(ErrorCodes.INVALID_TARGET_KIND, "重标只支持 ELEMENT 或 RELATION");
                 }
@@ -282,8 +351,12 @@ public class AdjudicationService implements ReviewProgressPort {
                 if (!previous.taskId().equals(taskId)) {
                     throw ApiException.unprocessable(ErrorCodes.CROSS_TASK, "前序决定不属于本任务");
                 }
-                if (!previous.segVersionId().equals(ctx.activeSegId())) {
-                    throw ApiException.conflict(ErrorCodes.STALE_INPUT, "不能撤销旧切割版本的决定");
+                if (!previous.segVersionId().equals(ctx.activeSegId())
+                        || !Objects.equals(previous.comparisonRoundId(), roundId(round))) {
+                    throw ApiException.conflict(ErrorCodes.STALE_INPUT, "只能撤销本轮及当前切割的决定");
+                }
+                if (previous.revoke()) {
+                    throw ApiException.unprocessable(ErrorCodes.INVALID_ACTION, "无法撤销撤销记录");
                 }
                 targetKind = previous.targetKind();
                 targetKey = previous.targetKey();
@@ -293,17 +366,17 @@ public class AdjudicationService implements ReviewProgressPort {
                 targetKey = "GRAPH";
             }
             default -> throw ApiException.invalid(ErrorCodes.INVALID_ACTION,
-                    "决定动作只能为 ADOPT、RELABEL、REVOKE 或 CONFIRM_GRAPH");
+                    "不支持该裁定动作");
         }
 
         if (input.reason() == null || input.reason().isBlank()) {
-            throw ApiException.invalid(ErrorCodes.MISSING_REASON, "裁定决定必须说明理由");
+            throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "裁定决定必须说明理由");
         }
 
         UUID decisionId = UUID.randomUUID();
         AdjudicationDecision decision = new AdjudicationDecision(decisionId, taskId, ctx.activeSegId(),
                 targetKind, targetKey, sourceSnapshotId, sourceItemId, decidedValue, action,
-                input.reason().trim(), actor.userId(), input.previousDecisionId(), Instant.now());
+                input.reason().trim(), actor.userId(), input.previousDecisionId(), Instant.now(), roundId(round));
         repository.insertDecision(decision);
 
         // 结构变更使原最终成果退出当前有效状态，但保留其正文与来源
@@ -314,47 +387,84 @@ public class AdjudicationService implements ReviewProgressPort {
         }
         // 任何结构变更清除图示已复核标记
         boolean graphConfirmed = "CONFIRM_GRAPH".equals(action);
-        AdjudicationMaterializer.Materialized m = materializer.materialize(taskId, ctx);
+        AdjudicationMaterializer.Materialized m = materializer.materialize(taskId, ctx, roundId(round));
         repository.upsertDraft(taskId, ctx.activeSegId(), ctx.guideVersionId(), Json.write(m.payload()),
-                graphConfirmed);
-        return view(taskId, ctx, m);
+                graphConfirmed, roundId(round));
+        var result = view(taskId, taskContext.context(taskId), round, false, m);
+        if (input.operationId() != null) {
+            receipts.insert(actor.userId(), "TASK", taskId, input.operationId(), decisionHash, decisionId,
+                    "ADJUDICATION_DECISION", Json.write(result));
+        }
+        return result;
     }
 
     @Transactional
-    public AdjudicationDraftView confirmGraph(UUID taskId, String reason, Long expectedRevision, UUID expectedSegVersionId) {
+    public AdjudicationDraftView confirmGraph(UUID taskId, String reason, Long expectedRevision,
+                                              UUID expectedSegVersionId, UUID expectedComparisonRoundId) {
         return decide(taskId, new DecisionInput("GRAPH", "GRAPH", null, null, null,
-                "CONFIRM_GRAPH", reason == null ? "裁定者已复核最终论证图" : reason, null, expectedRevision, null, expectedSegVersionId));
+                "CONFIRM_GRAPH", reason == null ? "裁定者已复核最终论证图" : reason, null,
+                expectedRevision, null, expectedSegVersionId, expectedComparisonRoundId));
     }
 
     // ------------------------------------------------------------ 复核
 
     @Transactional
-    public ReviewIssue createReview(UUID taskId, String objectRefJson, String question) {
+    public ReviewIssue createReview(UUID taskId, String objectRefJson, String question,
+                                    UUID expectedSegVersionId, UUID operationId) {
         CurrentUser actor = requireAdjudicator(taskId);
         taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
+        String hash = Hashes.sha256("review:" + Json.write(new Object[] { objectRefJson, question, expectedSegVersionId }));
+        var previous = replayReview(actor.userId(), taskId, operationId, hash);
+        if (previous != null) {
+            return previous;
+        }
+        TaskContext context = taskContext.context(taskId);
+        if (context.activeSegId() == null || expectedSegVersionId != null && !expectedSegVersionId.equals(context.activeSegId())) {
+            throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "复核事项需要基于已确认的当前切割");
+        }
         if (question == null || question.isBlank()) {
             throw ApiException.invalid(ErrorCodes.MISSING_QUESTION, "复核事项必须说明争议对象与问题");
         }
         ReviewIssue issue = new ReviewIssue(UUID.randomUUID(), taskId,
                 objectRefJson == null ? "{}" : objectRefJson, question.trim(), "PENDING",
-                null, null, null, actor.userId(), null, Instant.now());
+                null, null, null, actor.userId(), null, Instant.now(), 0, context.activeSegId(), false);
         repository.insertReview(issue);
+        recordReviewReceipt(actor.userId(), issue, operationId, hash);
         return issue;
     }
 
     public List<ReviewIssue> listReviews(UUID taskId) {
-        auth.requireTaskRead(taskId);
+        auth.requireTaskAdjudicator(taskId);
         return repository.reviews(taskId);
     }
 
     /** 未经真实专家确认不得伪造意见：意见、确认人与依据缺一不可。 */
     @Transactional
-    public ReviewIssue recordReview(UUID issueId, String opinion, String confirmedPerson, String evidence) {
-        ReviewIssue issue = repository.findReview(issueId)
-                .orElseThrow(() -> ApiException.notFound("复核事项不存在"));
-        requireAdjudicator(issue.taskId());
-        taskLocks.lockTask(issue.taskId());
-        if (issue.state().equals("RESOLVED")) {
+    public ReviewIssue recordReview(UUID issueId, String opinion, String confirmedPerson, String evidence,
+                                    Long expectedRevision, UUID operationId) {
+        var before = repository.findReview(issueId).orElseThrow(() -> ApiException.notFound("复核事项不存在"));
+        UUID taskId = before.taskId();
+        CurrentUser actor = requireAdjudicator(taskId);
+        taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
+        String hash = Hashes.sha256("opinion:" + Json.write(new Object[] {
+                issueId, opinion, confirmedPerson, evidence, expectedRevision }));
+        var previous = replayReview(actor.userId(), taskId, operationId, hash);
+        if (previous != null) {
+            return previous;
+        }
+        var issue = repository.findReview(issueId).orElseThrow(() -> ApiException.notFound("复核事项不存在"));
+        if (issue.historical()) {
+            throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "历史复核事项仅供查阅");
+        }
+        if (expectedRevision != null && expectedRevision != issue.revision()) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "复核事项已更新", issue.revision());
+        }
+        if ("RESOLVED".equals(issue.state())) {
+            if (operationId != null) {
+                throw ApiException.conflict("REVIEW_ALREADY_RESOLVED", "该事项已有确认意见");
+            }
             return issue;
         }
         if (opinion == null || opinion.isBlank() || confirmedPerson == null || confirmedPerson.isBlank()
@@ -363,41 +473,79 @@ public class AdjudicationService implements ReviewProgressPort {
                     "登记复核意见必须提供实际意见、确认人说明与依据");
         }
         repository.resolveReview(issueId, opinion.trim(), confirmedPerson.trim(), evidence.trim());
-        return repository.findReview(issueId).orElseThrow(() -> ApiException.notFound("复核事项不存在"));
+        var result = repository.findReview(issueId).orElseThrow(() -> ApiException.notFound("复核事项不存在"));
+        recordReviewReceipt(actor.userId(), result, operationId, hash);
+        return result;
+    }
+
+    private ReviewIssue replayReview(UUID actor, UUID taskId, UUID operationId, String hash) {
+        if (operationId == null) {
+            return null;
+        }
+        var existing = receipts.find(actor, "TASK", taskId, operationId);
+        if (existing.isEmpty()) {
+            return null;
+        }
+        var receipt = existing.getFirst();
+        if (!hash.equals(receipt.requestHash()) || receipt.responseBody() == null) {
+            throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+        }
+        return Json.read(receipt.responseBody(), ReviewIssue.class);
+    }
+
+    private void recordReviewReceipt(UUID actor, ReviewIssue issue, UUID operationId, String hash) {
+        if (operationId != null) {
+            receipts.insert(actor, "TASK", issue.taskId(), operationId, hash, issue.id(), "REVIEW_ISSUE", Json.write(issue));
+        }
     }
 
     // ------------------------------------------------------------ 最终确认
 
     @Transactional
     public FinalizeResult finalizeTask(UUID taskId, long draftRevision, boolean graphConfirmed,
-                                       UUID operationId) {
+                                       UUID operationId, UUID expectedSegVersionId, UUID expectedRoundId) {
         CurrentUser actor = requireAdjudicator(taskId);
         taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
+        String requestHash = Hashes.sha256("finalize:" + taskId + ":" + draftRevision + ":" + graphConfirmed
+                + ":" + expectedSegVersionId + ":" + expectedRoundId);
+        if (operationId != null) {
+            var existing = receipts.find(actor.userId(), "TASK", taskId, operationId);
+            if (!existing.isEmpty()) {
+                var receipt = existing.getFirst();
+                if (receipt.responseBody() == null) {
+                    return replayLegacyFinal(taskId, draftRevision, graphConfirmed, receipt);
+                }
+                if (!receipt.requestHash().equals(requestHash)) {
+                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+                }
+                return Json.read(receipt.responseBody(), FinalizeResult.class);
+            }
+        }
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
+        }
+        Round round = rounds.current(taskId);
+        List<Member> roundMembers = requireValidRound(ctx, round);
+        if (expectedRoundId != null && !expectedRoundId.equals(roundId(round))) {
+            throw ApiException.conflict("STALE_COMPARISON_ROUND", "最终确认依据的比较轮已更换");
+        }
+        if (expectedSegVersionId != null && !expectedSegVersionId.equals(ctx.activeSegId())) {
+            throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "最终确认依据的切割已更换");
         }
         var draft = repository.draft(taskId)
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ADJUDICATION_DRAFT, "尚无裁定草稿"));
         if (draft.revision() != draftRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "裁定草稿已更新，请重新加载", draft.revision());
         }
-        if (!graphConfirmed || !draft.graphConfirmed()) {
+        if (!graphConfirmed || !draft.graphConfirmed() || !Objects.equals(draft.comparisonRoundId(), roundId(round))) {
             throw ApiException.conflict(ErrorCodes.GRAPH_NOT_CONFIRMED, "最终确认前必须复核并确认论证图");
         }
         if (repository.pendingReviews(taskId) > 0) {
             throw ApiException.conflict(ErrorCodes.PENDING_REVIEWS, "存在待专家复核事项，不能完成最终确认");
         }
-        if ("FORMAL".equals(ctx.kind())) {
-            int submitted = snapshots.countSubmittedAnnotators(taskId, ctx.activeSegId());
-            List<UUID> annotators = taskMembers.activeAnnotatorIds(taskId);
-            if (annotators.size() < 2 || submitted < 2) {
-                throw ApiException.conflict(ErrorCodes.INSUFFICIENT_INDEPENDENT_SUBMISSIONS,
-                        "正式任务需要至少两份不同账号的真实独立提交才能最终确认");
-            }
-        }
-
-        AdjudicationMaterializer.Materialized m = materializer.materialize(taskId, ctx);
+        AdjudicationMaterializer.Materialized m = materializer.materialize(taskId, ctx, roundId(round));
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         Map<String, String> labels = new HashMap<>();
         for (var e : m.payload().elements()) {
@@ -421,18 +569,14 @@ public class AdjudicationService implements ReviewProgressPort {
                     "最终结果仍有未标注片段: " + String.join("、", unlabeled));
         }
 
-        String requestHash = Hashes.sha256("finalize:" + taskId + ":" + draftRevision + ":"
-                + ctx.activeSegId() + ":" + m.payloadJson());
-        if (operationId != null) {
-            var existing = receipts.find(actor.userId(), "TASK", taskId, operationId);
-            if (!existing.isEmpty()) {
-                if (!existing.get(0).requestHash().equals(requestHash)) {
-                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
-                }
-                return new FinalizeResult(existing.get(0).resultId().toString(),
-                        snapshots.find(taskId, existing.get(0).resultId())
-                                .map(SnapshotRepository.SnapshotRow::contentHash).orElse(""),
-                        m.decisionIds().size());
+        if (round != null) {
+            List<Map<String, Object>> unresolved = relationTargets(taskId, roundMembers, m).stream()
+                    .filter(target -> !Set.of("ADOPTED", "EXCLUDED", "KEPT").contains(target.status()))
+                    .map(target -> Map.<String, Object>of("targetKey", target.targetKey(), "status", target.status()))
+                    .toList();
+            if (!unresolved.isEmpty()) {
+                throw new ApiException(org.springframework.http.HttpStatus.CONFLICT, "UNRESOLVED_RELATION_DISPUTES",
+                        "请逐项处理比较轮的全部关系根结构后再最终确认", unresolved, null);
             }
         }
 
@@ -446,10 +590,13 @@ public class AdjudicationService implements ReviewProgressPort {
         }
         snapshots.insertNormalized(finalId, ctx.activeSegId(), ctx.guideVersionId(),
                 elements, validation.normalized());
+        if (round != null) {
+            rounds.bindFinal(ctx, finalId, round.id());
+        }
         for (UUID decisionId : m.decisionIds()) {
             repository.insertFinalMapping(finalId, decisionId);
         }
-        repository.recordFinalization(taskId, finalId, actor.userId(), ctx.activeSegId(), ctx.currentFinalId());
+        repository.recordFinalization(taskId, finalId, actor.userId(), ctx.activeSegId(), ctx.currentFinalId(), roundId(round));
         if (ctx.currentFinalId() != null) {
             validity.append("ANNOTATION_SNAPSHOT", ctx.currentFinalId(), "SUPERSEDED",
                     "FINAL_REPLACED", finalId, actor.userId());
@@ -458,14 +605,33 @@ public class AdjudicationService implements ReviewProgressPort {
         auditLog.record(actor.userId(), "FINAL_SNAPSHOT_CREATED", "ANNOTATION_SNAPSHOT", finalId,
                 operationId, java.util.Map.of("decisions", m.decisionIds().size()));
         taskPointers.setFinalSnapshot(taskId, finalId);
+        var result = new FinalizeResult(finalId.toString(), contentHash, m.decisionIds().size());
         if (operationId != null) {
             receipts.insert(actor.userId(), "TASK", taskId, operationId, requestHash, finalId,
-                    "ANNOTATION_SNAPSHOT");
+                    "ANNOTATION_SNAPSHOT", Json.write(result));
         }
-        return new FinalizeResult(finalId.toString(), contentHash, m.decisionIds().size());
+        return result;
     }
 
     // ------------------------------------------------------------ 端口
+
+    private FinalizeResult replayLegacyFinal(UUID taskId, long revision, boolean graphConfirmed,
+                                              ReceiptRepository.Receipt receipt) {
+        var source = snapshots.find(taskId, receipt.resultId()).orElse(null);
+        var draft = repository.draft(taskId).orElse(null);
+        var context = taskContext.context(taskId);
+        if (graphConfirmed && source != null && "FINAL".equals(source.sourceKind())
+                && Objects.equals(source.segVersionId(), context.activeSegId()) && draft != null
+                && draft.comparisonRoundId() == null && draft.revision() == revision) {
+            var legacy = materializer.materializeLegacyReceipt(taskId, context);
+            String legacyHash = Hashes.sha256("finalize:" + taskId + ":" + revision + ":"
+                    + context.activeSegId() + ":" + legacy.payloadJson());
+            if (receipt.requestHash().equals(legacyHash)) {
+                return new FinalizeResult(source.id().toString(), source.contentHash(), legacy.decisionIds().size());
+            }
+        }
+        throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+    }
 
     @Override
     public int pendingReviewCount(UUID taskId) {
@@ -479,7 +645,8 @@ public class AdjudicationService implements ReviewProgressPort {
 
     // ------------------------------------------------------------ 视图
 
-    private AdjudicationDraftView view(UUID taskId, TaskContext ctx, AdjudicationMaterializer.Materialized m) {
+    private AdjudicationDraftView view(UUID taskId, TaskContext ctx, Round round, boolean blocked,
+                                       AdjudicationMaterializer.Materialized m) {
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         var segments = segmentation.segments(ctx.activeSegId());
         Map<String, Integer> ordinalBySegment = new HashMap<>();
@@ -499,39 +666,156 @@ public class AdjudicationService implements ReviewProgressPort {
         GraphView graph = projector.project(relations, labeler, ordinalBySegment::get);
         List<String> expressions = formatter.formatRoots(relations, labeler);
 
+        List<Member> members = round == null ? List.of() : rounds.members(round.id());
+        var memberBySnapshot = members.stream().collect(java.util.stream.Collectors.toMap(Member::snapshotId, member -> member));
+        var sourceViews = ComparisonRoundService.formal(ctx)
+                ? members.stream().map(member -> snapshots.load(taskId, member.snapshotId())).toList()
+                : annotations.personalSnapshots(taskId, ctx.activeSegId());
         List<AdjudicationDraftView.SubmissionColumn> submissions = new ArrayList<>();
-        for (var s : annotations.personalSnapshots(taskId, ctx.activeSegId())) {
+        for (var s : sourceViews) {
             Map<String, String> subLabels = new LinkedHashMap<>();
-            for (var e : s.elements()) {
-                subLabels.put(e.segmentId(), e.labelCode());
+            if (s.valid()) {
+                for (var e : s.elements()) {
+                    subLabels.put(e.segmentId(), e.labelCode());
+                }
             }
             String name = s.ownerId() == null ? "未知"
                     : users.find(s.ownerId()).map(UserDirectoryPort.UserSummary::displayName).orElse("未知");
+            var member = memberBySnapshot.get(s.snapshotId());
             submissions.add(new AdjudicationDraftView.SubmissionColumn(s.snapshotId().toString(),
                     String.valueOf(s.ownerId()), name, s.submittedAt().toString(), s.contentHash(),
-                    subLabels, expressionsOf(s, labeler, guide), s.roots(), s.valid()));
+                    subLabels, s.valid() ? expressionsOf(s, labeler, guide) : List.of(),
+                    s.valid() ? s.roots() : List.of(), s.valid(), member == null ? null : member.authorState()));
         }
 
         List<AdjudicationDraftView.DecisionView> decisionViews = new ArrayList<>();
+        List<AdjudicationDraftView.DecisionView> historyDecisions = new ArrayList<>();
+        Set<UUID> effective = new HashSet<>(m.decisionIds());
         for (AdjudicationDecision d : repository.decisions(taskId)) {
             String decider = users.find(d.decidedBy()).map(UserDirectoryPort.UserSummary::displayName)
                     .orElse("未知");
-            decisionViews.add(new AdjudicationDraftView.DecisionView(d.id().toString(), d.targetKind(),
-                    d.targetKey(), d.action(), String.valueOf(d.sourceSnapshotId()),
-                    d.sourceItemId(), d.decidedValue(), d.reason(), decider,
-                    d.createdAt().toString(), String.valueOf(d.previousDecisionId())));
+            boolean current = d.segVersionId().equals(ctx.activeSegId())
+                    && Objects.equals(d.comparisonRoundId(), roundId(round))
+                    && (!ComparisonRoundService.formal(ctx) || round != null);
+            boolean sourceInvalid = current && "KEEP_CURRENT".equals(d.action())
+                    && rounds.hasInvalidFinalDependencies(d.sourceSnapshotId());
+            var decision = new AdjudicationDraftView.DecisionView(d.id().toString(), d.targetKind(),
+                    d.targetKey(), d.action(), d.sourceSnapshotId() == null ? null : d.sourceSnapshotId().toString(),
+                    d.sourceItemId(), d.decidedValue(), d.reason(), decider, d.createdAt().toString(),
+                    d.previousDecisionId() == null ? null : d.previousDecisionId().toString(),
+                    d.comparisonRoundId() == null ? null : d.comparisonRoundId().toString(),
+                    current && !blocked && effective.contains(d.id()), sourceInvalid);
+            (current ? decisionViews : historyDecisions).add(decision);
         }
 
         var draft = repository.draft(taskId).orElse(null);
-        String draftValidity = draft == null ? "VALID"
-                : validity.current("ADJUDICATION_DRAFT", draft.id());
+        String draftValidity = blocked ? "STALE" : draft == null ? "VALID" : validity.current("ADJUDICATION_DRAFT", draft.id());
+        List<BaseFinalRoot> baseFinalRoots = List.of();
+        if (round != null && round.baseFinalSnapshotId() != null && !blocked
+                && !rounds.hasInvalidFinalDependencies(round.baseFinalSnapshotId())) {
+            var base = snapshots.load(taskId, round.baseFinalSnapshotId());
+            var baseExpressions = expressionsOf(base, labeler, guide);
+            var roots = new ArrayList<BaseFinalRoot>();
+            for (int i = 0; i < base.roots().size(); i++) {
+                String id = base.roots().get(i);
+                roots.add(new BaseFinalRoot(canonicalRoot(base, id), id,
+                        i < baseExpressions.size() ? baseExpressions.get(i) : ""));
+            }
+            baseFinalRoots = roots;
+        }
 
         return new AdjudicationDraftView(ctx.activeSegId().toString(), ctx.guideVersionId().toString(),
-                draft == null ? 0 : draft.revision(), draft != null
-                        && draft.segVersionId().equals(ctx.activeSegId()) && draft.graphConfirmed(),
+                draft == null ? 0 : draft.revision(), !blocked && draft != null
+                        && draft.segVersionId().equals(ctx.activeSegId()) && draft.graphConfirmed()
+                        && (!ComparisonRoundService.formal(ctx) || round != null)
+                        && Objects.equals(draft.comparisonRoundId(), roundId(round)),
                 m.payload().elements(), m.payload().relationNodes(), m.payload().roots(),
                 expressions, graph, result.warnings(), m.elementSources(), decisionViews,
-                submissions, repository.pendingReviews(taskId), draftValidity, ctx.revision());
+                submissions, repository.pendingReviews(taskId), draftValidity, ctx.revision(),
+                round == null ? null : round.id().toString(), round == null ? null : round.revision(),
+                blocked, historyDecisions, relationTargets(taskId, members, m), baseFinalRoots);
+    }
+
+    private static UUID roundId(Round round) {
+        return round == null ? null : round.id();
+    }
+
+    private List<Member> requireValidRound(TaskContext task, Round round) {
+        if (!ComparisonRoundService.formal(task)) {
+            return List.of();
+        }
+        if (round == null || !task.activeSegId().equals(round.segVersionId())
+                || !task.guideVersionId().equals(round.guideVersionId())) {
+            throw ApiException.conflict("NO_COMPARISON_ROUND", "正式裁定需要先冻结符合当前切割和指南的比较轮");
+        }
+        List<Member> members = rounds.members(round.id());
+        if (members.size() < 2) {
+            throw ApiException.conflict(ErrorCodes.INSUFFICIENT_INDEPENDENT_SUBMISSIONS,
+                    "正式裁定需要同一比较轮内至少两名独立作者");
+        }
+        List<Map<String, Object>> invalid = members.stream().filter(member -> !member.valid())
+                .map(member -> Map.<String, Object>of("snapshotId", member.snapshotId(), "ownerId", member.ownerId()))
+                .toList();
+        if (!invalid.isEmpty()) {
+            throw new ApiException(org.springframework.http.HttpStatus.CONFLICT, "COMPARISON_SOURCE_INVALID",
+                    "本轮已有冻结来源失效，请重新选择来源并冻结新轮", invalid, null);
+        }
+        return members;
+    }
+
+    private static String canonicalRoot(SnapshotReadPort.SnapshotView source, String rootId) {
+        if (!source.roots().contains(rootId)) {
+            throw ApiException.unprocessable(ErrorCodes.SOURCE_ITEM_MISSING, "来源提交中没有该顶层关系");
+        }
+        var root = source.relationNodes().stream().filter(node -> node.nodeId().equals(rootId)).findFirst()
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.SOURCE_ITEM_MISSING, "来源关系不存在"));
+        return AdjudicationMaterializer.canonicalOf(source, root);
+    }
+
+    private List<RelationTarget> relationTargets(UUID taskId, List<Member> members,
+                                                 AdjudicationMaterializer.Materialized materialized) {
+        Map<String, List<RelationSource>> targets = new LinkedHashMap<>();
+        Set<String> invalid = new HashSet<>();
+        for (Member member : members) {
+            var snapshot = snapshots.load(taskId, member.snapshotId());
+            for (String root : snapshot.roots()) {
+                String target = canonicalRoot(snapshot, root);
+                targets.computeIfAbsent(target, key -> new ArrayList<>()).add(new RelationSource(
+                        member.snapshotId().toString(), root));
+                if (!member.valid()) {
+                    invalid.add(target);
+                }
+            }
+        }
+        Set<String> pendingReviews = new HashSet<>();
+        for (var issue : repository.reviews(taskId)) {
+            if (!issue.historical() && issue.pending()) {
+                String target = Json.readTree(issue.objectRef()).path("relationTargetKey").asText(null);
+                if (target != null) {
+                    pendingReviews.add(target);
+                }
+            }
+        }
+        return targets.entrySet().stream().map(entry -> {
+            String target = entry.getKey();
+            var decision = materialized.relationDecisions().get(target);
+            String status;
+            if (invalid.contains(target)) {
+                status = "SOURCE_INVALID";
+            } else if (pendingReviews.contains(target)) {
+                status = "PENDING_REVIEW";
+            } else if (decision == null) {
+                status = materialized.revokedTargets().contains(target) ? "REVOKED" : "UNRESOLVED";
+            } else {
+                status = switch (decision.action()) {
+                    case "ADOPT" -> "ADOPTED";
+                    case "EXCLUDE" -> "EXCLUDED";
+                    case "KEEP_CURRENT" -> "KEPT";
+                    default -> "UNRESOLVED";
+                };
+            }
+            return new RelationTarget(target, status, entry.getValue(), decision == null ? null : decision.id().toString());
+        }).toList();
     }
 
     private List<String> expressionsOf(SnapshotReadPort.SnapshotView snapshot,

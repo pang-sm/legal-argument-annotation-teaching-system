@@ -1,6 +1,8 @@
 package com.nju.lawarg.teaching.api;
 
-import com.nju.lawarg.common.ErrorCodes;
+import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.IdempotencyKey;
+import com.nju.lawarg.common.IfMatch;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.teaching.application.TeachingService;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -27,7 +30,8 @@ public class TeachingController {
 
     public record CreateActivityRequest(String name, UUID scopeId, UUID guideVersionId,
                                         List<TeachingService.PlanInput> segments,
-                                        List<UUID> memberIds) {
+                                        List<UUID> memberIds, UUID demoTaskId, UUID demoFinalSnapshotId,
+                                        UUID standardSegVersionId) {
     }
 
     public record MembersRequest(List<UUID> add, List<UUID> remove) {
@@ -40,10 +44,10 @@ public class TeachingController {
     public record AnswerKeyRequest(List<ItemRequest> items) {
     }
 
-    public record SaveAttemptRequest(TeachingAttemptPayload payload, Long expectedRevision) {
+    public record SaveAttemptRequest(TeachingAttemptPayload payload, Long expectedRevision, UUID segVersionId) {
     }
 
-    public record SubmitAttemptRequest(Long revision, UUID operationId) {
+    public record SubmitAttemptRequest(Long revision, UUID operationId, UUID segVersionId) {
     }
 
     public record NoteRequest(String kind, String content, List<String> sourceFeedbackIds) {
@@ -63,7 +67,8 @@ public class TeachingController {
     @PostMapping("/activities")
     public ResponseEntity<TeachingService.ActivityView> create(@RequestBody CreateActivityRequest request) {
         return ResponseEntity.status(201).body(teaching.create(request.name(), request.scopeId(),
-                request.guideVersionId(), request.segments(), request.memberIds()));
+                request.guideVersionId(), request.segments(), request.memberIds(), request.demoTaskId(),
+                request.demoFinalSnapshotId(), request.standardSegVersionId()));
     }
 
     @GetMapping("/activities")
@@ -103,28 +108,50 @@ public class TeachingController {
         return teaching.answerKey(id);
     }
 
+    @GetMapping("/activities/{id}/answer-keys")
+    public List<TeachingService.AnswerKeyView> answerVersions(@PathVariable UUID id) {
+        return teaching.answerVersions(id);
+    }
+
     @GetMapping("/activities/{id}/attempts/me")
-    public TeachingService.AttemptView getOwnAttempt(@PathVariable UUID id) {
-        return teaching.getOwnAttempt(id);
+    public ResponseEntity<TeachingService.AttemptView> getOwnAttempt(@PathVariable UUID id) {
+        var view = teaching.getOwnAttempt(id);
+        return ResponseEntity.ok().eTag(view.revision()).body(view);
     }
 
     @PutMapping("/activities/{id}/attempts/me")
     public ResponseEntity<TeachingService.AttemptView> saveAttempt(
-            @PathVariable UUID id, @RequestBody SaveAttemptRequest request) {
-        var view = teaching.saveAttempt(id, request.payload(),
-                request.expectedRevision() == null ? 0 : request.expectedRevision());
+            @PathVariable UUID id, @RequestBody SaveAttemptRequest request,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        long revision = revision(ifMatch, request.expectedRevision());
+        var view = request.expectedRevision() != null
+                ? teaching.saveAttempt(id, request.payload(), revision, request.segVersionId())
+                : IfMatch.precondition(() -> teaching.saveAttempt(id, request.payload(), revision, request.segVersionId()));
         return ResponseEntity.ok().eTag(view.revision()).body(view);
     }
 
     @PostMapping("/activities/{id}/attempts/submit")
     public Map<String, Object> submitAttempt(@PathVariable UUID id,
-                                             @RequestBody SubmitAttemptRequest request) {
-        if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
-                    "提交必须携带 operationId");
+                                             @RequestBody SubmitAttemptRequest request,
+                                             @RequestHeader(value = "If-Match", required = false) String ifMatch,
+                                             @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
+        long revision = revision(ifMatch, request.revision());
+        UUID operationId = IdempotencyKey.resolve(requestKey, request.operationId());
+        if (request.revision() != null) {
+            return teaching.submitAttempt(id, revision, operationId, request.segVersionId());
         }
-        return teaching.submitAttempt(id, request.revision() == null ? 0 : request.revision(),
-                request.operationId());
+        return IfMatch.precondition(() -> teaching.submitAttempt(id, revision, operationId, request.segVersionId()));
+    }
+
+    private long revision(String ifMatch, Long legacyRevision) {
+        if (ifMatch == null && legacyRevision != null) {
+            return legacyRevision;
+        }
+        long revision = IfMatch.require(ifMatch);
+        if (legacyRevision != null && revision != legacyRevision) {
+            throw ApiException.badRequest("If-Match 与请求体的草稿修订号不一致");
+        }
+        return revision;
     }
 
     @GetMapping("/training-snapshots/{snapshotId}/feedback")

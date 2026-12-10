@@ -87,4 +87,14 @@ describe('错误信息始终可见且提供恢复动作', () => {
       headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': 'csrf-test', 'If-Match': '"1"' }
     }))
   })
+
+  it('每次从服务端读取候选和当前权限，避免使用旧任务修订的缓存投影', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response('{}', {
+      headers: { 'Content-Type': 'application/json' }
+    }))
+    vi.stubGlobal('fetch', fetch)
+    await api.get('/tasks/task/comparison-rounds')
+    expect(fetch).toHaveBeenCalledWith('/api/v1/tasks/task/comparison-rounds',
+      expect.objectContaining({ method: 'GET', credentials: 'include', cache: 'no-store' }))
+  })
 })

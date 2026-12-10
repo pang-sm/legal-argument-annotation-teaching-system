@@ -82,13 +82,15 @@ def unify(actors, task, text, count, definition=None):
         actor = actors[name]
         current = actor.get(path + '/segmentation-proposals/me')
         proposal = actor.request('PUT', path + '/segmentation-proposals/me', {'spans': spans}, current['revision'])[0]
-        actor.post(path + '/segmentation-proposals/submit', {'revision': proposal['revision'], 'operationId': str(uuid4())})
+        actor.post(path + '/segmentation-proposals/submit', {'operationId': str(uuid4())},
+                   revision=proposal['revision'])
         proposal_ids.append(proposal['segVersionId'])
     adj = actors['adjudicator']
     metric = adj.post(path + '/metrics', {'definitionId': definition, 'proposalIds': proposal_ids,
         'evidence': 'Isolated acceptance fixture; not project-owner metric approval'}) if definition else None
     result = adj.post(path + '/unified-segmentations', {'proposalIds': proposal_ids, 'spans': spans,
-        'metricId': metric['id'] if metric else str(uuid4()), 'reason': 'Synthetic acceptance only', 'operationId': str(uuid4())})
+        'metricId': metric['id'] if metric else None, 'reason': 'Synthetic acceptance only', 'operationId': str(uuid4())},
+        revision=adj.get(path)['revision'])
     draft = actors['annotator_a'].get(path + '/drafts/me')
     assert draft['segVersionId'] == result['unifiedId']
     assert ''.join(s['quote'] for s in draft['segments']) == text
@@ -128,15 +130,21 @@ def finish(actors, task, draft):
         if first_payload is None:
             first_payload = payload
     adj = actors['adjudicator']
-    if len(snapshots) == 2:
-        comparison = adj.post(path + '/comparisons', {'snapshotIds': snapshots})
+    round_binding = {}
+    if task['kind'] == 'FORMAL':
+        workspace = adj.get(path + '/comparison-rounds')
+        frozen, _, _ = adj.request('POST', path + '/comparison-rounds', {
+            'snapshotIds': snapshots, 'operationId': str(uuid4())
+        }, revision=workspace['taskRevision'])
+        round_binding = {'expectedComparisonRoundId': frozen['id']}
+        comparison = adj.post(path + '/comparisons', {})
         assert len(comparison['submissions']) == 2
         actors['annotator_b'].get(path + '/snapshots/' + snapshots[0], expected=(404,))
     for element in first_payload['elements']:
         adj.post(path + '/decisions', {'targetKind': 'ELEMENT', 'targetKey': element['segmentId'],
-            'sourceSnapshotId': snapshots[0], 'sourceItemId': element['segmentId'], 'action': 'ADOPT', 'reason': 'Acceptance fixture'})
+            'sourceSnapshotId': snapshots[0], 'sourceItemId': element['segmentId'], 'action': 'ADOPT', 'reason': 'Acceptance fixture', **round_binding})
     adj.post(path + '/decisions', {'targetKind': 'RELATION', 'sourceSnapshotId': snapshots[0],
-        'sourceItemId': first_payload['relationNodes'][0]['id'], 'action': 'ADOPT', 'reason': 'Acceptance fixture'})
+        'sourceItemId': first_payload['relationNodes'][0]['id'], 'action': 'ADOPT', 'reason': 'Acceptance fixture', **round_binding})
     reviewed = adj.get(path + '/adjudication-draft')
     adj.post(path + '/graph-confirmation', {'reason': 'Checked graph against normalized expression',
         'expectedRevision': reviewed['revision'], 'expectedSegVersionId': reviewed['segVersionId']})
@@ -164,9 +172,12 @@ def run_flows(actors):
     guide = actors['creator'].get('/guides/active')
     guide_id = guide.get('id') or guide.get('versionId') or guide.get('version', {}).get('id')
     assert guide_id, guide
-    definition = actors['admin'].get('/admin/metric-definitions')[0]
+    definition = next(item for item in actors['admin'].get('/admin/metric-definitions')
+                      if item['versionCode'] == 'BOUNDARY_JACCARD_V1')
     # Confirms only an isolated disposable test database. Seed source remains PROPOSED.
-    actors['admin'].post('/admin/metric-definitions/' + definition['id'] + '/confirm')
+    actors['admin'].post('/admin/metric-definitions/' + definition['id'] + '/confirm', {
+        'approvalEvidence': 'Synthetic fixture on a disposable database only',
+        'approvedBy': 'Integration test fixture', 'approvedOn': '2020-01-01'})
     text = '本院认为，甲😀𠀀已交付款项。乙应当返还。综上，支持甲的请求。'
     formal = create_task(actors, guide_id, text, 'FORMAL', 'Codex synthetic formal acceptance')
     formal_result = finish(actors, formal, unify(actors, formal, text, 3, definition['id']))
@@ -221,8 +232,8 @@ def benchmark(actors, guide_id):
             readings.append((time.perf_counter() - start) * 1000)
             assert len(loaded['relationNodes']) == relations
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            codes = list(pool.map(lambda _: actor.request('PUT', path, payload, saved['revision'], expected=(200, 409))[2], range(2)))
-        assert sorted(codes) == [200, 409], codes
+            codes = list(pool.map(lambda _: actor.request('PUT', path, payload, saved['revision'], expected=(200, 412))[2], range(2)))
+        assert sorted(codes) == [200, 412], codes
         results.append({'textCodePoints': length, 'segments': count, 'relations': relations, 'depth': depth,
             'readSamples': 20, 'saveMs': round(save_ms, 2), 'readP95Ms': round(sorted(readings)[math.ceil(.95 * len(readings)) - 1], 2),
             'readMeanMs': round(sum(readings) / len(readings), 2), 'concurrentWriters': 2, 'statuses': sorted(codes)})
@@ -236,7 +247,7 @@ def verify_recovery(actors, state):
         assert bundle['valid'] is True
         assert bundle['result']['provenance']['contentHash'] == item['contentHash']
         assert bundle['result']['provenance']['snapshotId'] == item['snapshotId']
-        decisions = actors['adjudicator'].get('/tasks/' + item['taskId'] + '/adjudication-draft')['decisions']
+        decisions = bundle['result']['provenance']['decisions']
         if 'decisionIds' in item:
             assert sorted(d['id'] for d in decisions) == sorted(item['decisionIds'])
         assert any(d.get('sourceSnapshotId') == item['sourceSnapshot'] for d in decisions)
@@ -255,7 +266,14 @@ if __name__ == '__main__':
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--recover-state', type=Path)
     parser.add_argument('--browser-url', help='Also exercise the Vue UI on this isolated server (Python Playwright)')
+    parser.add_argument('--isolated-test-approval', action='store_true',
+                        help='Permit synthetic formula approval only against a disposable local test server')
     args = parser.parse_args()
+    if not args.recover_state and (
+        not args.isolated_test_approval
+        or urllib.parse.urlparse(args.base_url).hostname not in ('localhost', '127.0.0.1', '::1')
+    ):
+        parser.error('fixtures require a disposable local database and explicit --isolated-test-approval')
     actors = {name: Api(args.base_url, name) for name in ('admin', 'creator', 'annotator_a', 'annotator_b', 'adjudicator', 'student_a', 'student_b')}
     if args.recover_state:
         result = verify_recovery(actors, json.loads(args.recover_state.read_text(encoding='utf-8')))

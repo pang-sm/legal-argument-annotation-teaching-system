@@ -1,6 +1,7 @@
 package com.nju.lawarg.annotation.domain;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 /**
@@ -17,9 +18,21 @@ public record MetricDefinition(
         String state,
         UUID confirmedBy,
         Instant confirmedAt,
-        Instant createdAt) {
+        Instant createdAt,
+        String algorithmCode,
+        String approvalEvidence,
+        String approvedBy,
+        LocalDate approvedOn) {
+    public static final String BOUNDARY_JACCARD = "BOUNDARY_JACCARD_V1";
+
+    public boolean supportsBoundaryAgreement() {
+        return "SCOPING".equals(stage) && "segmentation_boundary".equals(unit)
+                && BOUNDARY_JACCARD.equals(algorithmCode);
+    }
+
 
     public boolean confirmed() {
-        return "CONFIRMED".equals(state);
+        return "CONFIRMED".equals(state) && approvalEvidence != null
+                && approvedBy != null && approvedOn != null;
     }
 }

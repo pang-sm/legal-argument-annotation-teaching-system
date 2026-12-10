@@ -116,6 +116,9 @@ async function createActivity() {
   try {
     const activity = await api.post<ActivityView>('/activities', {
       name: form.value.name,
+      demoTaskId: selectedSample.value?.id,
+      demoFinalSnapshotId: selectedSample.value?.currentFinalId,
+      standardSegVersionId: selectedSample.value?.activeSegId,
       scopeId: selectedSample.value?.scopeId,
       guideVersionId: selectedSample.value?.guideVersionId,
       segments: plan.value.map((segment) => ({ key: segment.key, startCp: segment.startCp, endCp: segment.endCp })),

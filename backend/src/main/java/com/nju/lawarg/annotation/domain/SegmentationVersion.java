@@ -14,7 +14,8 @@ public record SegmentationVersion(
         UUID confirmedBy,
         String contentHash,
         long revision,
-        Instant createdAt) {
+        Instant createdAt,
+        UUID confirmationMetricId) {
 
     public boolean proposal() {
         return "PROPOSAL".equals(kind);

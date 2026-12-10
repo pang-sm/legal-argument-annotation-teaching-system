@@ -1,4 +1,4 @@
-import type { GuideSection } from '@/api/types'
+import type { FeedbackView, GuideSection } from '@/api/types'
 
 type Label = { code: string; definition?: string }
 export type TeachingRelationKind = 'S' | 'A' | 'J' | 'M' | 'I'
@@ -78,6 +78,13 @@ export function teachingAnswerText(value: string | null | undefined, dimension: 
     }
   } catch { /* Feedback API also returns plain codes and expressions. */ }
   return dimension === 'ELEMENT_LABEL' ? teachingLabelText(text, labels) : readableTeachingRelation(text)
+}
+
+export function teachingFeedbackStatus(item: Pick<FeedbackView, 'answerStatus' | 'correct'>) {
+  if (item.answerStatus === 'UNANSWERABLE') return '不可作答，未计分'
+  if (item.answerStatus === 'NOT_RECORDED') return '历史反馈未留存，未计分'
+  if (item.answerStatus === 'NOT_ANSWERED') return '未作答'
+  return item.correct ? '与标准一致' : '存在差异'
 }
 
 export function teachingQuestionTitle(dimension: string, itemKey: string) {

@@ -4,6 +4,9 @@ import com.nju.lawarg.annotation.domain.MetricDefinition;
 import com.nju.lawarg.annotation.infrastructure.MetricRepository;
 import com.nju.lawarg.common.CodePoints;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
 import java.time.Instant;
@@ -108,12 +111,13 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         metricRepository.insertDefinition(new MetricDefinition(id, "SCOPING",
                 "segmentation_boundary", "边界点集合 Jaccard 系数",
                 "缺失即不一致", "BJ_" + id.toString().substring(0, 8) + "_" + (System.nanoTime() % 100000), "PROPOSED",
-                null, null, Instant.now()));
+                null, null, Instant.now(), MetricDefinition.BOUNDARY_JACCARD, null, null, null));
         return id;
     }
 
     protected void confirmMetricDefinition(UUID adminId, UUID definitionId) {
-        metricRepository.confirmDefinition(definitionId, adminId);
+        metricRepository.confirmDefinition(definitionId, adminId, "隔离测试夹具，不是领域批准",
+                "测试夹具", java.time.LocalDate.of(2020, 1, 1));
     }
 
     @SuppressWarnings("unchecked")
@@ -129,12 +133,22 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
     protected ResponseEntity<Map> confirmUnified(TestApi.Session adjudicator, UUID taskId,
                                                  List<String> proposalIds,
                                                  List<Map<String, Object>> spans, UUID metricId) {
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/unified-segmentations", Map.of(
+        Long revision = jdbc.queryForObject("select revision from annotation_task where id=?", Long.class, taskId);
+        return versionedPost(adjudicator, "/api/v1/tasks/" + taskId + "/unified-segmentations", Map.of(
                 "proposalIds", proposalIds,
                 "spans", spans,
                 "metricId", metricId.toString(),
                 "reason", "按一致切割、不一致择一、遗漏补充、错误纠正四项原则确定",
-                "operationId", UUID.randomUUID().toString()), Map.class);
+                "operationId", UUID.randomUUID().toString()), revision);
+    }
+
+    @SuppressWarnings("rawtypes")
+    protected ResponseEntity<Map> versionedPost(TestApi.Session session, String path, Object body, Long revision) {
+        HttpHeaders headers = api().headers(session, true);
+        if (revision != null) {
+            headers.setIfMatch("\"" + revision + "\"");
+        }
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
     }
 
     @SuppressWarnings("unchecked")

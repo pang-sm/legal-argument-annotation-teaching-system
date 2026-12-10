@@ -25,7 +25,8 @@ public class SegmentationRepository {
             rs.getObject("confirmed_by", UUID.class),
             rs.getString("content_hash"),
             rs.getLong("revision"),
-            rs.getTimestamp("created_at").toInstant());
+            rs.getTimestamp("created_at").toInstant(),
+            rs.getObject("confirmation_metric_id", UUID.class));
 
     private static final RowMapper<Segment> SEGMENT_MAPPER = (rs, i) -> new Segment(
             rs.getObject("id", UUID.class),
@@ -97,13 +98,20 @@ public class SegmentationRepository {
                 SEGMENT_MAPPER, segVersionId);
     }
 
-    public UUID insertUnified(UUID taskId, UUID scopeId, UUID confirmedBy, String contentHash) {
+    public List<SegmentationVersion> confirmedVersions(UUID taskId) {
+        return jdbc.query("""
+                select * from segmentation_version where task_id = ? and kind = 'UNIFIED' and state = 'CONFIRMED'
+                order by created_at desc, id
+                """, VERSION_MAPPER, taskId);
+    }
+
+    public UUID insertUnified(UUID taskId, UUID scopeId, UUID confirmedBy, String contentHash, UUID metricId) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 insert into segmentation_version (id, task_id, kind, owner_id, state, scope_id,
-                                                  confirmed_by, content_hash, revision)
-                values (?, ?, 'UNIFIED', null, 'CONFIRMED', ?, ?, ?, 0)
-                """, id, taskId, scopeId, confirmedBy, contentHash);
+                                                  confirmed_by, content_hash, revision, confirmation_metric_id)
+                values (?, ?, 'UNIFIED', null, 'CONFIRMED', ?, ?, ?, 0, ?)
+                """, id, taskId, scopeId, confirmedBy, contentHash, metricId);
         return id;
     }
 

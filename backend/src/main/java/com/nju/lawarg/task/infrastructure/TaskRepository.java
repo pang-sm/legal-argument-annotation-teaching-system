@@ -71,6 +71,11 @@ public class TaskRepository {
                 .stream().findFirst();
     }
 
+    public Optional<AnnotationTask> lockShared(UUID id) {
+        return jdbc.query("select * from annotation_task where id = ? for share", TASK_MAPPER, id)
+                .stream().findFirst();
+    }
+
     public void setActiveSegmentation(UUID taskId, UUID activeSegId) {
         jdbc.update("update annotation_task set active_seg_id = ?, current_final_id = null, "
                         + "demo_state = case when demo_state = 'PUBLISHED' then 'PREPARING' else demo_state end, "

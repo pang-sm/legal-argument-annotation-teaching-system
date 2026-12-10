@@ -8,7 +8,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() }, errorMess
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 
 const task = { id: 'task', name: '测试裁定', kind: 'FORMAL', guideVersionId: 'guide', unifiedConfirmed: true, currentFinalId: 'old-final' }
-const draft = { segVersionId: 'seg', revision: 4, graphConfirmed: true, elements: [{ segmentId: 's1', labelCode: 'SF' }],
+const draft = { segVersionId: 'seg', comparisonRoundId: 'round', revision: 4, graphConfirmed: true, elements: [{ segmentId: 's1', labelCode: 'SF' }],
   decisions: [{ id: 'd1', action: 'RELABEL', targetKind: 'ELEMENT', targetKey: 's1', decidedValue: '{"labelCode":"SF"}' }],
   relationNodes: [], roots: [], expressions: [], submissions: [], elementSources: { s1: 'd1' }, graph: null, validation: { ok: true, errors: [], warnings: [] } }
 
@@ -25,6 +25,7 @@ beforeEach(() => {
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'GF' }] } as never
     if (path.endsWith('/segmentation-comparison')) return { reasonText: '原文', proposals: [] } as never
     if (path.endsWith('/adjudication-draft')) return structuredClone(draft) as never
+    if (path.endsWith('/comparison-rounds')) return { currentRound: { id: 'round', revision: 1, members: [] }, candidates: [] } as never
     if (path.endsWith('/unified-segments')) return [{ segmentId: 's1', ordinal: 1, quote: '原文', startCp: 0, endCp: 2 }] as never
     return [] as never
   })

@@ -18,7 +18,13 @@ public class TeachingRepository {
 
     public record ActivityRow(UUID id, String name, UUID teacherId, UUID scopeId, UUID guideVersionId,
                               UUID answerKeyId, String state, long revision, String segmentPlan,
-                              Instant createdAt) {
+                              Instant createdAt, UUID demoTaskId, UUID demoFinalSnapshotId, UUID standardSegVersionId) {
+    }
+
+    public record DemoSource(UUID taskId, UUID scopeId, UUID guideVersionId, UUID finalSnapshotId, UUID segVersionId) {
+    }
+
+    public record DemoSegment(UUID id, int ordinal, int startCp, int endCp, String quote) {
     }
 
     public record MemberRow(UUID id, UUID activityId, UUID learnerId, String eligibility,
@@ -53,7 +59,8 @@ public class TeachingRepository {
             rs.getObject("teacher_id", UUID.class), rs.getObject("scope_id", UUID.class),
             rs.getObject("guide_version_id", UUID.class), rs.getObject("answer_key_id", UUID.class),
             rs.getString("state"), rs.getLong("revision"), rs.getString("segment_plan"),
-            rs.getTimestamp("created_at").toInstant());
+            rs.getTimestamp("created_at").toInstant(), rs.getObject("demo_task_id", UUID.class),
+            rs.getObject("demo_final_snapshot_id", UUID.class), rs.getObject("standard_seg_version_id", UUID.class));
 
     private final JdbcTemplate jdbc;
 
@@ -66,10 +73,35 @@ public class TeachingRepository {
     public void insertActivity(ActivityRow row) {
         jdbc.update("""
                 insert into teaching_activity (id, name, teacher_id, scope_id, guide_version_id,
-                                               state, revision, segment_plan)
-                values (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                                               state, revision, segment_plan, demo_task_id, demo_final_snapshot_id,
+                                               standard_seg_version_id)
+                values (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)
                 """, row.id(), row.name(), row.teacherId(), row.scopeId(), row.guideVersionId(),
-                row.state(), row.revision(), row.segmentPlan());
+                row.state(), row.revision(), row.segmentPlan(), row.demoTaskId(), row.demoFinalSnapshotId(),
+                row.standardSegVersionId());
+    }
+
+    public Optional<DemoSource> lockPublishedDemo(UUID taskId) {
+        return jdbc.query("""
+                select t.id, t.scope_id, t.guide_version_id, t.current_final_id, t.active_seg_id
+                from annotation_task t
+                join annotation_snapshot s on s.id = t.current_final_id and s.seg_version_id = t.active_seg_id
+                where t.id = ? and t.kind = 'DEMO' and t.demo_state = 'PUBLISHED'
+                  and coalesce((select v.state from version_validity v
+                    where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
+                    order by v.event_order desc limit 1), 'VALID') = 'VALID'
+                for share of t
+                """, (rs, i) -> new DemoSource(rs.getObject("id", UUID.class), rs.getObject("scope_id", UUID.class),
+                rs.getObject("guide_version_id", UUID.class), rs.getObject("current_final_id", UUID.class),
+                rs.getObject("active_seg_id", UUID.class)), taskId).stream().findFirst();
+    }
+
+    public List<DemoSegment> demoSegments(UUID segVersionId) {
+        return jdbc.query("""
+                select id, ordinal, start_cp, end_cp, quote_text
+                from segment where seg_version_id = ? order by ordinal
+                """, (rs, i) -> new DemoSegment(rs.getObject("id", UUID.class), rs.getInt("ordinal"),
+                rs.getInt("start_cp"), rs.getInt("end_cp"), rs.getString("quote_text")), segVersionId);
     }
 
     public Optional<ActivityRow> findActivity(UUID id) {
@@ -148,24 +180,26 @@ public class TeachingRepository {
                 row.state(), row.confirmedBy());
     }
 
+    private static final RowMapper<AnswerKeyRow> ANSWER_KEY_MAPPER = (rs, i) -> new AnswerKeyRow(
+            rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
+            rs.getInt("version_no"), rs.getObject("guide_version_id", UUID.class),
+            rs.getString("state"), rs.getObject("confirmed_by", UUID.class),
+            rs.getTimestamp("created_at").toInstant());
+
     public Optional<AnswerKeyRow> findAnswerKey(UUID id) {
         return jdbc.query("select * from answer_key_version where id = ?",
-                (rs, i) -> new AnswerKeyRow(
-                        rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
-                        rs.getInt("version_no"), rs.getObject("guide_version_id", UUID.class),
-                        rs.getString("state"), rs.getObject("confirmed_by", UUID.class),
-                        rs.getTimestamp("created_at").toInstant()),
-                id).stream().findFirst();
+                ANSWER_KEY_MAPPER, id).stream().findFirst();
+    }
+
+    /** Serialize publication with the V6 draft-item trigger's shared version lock. */
+    public Optional<AnswerKeyRow> lockAnswerKey(UUID id, UUID activityId) {
+        return jdbc.query("select * from answer_key_version where id = ? and activity_id = ? for update",
+                ANSWER_KEY_MAPPER, id, activityId).stream().findFirst();
     }
 
     public List<AnswerKeyRow> answerKeys(UUID activityId) {
         return jdbc.query("select * from answer_key_version where activity_id = ? order by version_no desc",
-                (rs, i) -> new AnswerKeyRow(
-                        rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
-                        rs.getInt("version_no"), rs.getObject("guide_version_id", UUID.class),
-                        rs.getString("state"), rs.getObject("confirmed_by", UUID.class),
-                        rs.getTimestamp("created_at").toInstant()),
-                activityId);
+                ANSWER_KEY_MAPPER, activityId);
     }
 
     public int nextAnswerVersion(UUID activityId) {
@@ -279,10 +313,10 @@ public class TeachingRepository {
 
     private static final String FEEDBACK_SELECT = """
             select s.id as snapshot_id, i.item_key, i.dimension, i.expected_value, f.actual_value,
-                   f.is_correct, f.difference, f.guide_ref
-            from training_feedback f
-            join training_snapshot s on s.id = f.training_snapshot_id
-            join answer_item i on i.id = f.answer_item_id and i.answer_key_id = s.answer_key_id
+                   f.is_correct, f.difference, coalesce(f.guide_ref, i.guide_section) as guide_ref
+            from training_snapshot s
+            join answer_item i on i.answer_key_id = s.answer_key_id and i.enabled
+            left join training_feedback f on f.training_snapshot_id = s.id and f.answer_item_id = i.id
             """;
     private static final RowMapper<FeedbackRow> FEEDBACK_MAPPER = (rs, i) -> new FeedbackRow(
             rs.getString("item_key"), rs.getString("dimension"), rs.getString("expected_value"),

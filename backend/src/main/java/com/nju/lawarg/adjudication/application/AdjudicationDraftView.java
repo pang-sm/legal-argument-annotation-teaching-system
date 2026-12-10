@@ -23,18 +23,32 @@ public record AdjudicationDraftView(
         List<SubmissionColumn> submissions,
         int pendingReviews,
         String validity,
-        long taskRevision) {
+        long taskRevision,
+        String comparisonRoundId,
+        Long roundRevision,
+        boolean roundBlocked,
+        List<DecisionView> historyDecisions,
+        List<RelationTarget> relationTargets,
+        List<BaseFinalRoot> baseFinalRoots) {
+
+    public record RelationSource(String snapshotId, String rootNodeId) {}
+
+    public record RelationTarget(String targetKey, String status, List<RelationSource> sources,
+                                 String decisionId) {}
+
+    public record BaseFinalRoot(String targetKey, String rootNodeId, String expression) {}
 
     public record DecisionView(String id, String targetKind, String targetKey, String action,
                                String sourceSnapshotId, String sourceItemId, String decidedValue,
                                String reason, String decidedBy, String createdAt,
-                               String previousDecisionId) {
+                               String previousDecisionId, String comparisonRoundId, boolean effective,
+                               boolean sourceInvalid) {
     }
 
     public record SubmissionColumn(String snapshotId, String ownerId, String ownerName,
                                    String submittedAt, String contentHash,
                                    Map<String, String> labels,
                                    List<String> expressions, List<String> rootNodeIds,
-                                   boolean valid) {
+                                   boolean valid, String authorState) {
     }
 }

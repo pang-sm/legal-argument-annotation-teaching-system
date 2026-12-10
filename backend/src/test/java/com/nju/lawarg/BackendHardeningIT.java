@@ -35,7 +35,8 @@ class BackendHardeningIT extends SupportFlows {
         // Remove only a mutable draft; immutable personal submissions remain as evidence.
         jdbc.update("delete from annotation_draft where task_id=? and owner_id=?", flow.taskId(), flow.world().annotatorAId());
         var response = saveDraft(flow.world().annotatorALogin(), flow.taskId(), List.of(), List.of(), List.of(), 7);
-        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat(response.getStatusCode().value()).isEqualTo(412);
+        assertThat(response.getBody().get("code")).isEqualTo("STALE_REVISION");
         assertThat(response.getBody().get("latestRevision")).isEqualTo(0);
     }
 

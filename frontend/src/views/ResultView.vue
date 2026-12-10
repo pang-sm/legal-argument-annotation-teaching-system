@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
+import { session } from '@/stores/session'
 import type { ExportResult, GraphView, ResultBundle, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
@@ -52,6 +53,8 @@ const resultError = ref('')
 const activeSegmentId = ref<string | null>(null)
 const highlightRelation = ref<string | null>(null)
 
+const withdrawalReason = ref('')
+
 const selectedSnapshot = computed(() => snapshots.value.find((s) => s.snapshotId === selected.value) ?? null)
 const result = computed<Record<string, any> | null>(() => (bundle.value?.result as Record<string, any>) ?? null)
 
@@ -72,10 +75,11 @@ const caseFields = computed(() => Object.entries(result.value?.document?.caseMet
   .filter(([, value]) => value != null && value !== '')
   .map(([key, value]) => ({ label: metadataLabels[key] ?? key, value })))
 const validityReasons: Record<string, string> = {
-  ADJUDICATION_CHANGED: '人工裁定已更新', SEGMENTATION_REPLACED: '统一切割已更换', FINAL_REPLACED: '后续最终版已确认'
+  ADJUDICATION_CHANGED: '人工裁定已更新', SEGMENTATION_REPLACED: '统一切割已更换', FINAL_REPLACED: '后续最终版已确认',
+  COMPARISON_ROUND_REPLACED: '比较轮已更换', COMPARISON_SOURCE_INVALID: '冻结来源已失效'
 }
 const decisionActions: Record<string, string> = {
-  ADOPT: '采纳', RELABEL: '重新标注', REVOKE: '撤销', CONFIRM_GRAPH: '确认图示'
+  ADOPT: '采纳', RELABEL: '重新标注', EXCLUDE: '明确不采纳', KEEP_CURRENT: '保留当前结构', REVOKE: '撤销', CONFIRM_GRAPH: '确认图示'
 }
 
 const labelBySegment = computed(() => {
@@ -189,6 +193,22 @@ async function exportAs(format: 'JSON' | 'SVG') {
   } catch (e) {
     toastError(errorMessage(e))
     await refreshExports()
+  } finally {
+    busy.value = false
+  }
+}
+
+async function withdrawOwnSnapshot() {
+  if (!selected.value || !withdrawalReason.value.trim() || busy.value) return
+  if (!window.confirm('撤回作品会阻断依赖此来源的比较轮与最终成果。确认继续？')) return
+  busy.value = true
+  try {
+    await api.post(`/tasks/${taskId}/snapshots/${selected.value}/withdrawal`, { reason: withdrawalReason.value.trim() })
+    withdrawalReason.value = ''
+    await loadAll()
+    toastOk('已撤回独立提交，历史快照仍可追溯')
+  } catch (e) {
+    toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -337,6 +357,12 @@ onMounted(loadAll)
               切割提案 <code>{{ proposal.proposalId }}</code> · 提交人 <code>{{ proposal.ownerId }}</code> · 修订 {{ proposal.revision }}
             </p>
             <p>指南版本：<code>{{ result.guide?.versionId }}</code></p>
+            <p v-if="result.provenance?.comparisonRound">
+              比较轮 v{{ result.provenance.comparisonRound.revision }} · {{ result.provenance.comparisonRound.sourceCount }} 份冻结来源
+            </p>
+            <p v-else-if="result.provenance?.sourceKind === 'FINAL' && result.provenance?.taskKind === 'FORMAL'" class="note">
+              本版在比较轮启用前形成，来源以已留存的裁定记录为准。
+            </p>
             <p v-if="result.provenance?.decisionIds?.length">本版采用的裁定决定：
               <code v-for="decisionId in result.provenance.decisionIds" :key="decisionId">{{ decisionId }} </code>
             </p>
@@ -344,6 +370,23 @@ onMounted(loadAll)
             <p>内容哈希：<code>{{ result.provenance?.contentHash }}</code></p>
             <p>理由范围：{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</p>
             <button type="button" class="btn-mini" @click="copyProvenance">复制溯源信息</button>
+          </details>
+          <details v-if="bundle?.valid && result.provenance?.sourceKind === 'PERSONAL' &&
+            result.provenance?.ownerId === session.user?.userId && task?.canAnnotate" class="ref-box technical-details mt">
+            <summary>撤回本人独立提交</summary>
+            <form @submit.prevent="withdrawOwnSnapshot">
+              <label class="fld mt">撤回理由<textarea v-model="withdrawalReason" required rows="2"></textarea></label>
+              <button class="btn btn-ghost sm" type="submit" :disabled="busy || !withdrawalReason.trim()">确认撤回</button>
+            </form>
+          </details>
+          <details v-if="result.provenance?.comparisonRound?.sources" class="ref-box technical-details mt">
+            <summary>比较轮冻结来源（{{ result.provenance.comparisonRound.sourceCount }}）</summary>
+            <p>轮次编号 <code>{{ result.provenance.comparisonRound.id }}</code></p>
+            <div v-for="source in result.provenance.comparisonRound.sources" :key="source.snapshotId" class="mt">
+              <p>快照 <code>{{ source.snapshotId }}</code></p>
+              <p>作者 <code>{{ source.ownerId }}</code> · {{ formatDate(source.submittedAt) }}</p>
+              <p>内容哈希 <code>{{ source.contentHash }}</code></p>
+            </div>
           </details>
           <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
             <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>

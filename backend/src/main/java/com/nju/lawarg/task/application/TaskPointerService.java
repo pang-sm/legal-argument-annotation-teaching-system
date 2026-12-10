@@ -23,6 +23,11 @@ public class TaskPointerService implements TaskPointerPort, TaskLockPort {
     }
 
     @Override
+    public void lockTaskForAnnotation(UUID taskId) {
+        tasks.lockShared(taskId).orElseThrow(() -> ApiException.notFound("任务不存在"));
+    }
+
+    @Override
     public void setActiveSegmentation(UUID taskId, UUID unifiedSegVersionId) {
         tasks.find(taskId).orElseThrow(() -> ApiException.notFound("任务不存在"));
         tasks.setActiveSegmentation(taskId, unifiedSegVersionId);

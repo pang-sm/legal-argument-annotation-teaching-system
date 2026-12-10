@@ -113,6 +113,136 @@ class TeachingIT extends AbstractFlowIT {
         assertThat(other.getStatusCode().value()).isEqualTo(404);
     }
 
+    @Test
+    void refusesUnanswerableItemsAtCreationAndAgainForLegacyDrafts() {
+        Setup setup = createActivity("answerability", true);
+        String path = "/api/v1/activities/" + setup.activityId();
+        var teacher = login(setup.teacherLogin());
+        Object original = api().get(teacher, path, Map.class).getBody().get("answerKeyId");
+        List<Map<String, Object>> invalid = List.of(
+                Map.of("itemKey", "boundary", "dimension", "BOUNDARY", "expectedValue", Map.of()),
+                Map.of("itemKey", "nested", "dimension", "RELATION_KEY",
+                        "expectedValue", Map.of("canonicalKey", "S(P:S1,J(P:S2,P:S3))")),
+                Map.of("itemKey", "direction", "dimension", "RELATION_DIRECTION",
+                        "expectedValue", Map.of("canonicalKey", "A(P:S1,P:S999)")),
+                Map.of("itemKey", "members", "dimension", "RELATION_MEMBER",
+                        "expectedValue", Map.of("kind", "J", "members", "P:S1,S(P:S2,P:S3)")),
+                Map.of("itemKey", "S999", "dimension", "ELEMENT_LABEL",
+                        "expectedValue", Map.of("labelCode", "SF")),
+                Map.of("itemKey", "S1", "dimension", "ELEMENT_LABEL",
+                        "expectedValue", Map.of("labelCode", "UNKNOWN")),
+                Map.of("itemKey", "unknown", "dimension", "CUSTOM", "expectedValue", Map.of()));
+        for (var item : invalid) {
+            var response = api().post(teacher, path + "/answer-keys", Map.of("items", List.of(item)), Map.class);
+            assertThat(response.getStatusCode().value()).as("题目 %s", item).isEqualTo(422);
+            assertThat(response.getBody()).containsEntry("code", "UNANSWERABLE_ITEM");
+            assertThat(response.getBody().get("details").toString()).contains(item.get("itemKey").toString());
+        }
+        assertThat(jdbc.queryForObject("select count(*) from answer_key_version where activity_id=?",
+                Integer.class, setup.activityId())).isEqualTo(1);
+        UUID legacyDraft = legacyKey(setup.activityId(), "DRAFT", List.of(
+                new LegacyItem("boundary", "BOUNDARY", "{}")));
+        var published = api().post(teacher, path + "/answer-keys/" + legacyDraft + "/publish", Map.of(), Map.class);
+        assertThat(published.getStatusCode().value()).isEqualTo(422);
+        assertThat(published.getBody()).containsEntry("code", "UNANSWERABLE_ITEM");
+        assertThat(api().get(teacher, path, Map.class).getBody()).containsEntry("answerKeyId", original);
+        assertThat(jdbc.queryForObject("select state from answer_key_version where id=?", String.class, legacyDraft))
+                .isEqualTo("DRAFT");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void missingAnswerIsIncorrectWhileUnconfiguredItemsStayOutOfTheDenominator() {
+        Setup setup = createActivity("missing-answer", true);
+        String path = "/api/v1/activities/" + setup.activityId();
+        var student = login(setup.studentOneLogin());
+        var input = Map.of("schemaVersion", "1.0", "elements", List.of(Map.of("segmentKey", "S1", "labelCode", "SF")),
+                "relationNodes", List.of(), "roots", List.of());
+        var saved = api().put(student, path + "/attempts/me", Map.of("payload", input, "expectedRevision", 0), 0L, Map.class);
+        assertThat(saved.getStatusCode().value()).isEqualTo(200);
+        var submitted = api().post(student, path + "/attempts/submit",
+                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        assertThat(submitted.getStatusCode().value()).isEqualTo(200);
+
+        List<Map<String, Object>> feedback = api().get(student,
+                "/api/v1/training-snapshots/" + submitted.getBody().get("snapshotId") + "/feedback", List.class).getBody();
+        assertThat(feedback).hasSize(3).noneMatch(item -> "S3".equals(item.get("itemKey")));
+        assertThat(feedback.stream().filter(item -> "S1".equals(item.get("itemKey"))).findFirst()).hasValueSatisfying(
+                item -> assertThat(item).containsEntry("answerStatus", "ANSWERED").containsEntry("correct", true));
+        assertThat(feedback.stream().filter(item -> !"S1".equals(item.get("itemKey")))).allSatisfy(
+                item -> assertThat(item).containsEntry("answerStatus", "NOT_ANSWERED").containsEntry("correct", false));
+        var summary = api().get(login(setup.teacherLogin()), path + "/summary", Map.class).getBody();
+        var learner = ((List<Map<String, Object>>) summary.get("rows")).stream()
+                .filter(row -> "SUBMITTED".equals(row.get("state"))).findFirst().orElseThrow();
+        assertThat(learner).containsEntry("configured", 3).containsEntry("answerable", 3).containsEntry("answered", 1)
+                .containsEntry("comparable", 3).containsEntry("correct", 1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void historicalUnanswerableItemsStayVisibleWithoutChangingRecordedFeedback() {
+        Setup setup = createActivity("historical-answer", true);
+        UUID oldKey = legacyKey(setup.activityId(), "PUBLISHED", List.of(
+                new LegacyItem("boundary", "BOUNDARY", "{}"),
+                new LegacyItem("nested", "RELATION_KEY", "{\"canonicalKey\":\"S(P:S1,J(P:S2,P:S3))\"}"),
+                new LegacyItem("S1", "ELEMENT_LABEL", "{\"labelCode\":\"SF\"}")));
+        jdbc.update("update teaching_activity set answer_key_id=? where id=?", oldKey, setup.activityId());
+        UUID studentId = jdbc.queryForObject("select id from user_account where login_name=?", UUID.class, setup.studentOneLogin());
+        UUID attempt = UUID.randomUUID(), snapshot = UUID.randomUUID();
+        String payload = "{\"schemaVersion\":\"1.0\",\"elements\":[{\"segmentKey\":\"S1\",\"labelCode\":\"SF\"}],\"relationNodes\":[],\"roots\":[]}";
+        jdbc.update("""
+                insert into training_attempt(id,activity_id,learner_id,payload,revision,state)
+                values (?,?,?,?::jsonb,1,'SUBMITTED')
+                """, attempt, setup.activityId(), studentId, payload);
+        jdbc.update("""
+                insert into training_snapshot(id,attempt_id,answer_key_id,payload,content_hash)
+                values (?,?,?,?::jsonb,?)
+                """, snapshot, attempt, oldKey, payload, "c".repeat(64));
+        jdbc.update("""
+                insert into training_feedback(id,training_snapshot_id,answer_item_id,actual_value,is_correct,difference,guide_ref)
+                select gen_random_uuid(),?,i.id,jsonb_build_object('actual', case when i.item_key='S1' then 'SF' else '（未建立该关系）' end),
+                    i.item_key='S1','历史反馈','' from answer_item i where i.answer_key_id=? and i.item_key in ('nested','S1')
+                """, snapshot, oldKey);
+
+        String path = "/api/v1/activities/" + setup.activityId();
+        var student = login(setup.studentOneLogin());
+        List<Map<String, Object>> feedback = api().get(student,
+                "/api/v1/training-snapshots/" + snapshot + "/feedback", List.class).getBody();
+        assertThat(feedback).hasSize(3);
+        assertThat(feedback.stream().filter(item -> !"S1".equals(item.get("itemKey")))).allSatisfy(
+                item -> assertThat(item).containsEntry("answerStatus", "UNANSWERABLE").doesNotContainEntry("correct", false));
+        var answer = api().get(student, path + "/attempts/me", Map.class).getBody();
+        assertThat(answer).containsEntry("answerVersion", 2).containsEntry("comparable", 1).containsEntry("correct", 1);
+        assertThat((Map<String, Object>) answer.get("historicalScore")).containsEntry("correct", 1).containsEntry("comparable", 2);
+        assertThat(jdbc.queryForObject("select count(*) from training_feedback where training_snapshot_id=?",
+                Integer.class, snapshot)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                select f.is_correct from training_feedback f join answer_item i on i.id=f.answer_item_id
+                where f.training_snapshot_id=? and i.item_key='nested'
+                """, Boolean.class, snapshot)).isFalse();
+    }
+
+    private record LegacyItem(String key, String dimension, String value) {}
+
+    private UUID legacyKey(UUID activity, String state, List<LegacyItem> items) {
+        UUID key = UUID.randomUUID();
+        jdbc.update("""
+                insert into answer_key_version(id,activity_id,version_no,guide_version_id,state,confirmed_by)
+                select ?,id,2,guide_version_id,'DRAFT',teacher_id from teaching_activity where id=?
+                """, key, activity);
+        for (var item : items) {
+            jdbc.update("""
+                    insert into answer_item(id,answer_key_id,item_key,dimension,expected_value,guide_section,enabled)
+                    values (gen_random_uuid(),?,?,?,?::jsonb,'',true)
+                    """, key, item.key(), item.dimension(), item.value());
+        }
+        if ("PUBLISHED".equals(state)) {
+            jdbc.update("update answer_key_version set state='PUBLISHED' where id=?", key);
+        }
+        return key;
+    }
+
+
     private String submitAnswers(TestApi.Session student, String activity, Setup setup, String label) {
         assertThat(api().put(student, activity + "/attempts/me",
                 Map.of("payload", attemptPayload(setup.relationId(), label, true), "expectedRevision", 0),

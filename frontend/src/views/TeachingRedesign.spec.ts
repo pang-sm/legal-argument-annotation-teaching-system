@@ -76,6 +76,29 @@ describe('教学视觉重构的信息边界', () => {
     expect(section.text()).toContain('实际类型与标准结果不同')
     expect(section.text()).toContain('SM-C · 合同及合同解释')
   })
+  it('不可作答项目未计分，漏答仍进入本次试标分母', async () => {
+    const items = [
+      { itemKey: 'S1', dimension: 'ELEMENT_LABEL', actual: '（未标注）', expected: 'SF', correct: false,
+        answerStatus: 'NOT_ANSWERED', guideRef: '', difference: '此题未作答' },
+      { itemKey: 'old-boundary', dimension: 'BOUNDARY', actual: '', expected: '{}', correct: null,
+        answerStatus: 'UNANSWERABLE', guideRef: '', difference: '本题不计分' }
+    ]
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(
+      path.includes('/guides/') ? guide
+        : path.endsWith('/feedback') ? items
+          : path.endsWith('/attempts/me') ? {
+            ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 1,
+            correct: 0, comparable: 1, historicalScore: { correct: 0, comparable: 2 }
+          } : activity
+    ))
+    const w = await render(AttemptView)
+    expect(w.get('.feedback-report').text()).toContain('0 / 1 项一致')
+    expect(w.get('.feedback-report').text()).toContain('不可作答，未计分')
+    expect(w.get('.feedback-report').text()).toContain('未作答')
+    expect(w.text()).toContain('原版留存成绩 0 / 2')
+    expect(w.findAll('.feedback-different')).toHaveLength(1)
+  })
+
   it('作答态只有一组保存提交动作，标签展示绑定字典完整中文名', async () => {
     const w = await render(AttemptView)
     expect(w.findAll('button').filter(b => b.text() === '保存草稿')).toHaveLength(1)

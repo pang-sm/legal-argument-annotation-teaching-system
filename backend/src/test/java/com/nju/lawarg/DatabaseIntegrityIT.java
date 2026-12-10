@@ -74,4 +74,25 @@ class DatabaseIntegrityIT extends SupportFlows {
                 world.guideId(), Hashes.sha256("snap"));
         return id;
     }
+
+    @org.junit.jupiter.api.Test
+    void relationArgumentsRejectBothEmptyBothPresentSelfAndCrossSnapshot() {
+        Flow flow = prepareFlow("argument-db", "SF", "SF");
+        UUID first = UUID.fromString(flow.snapshotA());
+        UUID second = UUID.fromString(flow.snapshotB());
+        UUID root = UUID.fromString(flow.relationNodeA());
+        UUID foreign = jdbc.queryForObject("select node_id from relation_expr where snapshot_id = ? limit 1", UUID.class, second);
+        UUID segment = UUID.fromString(flow.segmentIds().getFirst());
+        String insert = "insert into relation_argument(snapshot_id,parent_node_id,arg_index,segment_id,child_node_id) values(?,?,10,?,?)";
+        for (Object[] args : java.util.List.of(
+                new Object[]{first, root, null, null},
+                new Object[]{first, root, segment, root},
+                new Object[]{first, root, null, root},
+                new Object[]{first, root, null, foreign})) {
+            assertThatThrownBy(() -> jdbc.update(insert, args)).isInstanceOf(DataIntegrityViolationException.class);
+        }
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject(
+                "select count(*) from relation_argument where snapshot_id=? and parent_node_id=? and arg_index=10",
+                Integer.class, first, root)).isZero();
+    }
 }

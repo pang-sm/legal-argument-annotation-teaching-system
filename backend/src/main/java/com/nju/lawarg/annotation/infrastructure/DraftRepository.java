@@ -33,6 +33,17 @@ public class DraftRepository {
                 MAPPER, taskId, ownerId).stream().findFirst();
     }
 
+    /** Protects the first save too, when no annotation_draft row can be locked yet. */
+    public boolean lockEligibleOwner(UUID ownerId) {
+        var active = jdbc.queryForList("""
+                select status = 'ACTIVE' from user_account where id = ? for no key update
+                """, Boolean.class, ownerId);
+        return !active.isEmpty() && active.getFirst() && !jdbc.queryForList("""
+                select id from role_grant where user_id = ? and role_code = 'ANNOTATOR'
+                    and revoked_at is null for share
+                """, UUID.class, ownerId).isEmpty();
+    }
+
     public Optional<AnnotationDraft> lock(UUID taskId, UUID ownerId) {
         return jdbc.query("select * from annotation_draft where task_id = ? and owner_id = ? for update",
                 MAPPER, taskId, ownerId).stream().findFirst();

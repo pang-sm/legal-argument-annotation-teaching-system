@@ -42,7 +42,7 @@ describe('列表加载失败与成功空状态分离', () => {
     expect(wrapper.text()).toContain('尚未登记任何口径')
   })
   it('口径刷新失败保留旧数据并明确提示过期，禁止基于过期数据确认', async () => {
-    vi.mocked(api.get).mockResolvedValueOnce([{ id: 'm', versionCode: 'v1', state: 'PROPOSED' }]).mockRejectedValueOnce(new Error('刷新失败'))
+    vi.mocked(api.get).mockResolvedValueOnce([{ id: 'm', versionCode: 'v1', state: 'PROPOSED', algorithmCode: 'BOUNDARY_JACCARD_V1' }]).mockRejectedValueOnce(new Error('刷新失败'))
     const wrapper = mount(AdminMetricsView, { global: { stubs: { RouterLink: true } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -50,6 +50,6 @@ describe('列表加载失败与成功空状态分离', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('v1')
     expect(wrapper.find('[role="alert"]').text()).toContain('上次成功加载')
-    expect(wrapper.findAll('button').find(b => b.text() === '确认口径')!.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('button').find(b => b.text() === '登记书面批准')!.attributes('disabled')).toBeDefined()
   })
 })

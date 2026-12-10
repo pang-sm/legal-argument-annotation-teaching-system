@@ -111,7 +111,11 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(api.get).mockImplementation(async (path) => {
     if (path.endsWith('/unified-segments')) return structuredClone(segments)
-    if (path.endsWith('/adjudication-draft')) return structuredClone(draft)
+    if (path.endsWith('/adjudication-draft')) return { ...structuredClone(draft), comparisonRoundId: 'baseline-round' }
+    if (path.endsWith('/comparison-rounds')) return {
+      currentRound: { id: 'baseline-round', revision: 1, members: draft.submissions },
+      candidates: [], history: [], historicalSubmissions: [], taskRevision: 3
+    }
     if (path.endsWith('/review-issues')) return structuredClone(reviews)
     if (path.endsWith('/segmentation-comparison')) return { reasonText: segments.map(s => s.quote).join(''), proposals: [] }
     if (path.endsWith('/metric-definitions')) return []
@@ -151,4 +155,47 @@ describe('裁定工作台交互与历史留痕', () => {
     expect(finalizeBtn.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('阻断最终确认')
   })
+
+  it('显式冻结来源并覆盖第三位作者产生的分歧和采纳入口', async () => {
+    const third = { ...draft.submissions[1], snapshotId: 'snap-c', ownerId: 'u3', ownerName: '标注员 C' }
+    const submissions = [...draft.submissions, third]
+    const members = submissions.map(s => ({ ...s, authorState: 'ELIGIBLE' }))
+    const round = { id: 'round-1', revision: 1, state: 'FROZEN', members, segVersionId: 'seg-v1', guideVersionId: 'g1' }
+    let frozen = false
+    const getOriginal = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.endsWith('/comparison-rounds')) {
+        return { currentRound: frozen ? round : undefined, candidates: members, history: [],
+          historicalSubmissions: [], newerSubmissionCount: 0, taskRevision: 3 }
+      }
+      if (path.endsWith('/adjudication-draft')) {
+        return { ...draft, comparisonRoundId: frozen ? round.id : undefined, submissions: frozen ? submissions : [],
+          relationTargets: [], historyDecisions: [], decisions: [], elementSources: {} }
+      }
+      return getOriginal(path)
+    })
+    vi.mocked(api.post).mockImplementation(async path => {
+      if (path.endsWith('/comparison-rounds')) { frozen = true; return round }
+      if (path.endsWith('/comparisons')) return { submissions, differences: [
+        { snapshotA: 'snap-a-123456', snapshotB: 'snap-b-654321', report: { elementDiffs: [], relationDiffs: [] } },
+        { snapshotA: 'snap-a-123456', snapshotB: 'snap-c', report: comparison.differences[0].report }
+      ] }
+      return {}
+    })
+    const wrapper = mount(AdjudicationView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(api.post).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="freeze-comparison"]').trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/tasks/task-adj/comparison-rounds',
+      { snapshotIds: members.map(m => m.snapshotId) }, expect.objectContaining({ ifMatch: 3, idempotencyKey: expect.any(String) }))
+    expect(wrapper.get('tr.row-diff').text()).toContain('SM')
+    const adopt = wrapper.findAll('tr.row-diff button').find(b => b.text().includes('采纳 标注员 C'))!
+    await adopt.trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/tasks/task-adj/decisions', expect.objectContaining({ sourceSnapshotId: 'snap-c' }),
+      expect.objectContaining({ ifMatch: 2, idempotencyKey: expect.any(String) }))
+    wrapper.unmount()
+  })
+
 })

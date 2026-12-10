@@ -131,7 +131,7 @@ class AdjudicationIT extends SupportFlows {
 
         ResponseEntity<Map> revoked = api().post(adjudicator,
                 "/api/v1/decisions/" + firstDecision + "/revoke",
-                Map.of("reason", "撤销该要素裁定，待重新核对"), Map.class);
+                Map.of("reason", "撤销该要素裁定，待重新核对", "expectedRevision", revision(draft)), Map.class);
         assertThat(revoked.getStatusCode().value()).isEqualTo(200);
         List<Map<String, Object>> after = (List<Map<String, Object>>) revoked.getBody().get("decisions");
         assertThat(after).hasSizeGreaterThan(decisions.size());
@@ -169,7 +169,8 @@ class AdjudicationIT extends SupportFlows {
                 "targetKey", flow.segmentIds().get(0),
                 "action", "RELABEL",
                 "newValue", Map.of("labelCode", "GF"),
-                "reason", "重新认定为一般事实判断"), Map.class);
+                "reason", "重新认定为一般事实判断",
+                "expectedRevision", revision(adjudicationDraft(finalized.adjudicator(), flow.taskId()))), Map.class);
 
         ResponseEntity<Map> export = api().post(finalized.adjudicator(),
                 "/api/v1/tasks/" + flow.taskId() + "/exports",

@@ -55,7 +55,8 @@ public class AnswerComparator {
         int correctCount = 0;
         int comparable = 0;
         for (AnswerItemSpec spec : specs) {
-            if (!spec.enabled()) {
+            if (!spec.enabled() || !Set.of("ELEMENT_LABEL", "RELATION_KEY", "RELATION_DIRECTION", "RELATION_MEMBER")
+                    .contains(spec.dimension())) {
                 continue;
             }
             comparable++;
@@ -81,12 +82,9 @@ public class AnswerComparator {
                 case "RELATION_MEMBER" -> {
                     String kind = expected.path("kind").asText();
                     Set<String> expectedMembers = splitMembers(expected.path("members").asText(""));
-                    Set<String> actualMembers = new TreeSet<>();
-                    for (String members : membersByKind.getOrDefault(kind, Set.of())) {
-                        actualMembers.addAll(splitMembers(members));
-                    }
-                    ok = actualMembers.containsAll(expectedMembers);
-                    actualText = String.join("、", actualMembers);
+                    Set<String> candidateMembers = membersByKind.getOrDefault(kind, Set.of());
+                    ok = candidateMembers.stream().anyMatch(members -> splitMembers(members).equals(expectedMembers));
+                    actualText = String.join("；", candidateMembers);
                     difference = ok ? "成员齐备" : "组合或匹配成员不完整";
                 }
                 default -> {
@@ -119,9 +117,15 @@ public class AnswerComparator {
         if (text == null || text.isBlank()) {
             return out;
         }
-        for (String part : text.split(",")) {
-            if (!part.isBlank()) {
-                out.add(part.trim());
+        int depth = 0, start = 0;
+        for (int i = 0; i <= text.length(); i++) {
+            char ch = i == text.length() ? ',' : text.charAt(i);
+            if (ch == '(') { depth++; }
+            if (ch == ')') { depth--; }
+            if (ch == ',' && depth == 0) {
+                String part = text.substring(start, i).trim();
+                if (!part.isEmpty()) { out.add(part); }
+                start = i + 1;
             }
         }
         return out;

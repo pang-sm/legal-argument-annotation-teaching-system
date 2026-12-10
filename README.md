@@ -6,7 +6,12 @@
 - 设计依据：《法律论证标注与教学支持系统_完整设计文档》与《完整需求规格说明文档》v1.2
 - 课程：南京大学《软件工程与计算 2》小组项目
 
-本仓库是**第一版完整实现**：不是原型、不是静态页面。登录、权限、任务、切割、标注、关系、图示、裁定、教学、导出均连接真实数据库与真实业务规则。
+登录、权限、任务、切割、标注、关系、图示、裁定、教学和导出已连接真实数据库。需求覆盖仍有部分实现和待确认项，不能把可运行等同于全部需求验收通过。
+
+2026-12-09 第二轮独立审查与加固的当前依据：
+[审计与逐项追踪](docs/codex-audit.md)、[修复记录](docs/codex-fix-log.md)、
+[本轮实测报告](docs/codex-test-report.md)、[发布检查清单](docs/codex-release-checklist.md)。
+旧 `docs/test-report.md` 为上一轮历史报告，本轮 Docker 验证状态以 Codex 报告为准。
 
 ---
 
@@ -97,6 +102,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\stop.ps1
 
 默认保留数据库与上传文件；`-RemoveVolumes` 才会删除（谨慎）。
 
+Docker 模式的 setup 只要求 Docker Desktop/Compose；JDK、Node.js、Maven 在镜像中准备。
+本地模式可显式执行 `setup.ps1 -Mode local`：检查 JDK/Node/npm、下载并校验 Maven、执行 `npm ci` 与 `mvn test-compile`（不运行测试）。依赖失败会返回非零，不会继续报告安装完成。
+
 ### 3.3 本地开发模式
 
 1. 准备 PostgreSQL 16，创建数据库与账号（默认库名 `lawarg`、账号 `lawarg`）。
@@ -108,6 +116,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1 -Mode local
 ```
 
 前端 http://localhost:5173（Vite 代理 `/api` 到 8080），后端 http://localhost:8080。
+
+脚本读取根目录 `.env` 并使用 `LAWARG_PORT`、`LAWARG_FRONTEND_PORT`；本地 Vite 代理随后端端口同步。
+本地相对 `LAWARG_STORAGE_DIR` 以 `backend` 目录为基准，保持原有 `backend/data/storage` 默认路径；可设置绝对路径。
+后台日志和带进程启动时间的清单保存在 `.tools`。`stop.ps1 -Mode local` 只停止本项目登记的进程树，不按固定端口终止其他应用。
+Docker 调试端口由 `LAWARG_BACKEND_DEBUG_PORT` 控制；`LAWARG_STORAGE_MOUNT` 默认保留原命名卷，也可指向宿主机绝对路径。更换挂载位置须先迁移既有文件。
 
 也可以手动分别启动。直接运行 Maven 时不会自动读取根目录 `.env`；请先在当前 PowerShell 会话设置 `LAWARG_DB_URL`、`LAWARG_DB_USER`、`LAWARG_DB_PASSWORD` 等环境变量，或使用默认本地开发配置：
 
@@ -243,6 +256,28 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
 - 源码压缩包不包含 `node_modules`、`target`、`dist`、数据库数据、Docker 镜像与本地工具。
 - 依赖声明与锁定文件（`pom.xml`、`package.json`、`package-lock.json`）、数据库迁移、环境配置与自动安装脚本均已保留。
 - 数据库结构与种子数据可重复创建；重新解压后按 README 安装依赖即可运行。
+
+打包命令：`powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1`。
+默认先执行后端测试/构建、前端测试/构建，再生成源码 ZIP；`-SkipTests` 仅用于已经完成测试的构建，`-SourceOnly` 用于清单检查。
+可用 `-OutputPath` 指定不存在的目标 ZIP。必需文件缺失会拒绝打包；隐藏的 `.env.example` 和 `.dockerignore` 会保留。
+真实 `.env`、原始文书、常见私钥、依赖、工具、构建产物、运行数据均排除。发布者仍应人工审核新增源码中的敏感内容。
+
+### 离线备份与恢复
+
+本轮提供维护窗口冷备份：先停止应用，再干净停止 PostgreSQL，期间不能恢复写入。备份包括数据库（含指南、来源和导出清单）、私有文件目录，以及可选配置文件；逐文件核对 SHA-256。它不是在线备份或跨版本迁移工具。
+
+```powershell
+.\scripts\stop.ps1 -Mode local
+# 使用本机 PostgreSQL 的 pg_ctl 停止所需数据目录后：
+.\scripts\backup.ps1 -PgDataDirectory D:\lawarg-pgdata -StorageDirectory D:\lawarg-storage -ConfigurationFile .\.env -OutputDirectory D:\backups\lawarg-20261209
+
+# 三个恢复目标均须不存在，原数据库和文件不会被覆盖：
+.\scripts\restore.ps1 -BackupDirectory D:\backups\lawarg-20261209 -PgDataDirectory D:\lawarg-restored-db -StorageDirectory D:\lawarg-restored-files -ConfigurationDestination D:\lawarg-restored.env
+```
+
+恢复后使用兼容的 PostgreSQL 主版本和平台启动新目录，再将运行配置指向对应数据库与文件集。含真实凭据和业务数据的备份应留在受控存储中，不加入源码 ZIP 或 Git。
+可独立运行 `scripts/verify-scripts.ps1`、`scripts/verify-backup.ps1` 复查脚本行为。
+可选 Python 3 标准库验收工具 `scripts/verify-api-flows.py` 会创建虚构测试数据，只可指向显式隔离的演示数据库；Python 不是应用运行依赖。
 
 
 ## 10. Git 协作与提交规范

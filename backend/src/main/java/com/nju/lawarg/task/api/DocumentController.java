@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.api;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.Json;
 import com.nju.lawarg.task.application.DocumentService;
 import com.nju.lawarg.task.domain.CaseDocument;
@@ -55,10 +57,10 @@ public class DocumentController {
     public ResponseEntity<ReasonScope> confirmScope(@PathVariable UUID id,
                                                     @RequestBody ScopeRequest request) {
         if (request.revisionId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid("MISSING_REVISION", "缺少文书修订 ID");
+            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_REVISION, "缺少文书修订 ID");
         }
         return ResponseEntity.status(201)
-                .body(documents.confirmScope(request.revisionId(), request.startCp(), request.endCp()));
+                .body(documents.confirmScope(id, request.revisionId(), request.startCp(), request.endCp()));
     }
 
     @GetMapping("/mine")

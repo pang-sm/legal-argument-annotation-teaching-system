@@ -13,4 +13,6 @@ public interface ScopeReadPort {
     }
 
     ScopeView scope(UUID scopeId);
+
+    ScopeView teachingSource(UUID scopeId, UUID teacherId);
 }

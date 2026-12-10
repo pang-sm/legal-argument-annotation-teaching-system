@@ -1,5 +1,7 @@
 package com.nju.lawarg.identity.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.identity.domain.UserAccount;
@@ -48,14 +50,14 @@ public class IdentityService {
     public UserAccount register(String loginName, String displayName, String password) {
         String name = normalizeLoginName(loginName);
         if (name.length() < 3 || name.length() > 64) {
-            throw ApiException.invalid("INVALID_LOGIN_NAME", "账号长度需为 3～64 个字符");
+            throw ApiException.invalid(ErrorCodes.INVALID_LOGIN_NAME, "账号长度需为 3～64 个字符");
         }
         if (displayName == null || displayName.isBlank() || displayName.trim().length() > 100) {
-            throw ApiException.invalid("INVALID_DISPLAY_NAME", "显示名称不能为空且不超过 100 字");
+            throw ApiException.invalid(ErrorCodes.INVALID_DISPLAY_NAME, "显示名称不能为空且不超过 100 字");
         }
         validatePassword(password);
         if (accounts.loginNameExists(name)) {
-            throw ApiException.conflict("LOGIN_NAME_TAKEN", "该账号已存在");
+            throw ApiException.conflict(ErrorCodes.LOGIN_NAME_TAKEN, "该账号已存在");
         }
         UserAccount account = new UserAccount(UUID.randomUUID(), name, displayName.trim(),
                 encoder.encode(password), "ACTIVE", 0, Instant.now(), Instant.now());
@@ -115,10 +117,10 @@ public class IdentityService {
 
     public static void validatePassword(String password) {
         if (password == null || password.length() < 8) {
-            throw ApiException.invalid("WEAK_PASSWORD", "口令至少 8 位");
+            throw ApiException.invalid(ErrorCodes.WEAK_PASSWORD, "口令至少 8 位");
         }
         if (password.length() > 128) {
-            throw ApiException.invalid("WEAK_PASSWORD", "口令不超过 128 位");
+            throw ApiException.invalid(ErrorCodes.WEAK_PASSWORD, "口令不超过 128 位");
         }
     }
 

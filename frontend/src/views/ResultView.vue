@@ -40,6 +40,8 @@ const exports = ref<ExportRecordView[]>([])
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
+const resultLoading = ref(false)
+const resultError = ref('')
 
 const selectedSnapshot = computed(() => snapshots.value.find((s) => s.snapshotId === selected.value) ?? null)
 
@@ -101,7 +103,18 @@ async function loadAll() {
 }
 
 async function loadResult(snapshotId: string) {
-  bundle.value = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
+  bundle.value = null
+  resultError.value = ''
+  resultLoading.value = true
+  try {
+    const data = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
+    if (selected.value === snapshotId) bundle.value = data
+  } catch (e) {
+    if (selected.value === snapshotId) resultError.value = errorMessage(e)
+    throw e
+  } finally {
+    if (selected.value === snapshotId) resultLoading.value = false
+  }
 }
 
 async function choose(snapshotId: string) {
@@ -114,7 +127,7 @@ async function choose(snapshotId: string) {
 }
 
 async function exportAs(format: 'JSON' | 'SVG') {
-  if (!selected.value) return
+  if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
   busy.value = true
   try {
     const result = await api.post<ExportResult>(`/tasks/${taskId}/exports`, {
@@ -232,6 +245,8 @@ onMounted(loadAll)
       </div>
     </div>
 
+    <div v-if="resultLoading" class="empty">正在加载所选成果…</div>
+    <div v-else-if="resultError" class="alert alert-error">{{ resultError }}</div>
     <template v-if="bundle && result">
       <div v-if="!bundle.valid" class="alert alert-warn">
         该快照已因统一切割更换或新的裁定而失效，仍可查看历史内容，但不能作为当前成果导出。
@@ -323,7 +338,8 @@ onMounted(loadAll)
     </template>
 
     <div class="row">
-      <router-link class="btn btn-ghost sm" :to="`/tasks/${taskId}/workbench`">返回标注工作台</router-link>
+      <router-link v-if="task.canAnnotate" class="btn btn-ghost sm" :to="`/tasks/${taskId}/workbench`">返回标注工作台</router-link>
+      <router-link v-if="task.canAdjudicate" class="btn btn-ghost sm" :to="`/tasks/${taskId}/adjudication`">返回裁定工作台</router-link>
       <router-link class="btn btn-ghost sm" to="/tasks">返回任务列表</router-link>
     </div>
   </template>

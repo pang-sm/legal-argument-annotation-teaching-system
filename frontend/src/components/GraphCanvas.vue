@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import type { GraphEdge, GraphNode, GraphView } from '@/api/types'
+import { edgeEndpoints } from '@/utils/graphGeometry'
 
 /**
  * 论证图示。坐标与连线完全来自服务端投影结果，前端只负责绘制与高亮，
@@ -9,7 +10,10 @@ import type { GraphEdge, GraphNode, GraphView } from '@/api/types'
 const props = defineProps<{
   graph?: GraphView | null
   highlight?: string | null
+  selectedSegmentId?: string | null
 }>()
+
+const markerId = `graph-arrow-${useId()}`
 
 const emit = defineEmits<{
   (event: 'select-segment', segmentId: string): void
@@ -39,14 +43,7 @@ function edgeCoords(edge: GraphEdge) {
   const from = nodeById.value.get(edge.from)
   const to = nodeById.value.get(edge.to)
   if (!from || !to) return null
-  const fromOffset = from.kind === 'PROP' ? from.height / 2 - 2 : from.relation === 'I' ? 13 : from.height / 2 - 2
-  const toOffset = to.kind === 'PROP' ? to.height / 2 - 2 : to.relation === 'I' ? 13 : to.height / 2 - 2
-  return {
-    x1: from.x,
-    y1: from.y - fromOffset,
-    x2: to.x,
-    y2: to.y + toOffset
-  }
+  return edgeEndpoints(from, to)
 }
 
 function clickNode(node: GraphNode) {
@@ -73,7 +70,7 @@ function clickNode(node: GraphNode) {
     >
       <defs>
         <marker
-          id="graph-arrow"
+          :id="markerId"
           viewBox="0 0 10 10"
           refX="9"
           refY="5"
@@ -84,7 +81,7 @@ function clickNode(node: GraphNode) {
           <path d="M0,0 L10,5 L0,10 z" fill="#3a4160" />
         </marker>
         <marker
-          id="graph-arrow-dim"
+          :id="`${markerId}-dim`"
           viewBox="0 0 10 10"
           refX="9"
           refY="5"
@@ -107,7 +104,7 @@ function clickNode(node: GraphNode) {
             :stroke="edgeActive(edge) ? '#3a4160' : '#bcc2d4'"
             :stroke-width="edgeActive(edge) ? 1.7 : 1.3"
             stroke-linecap="round"
-            :marker-end="edge.arrow ? (edgeActive(edge) ? 'url(#graph-arrow)' : 'url(#graph-arrow-dim)') : undefined"
+            :marker-end="edge.arrow ? `url(#${markerId}${edgeActive(edge) ? '' : '-dim'})` : undefined"
             :class="{ dim: !edgeActive(edge) }"
           />
         </template>
@@ -117,7 +114,7 @@ function clickNode(node: GraphNode) {
         <template v-for="node in nodes" :key="node.id">
           <g
             class="node"
-            :class="{ 'prop-on': false }"
+            :class="{ 'prop-on': !!selectedSegmentId && node.segmentIds.includes(selectedSegmentId) }"
             :data-node="node.id"
             :opacity="nodeActive(node) ? 1 : 0.2"
             style="cursor: pointer"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { CaseMetadata, GuideVersion, ImportResult, TaskView } from '@/api/types'
@@ -28,6 +28,9 @@ const imported = ref<ImportResult | null>(null)
 const scopeStart = ref(0)
 const scopeEnd = ref(0)
 const scopeId = ref<string | null>(null)
+
+// 确认只对应一组具体边界，后续编辑必须重新确认。
+watch([scopeStart, scopeEnd], () => { scopeId.value = null })
 
 const guideVersions = ref<GuideVersion[]>([])
 const annotators = ref<DirectoryUser[]>([])
@@ -290,11 +293,11 @@ onMounted(async () => {
           <div class="form-grid mt">
             <label class="fld">
               范围起始（码点）
-              <input v-model.number="scopeStart" type="number" min="0" :max="imported.textLengthCp - 1" />
+              <input v-model.number="scopeStart" type="number" min="0" :max="imported.textLengthCp - 1" :disabled="busy" />
             </label>
             <label class="fld">
               范围结束（码点，不含）
-              <input v-model.number="scopeEnd" type="number" :min="scopeStart + 1" :max="imported.textLengthCp" />
+              <input v-model.number="scopeEnd" type="number" :min="scopeStart + 1" :max="imported.textLengthCp" :disabled="busy" />
             </label>
           </div>
 
@@ -307,7 +310,7 @@ onMounted(async () => {
             </button>
             <span v-if="scopeId" class="pill pill-ok">范围已确认</span>
             <span class="spacer"></span>
-            <span class="note">{{ form.answerPublic ? '公开答案案例只能建立 DEMO 任务' : '可建立正式任务' }}</span>
+            <span class="note">{{ imported.answerPublic ? '公开答案案例只能建立 DEMO 任务' : '可建立正式任务' }}</span>
           </div>
         </template>
       </div>

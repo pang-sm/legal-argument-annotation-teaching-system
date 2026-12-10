@@ -5,6 +5,7 @@ import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AttemptView, FeedbackView, RuleSet } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { cpLength } from '@/utils/codepoints'
 
 const route = useRoute()
 const activityId = String(route.params.id)
@@ -64,7 +65,7 @@ async function loadAll() {
 }
 
 function setLabel(segmentKey: string, code: string) {
-  if (submitted.value) return
+  if (submitted.value || busy.value) return
   if (!code) {
     delete labels.value[segmentKey]
   } else {
@@ -74,6 +75,7 @@ function setLabel(segmentKey: string, code: string) {
 }
 
 function toggleMember(segmentKey: string) {
+  if (submitted.value || busy.value) return
   const index = relationMembers.value.indexOf(segmentKey)
   if (index >= 0) {
     relationMembers.value.splice(index, 1)
@@ -83,6 +85,11 @@ function toggleMember(segmentKey: string) {
 }
 
 function addRelation() {
+  if (submitted.value || busy.value) return
+  if (['S', 'A', 'M'].includes(relationKind.value) && relationMembers.value.length !== 2) {
+    toastWarn(`${relationKind.value} 关系恰好需要两个参数`)
+    return
+  }
   const required = ['S', 'A', 'M'].includes(relationKind.value) ? 2 : 2
   if (relationMembers.value.length < required) {
     toastWarn(`该关系至少需要 ${required} 个成员`)
@@ -100,6 +107,7 @@ function addRelation() {
 }
 
 function removeRelation(id: string) {
+  if (submitted.value || busy.value) return
   relations.value = relations.value.filter((relation) => relation.id !== id)
   roots.value = roots.value.filter((root) => root !== id)
   dirty.value = true
@@ -136,11 +144,12 @@ async function save() {
 }
 
 async function submit() {
-  if (!attempt.value) return
+  if (!attempt.value || submitted.value || busy.value) return
   if (dirty.value) {
     toastWarn('请先保存草稿')
     return
   }
+  if (!window.confirm('确认提交本次独立试标？提交后将生成快照并显示反馈；取消会保留当前草稿。')) return
   busy.value = true
   try {
     await api.post(`/activities/${activityId}/attempts/submit`, {
@@ -198,13 +207,13 @@ onMounted(loadAll)
             <div class="si-head">
               <b>{{ segment.key }}</b>
               <LabelBadge :code="labels[segment.key]" />
-              <span class="len">{{ segment.quote.length }} 字</span>
+              <span class="len">{{ cpLength(segment.quote) }} 码点</span>
             </div>
             <p>{{ segment.quote }}</p>
             <select
               class="btn-mini mt-sm"
               :value="labels[segment.key] ?? ''"
-              :disabled="submitted"
+              :disabled="submitted || busy"
               @change="setLabel(segment.key, ($event.target as HTMLSelectElement).value)"
             >
               <option value="">未标注</option>
@@ -224,6 +233,7 @@ onMounted(loadAll)
                 :key="kind"
                 class="kind-btn"
                 :class="{ on: relationKind === kind }"
+                :disabled="busy"
                 @click="relationKind = kind"
               >
                 <b>{{ kind }}</b>
@@ -236,13 +246,14 @@ onMounted(loadAll)
                 :key="segment.key"
                 class="btn-mini"
                 :class="{ on: relationMembers.includes(segment.key) }"
+                :disabled="busy"
                 @click="toggleMember(segment.key)"
               >
                 {{ segment.key }}
               </button>
             </div>
             <div class="row mt-sm">
-              <button class="btn btn-primary sm" :disabled="relationMembers.length < 2" @click="addRelation">添加关系</button>
+              <button class="btn btn-primary sm" :disabled="busy || relationMembers.length < 2" @click="addRelation">添加关系</button>
               <span class="note">S/A/M 需两个成员，J/I 至少两个</span>
             </div>
           </div>
@@ -254,7 +265,7 @@ onMounted(loadAll)
                 <span class="rel-badge">{{ relation.kind }}</span>
                 <span class="small">{{ relation.args.map((arg) => arg.segmentKey).join(' , ') }}</span>
                 <span class="spacer"></span>
-                <button v-if="!submitted" class="btn-mini" @click="removeRelation(relation.id)">删除</button>
+                <button v-if="!submitted" class="btn-mini" :disabled="busy" @click="removeRelation(relation.id)">删除</button>
               </div>
             </div>
           </div>

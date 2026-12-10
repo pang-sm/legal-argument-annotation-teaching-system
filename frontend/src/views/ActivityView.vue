@@ -62,7 +62,14 @@ async function loadAll() {
 }
 
 async function refreshSummary() {
-  summary.value = await api.get<SummaryView>(`/activities/${activityId}/summary`)
+  busy.value = true
+  try {
+    summary.value = await api.get<SummaryView>(`/activities/${activityId}/summary`)
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
 }
 
 async function addMember() {
@@ -248,7 +255,7 @@ onMounted(loadAll)
               </tbody>
             </table>
             <p class="note mt">{{ summary.note }}</p>
-            <button class="btn btn-ghost sm" @click="refreshSummary">刷新汇总</button>
+            <button class="btn btn-ghost sm" :disabled="busy" @click="refreshSummary">刷新汇总</button>
           </template>
         </div>
       </div>

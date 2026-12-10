@@ -30,24 +30,26 @@ public class GraphProjector {
         Map<String, GraphView.VisualNode> nodes = new LinkedHashMap<>();
         List<MutableEdge> edges = new ArrayList<>();
         Map<String, Integer> edgeIndex = new LinkedHashMap<>();
+        java.util.Set<String> visited = new java.util.HashSet<>();
 
         for (String root : relations.roots()) {
-            walk(root, byId, nodes, edges, edgeIndex);
+            walk(root, byId, nodes, edges, edgeIndex, visited);
         }
         // 未被根引用但被其他关系引用的子结构也必须出现在图中
         for (String id : byId.keySet()) {
             if (!nodes.containsKey(id) && !isMergedAway(id, byId)) {
-                walk(id, byId, nodes, edges, edgeIndex);
+                walk(id, byId, nodes, edges, edgeIndex, visited);
             }
         }
 
+        collapseIdentities(byId, nodes, edges, labelOf, ordinalOf);
         GraphView unlaid = new GraphView(0, 0, true,
                 new ArrayList<>(nodes.values()),
                 edges.stream().map(MutableEdge::toView).toList());
         GraphView laid = new GraphLayout().layout(unlaid);
         List<GraphView.VisualNode> labeled = new ArrayList<>(laid.nodes().size());
         for (GraphView.VisualNode n : laid.nodes()) {
-            if ("PROP".equals(n.kind())) {
+            if ("PROP".equals(n.kind()) && n.label() == null) {
                 labeled.add(new GraphView.VisualNode(n.id(), n.kind(), n.relation(),
                         labelOf.apply(n.id()), n.x(), n.y(), n.width(), n.height(),
                         n.relationIds(), n.segmentIds()));
@@ -76,7 +78,8 @@ public class GraphProjector {
 
     private void walk(String nodeId, Map<String, NormalizedRelations.NormalizedNode> byId,
                       Map<String, GraphView.VisualNode> nodes,
-                      List<MutableEdge> edges, Map<String, Integer> edgeIndex) {
+                      List<MutableEdge> edges, Map<String, Integer> edgeIndex, java.util.Set<String> visited) {
+        if (!visited.add(nodeId)) { return; }
         NormalizedRelations.NormalizedNode node = byId.get(nodeId);
         if (node == null) {
             return;
@@ -84,7 +87,7 @@ public class GraphProjector {
         NormalizedRelations.NormalizedNode mergedJ = mergedJOf(node, byId);
         for (NormalizedRelations.Arg arg : node.args()) {
             if (arg instanceof NormalizedRelations.NodeArg child) {
-                walk(child.nodeId(), byId, nodes, edges, edgeIndex);
+                walk(child.nodeId(), byId, nodes, edges, edgeIndex, visited);
             } else if (arg instanceof NormalizedRelations.SegmentArg segment) {
                 ensureProp(segment.segmentId(), nodeId, nodes);
             }
@@ -154,7 +157,83 @@ public class GraphProjector {
                 && !node.args().isEmpty()) {
             return connector(node.args().get(node.args().size() - 1), byId, false);
         }
-        return node.nodeId();
+        var merged = mergedJOf(node, byId);
+        return merged == null ? node.nodeId() : merged.nodeId();
+    }
+
+    /** §5.1.5/§6：同一命题共用一个框，以最大序号作后续代表，AST保持原样。 */
+    private static void collapseIdentities(Map<String, NormalizedRelations.NormalizedNode> byId,
+            Map<String, GraphView.VisualNode> nodes, List<MutableEdge> edges,
+            Function<String, String> labelOf, Function<String, Integer> ordinalOf) {
+        Map<String, String> parent = new LinkedHashMap<>();
+        Map<String, List<String>> identityMembers = new LinkedHashMap<>();
+        for (var relation : byId.values()) {
+            if (relation.kind() != com.nju.lawarg.argument.domain.RelationKind.I) { continue; }
+            List<String> members = new ArrayList<>();
+            if (!collectIdentityMembers(relation, byId, members)) { continue; }
+            members = members.stream().distinct().toList();
+            if (members.size() < 2) { continue; }
+            identityMembers.put(relation.nodeId(), members);
+            for (String id : members) { parent.putIfAbsent(id, id); }
+            String root = identityRoot(members.get(0), parent);
+            for (String id : members) { parent.put(identityRoot(id, parent), root); }
+        }
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        for (String id : parent.keySet()) {
+            groups.computeIfAbsent(identityRoot(id, parent), ignored -> new ArrayList<>()).add(id);
+        }
+        Map<String, String> aliases = new LinkedHashMap<>();
+        for (var group : groups.values()) {
+            group.sort(java.util.Comparator.<String>comparingInt(id -> {
+                Integer ordinal = ordinalOf.apply(id);
+                return ordinal == null ? Integer.MIN_VALUE : ordinal;
+            }).thenComparing(Function.identity()));
+            String representative = group.get(group.size() - 1);
+            java.util.Set<String> owners = new java.util.LinkedHashSet<>();
+            for (String member : group) {
+                aliases.put(member, representative);
+                var original = nodes.remove(member);
+                if (original != null) { owners.addAll(original.relationIds()); }
+            }
+            for (var identity : identityMembers.entrySet()) {
+                if (group.contains(identity.getValue().get(0))) {
+                    aliases.put(identity.getKey(), representative);
+                    owners.add(identity.getKey());
+                    nodes.remove(identity.getKey());
+                }
+            }
+            String label = group.stream().map(labelOf).collect(java.util.stream.Collectors.joining("/"));
+            nodes.put(representative, new GraphView.VisualNode(representative, "PROP", null, label,
+                    0, 0, 0, 0, List.copyOf(owners), List.copyOf(group)));
+        }
+        List<MutableEdge> remapped = new ArrayList<>();
+        Map<String, Integer> index = new LinkedHashMap<>();
+        for (var edge : edges) {
+            for (String owner : edge.relationIds) {
+                addEdge(aliases.getOrDefault(edge.from, edge.from), aliases.getOrDefault(edge.to, edge.to),
+                        edge.arrow, edge.lateral, owner, remapped, index);
+            }
+        }
+        edges.clear();
+        edges.addAll(remapped);
+    }
+
+    private static String identityRoot(String id, Map<String, String> parent) {
+        while (!id.equals(parent.get(id))) { id = parent.get(id); }
+        return id;
+    }
+
+    private static boolean collectIdentityMembers(NormalizedRelations.NormalizedNode node,
+            Map<String, NormalizedRelations.NormalizedNode> byId, List<String> members) {
+        for (var arg : node.args()) {
+            if (arg instanceof NormalizedRelations.SegmentArg segment) { members.add(segment.segmentId()); }
+            else if (arg instanceof NormalizedRelations.NodeArg child) {
+                var relation = byId.get(child.nodeId());
+                if (relation == null || relation.kind() != com.nju.lawarg.argument.domain.RelationKind.I
+                        || !collectIdentityMembers(relation, byId, members)) { return false; }
+            }
+        }
+        return true;
     }
 
     private static void ensureProp(String segmentId, String owner,
@@ -197,7 +276,7 @@ public class GraphProjector {
         String key = from + ">" + to + ">" + (arrow ? 1 : 0);
         Integer existing = index.get(key);
         if (existing != null) {
-            edges.get(existing).relationIds.add(owner);
+            if (!edges.get(existing).relationIds.contains(owner)) { edges.get(existing).relationIds.add(owner); }
             return;
         }
         index.put(key, edges.size());

@@ -1,120 +1,50 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type {
-  DraftView,
-  ElementInput,
-  ProposalView,
-  RelationNodeInput,
-  RuleSet,
-  TaskView
-} from '@/api/types'
+import type { RuleSet, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
-import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { punctuationPositions, sliceCp } from '@/utils/codepoints'
-import { taskKindLabel } from '@/utils/task'
+import { toastError } from '@/stores/toast'
+import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
+import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
 
 type Stage = 'segment' | 'element' | 'relation' | 'graph'
-type Member = { type: 'segment' | 'relation'; id: string }
-
 const route = useRoute()
-const router = useRouter()
 const taskId = String(route.params.id)
-
 const task = ref<TaskView | null>(null)
 const ruleSet = ref<RuleSet | null>(null)
-const proposal = ref<ProposalView | null>(null)
-const draft = ref<DraftView | null>(null)
 const stage = ref<Stage>('segment')
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 
-const spans = ref<{ startCp: number; endCp: number }[]>([])
-const selectedSpanIndex = ref<number | null>(null)
-const elements = ref<ElementInput[]>([])
-const relations = ref<RelationNodeInput[]>([])
-const roots = ref<string[]>([])
-const selectedSegmentId = ref<string | null>(null)
-const highlightRelation = ref<string | null>(null)
-const dirty = ref(false)
-
-const builderKind = ref<'S' | 'A' | 'J' | 'M' | 'I'>('S')
-const builderMembers = ref<Member[]>([])
-const splitMode = ref(false)
-
-const labels = computed(() => ruleSet.value?.labels ?? [])
-const propositionLabels = computed(() =>
-  labels.value.filter((label) => label.proposition && !['SM-C'].includes(label.code))
-)
-const nonPropositionLabels = computed(() => labels.value.filter((label) => !label.proposition))
-
-const segments = computed(() => draft.value?.segments ?? [])
-const selectedSegment = computed(() => segments.value.find((s) => s.segmentId === selectedSegmentId.value) ?? null)
-const selectedLabel = computed(() => elements.value.find((e) => e.segmentId === selectedSegmentId.value) ?? null)
-
-const reasonText = computed(() => proposal.value?.reasonText ?? '')
+const { proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
+  loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal
+} = useSegmentationProposal(taskId, task, busy, refreshTask)
+const { draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
+  propositionLabels, nonPropositionLabels, segments, selectedSegment, selectedLabel, currentKindDef, builderHint, memberRequirement,
+  labelHelp, validityBanner, canEdit, loadDraft, setLabel, clearLabel, setPropositionText, addMember, removeMember, memberLabel,
+  addRelation, removeRelation, toggleRoot, relationExpression, saveDraft, submitAnnotation, restartDraft, selectSegment
+} = useAnnotationDraft(taskId, task, ruleSet, busy, refreshTask)
 
 const stageEnabled = computed(() => ({
-  segment: true,
   element: Boolean(task.value?.unifiedConfirmed),
   relation: Boolean(task.value?.unifiedConfirmed),
   graph: Boolean(task.value?.unifiedConfirmed)
 }))
 
-const currentKindDef = computed(() => relations.value.find((r) => r.id === highlightRelation.value) ?? null)
-
-const builderHint = computed(() => {
-  switch (builderKind.value) {
-    case 'S':
-      return '支持：两个有序参数，方向为支持者 → 被支持命题；注意直接性，不跨层标注传递支持。'
-    case 'A':
-      return '反对：两个有序参数，可指向命题或已建立的支持关系；跨类型攻击需从严把握。'
-    case 'J':
-      return '组合：至少两个不同成员，无方向，成员缺一不可，按序号升序显示。'
-    case 'M':
-      return '匹配：两个有序参数，匹配者 → 被匹配者；典型为个别判断匹配一般判断。'
-    default:
-      return '同一：至少两个语义等同的命题，无方向；建立后以最大序号命题作为后续代表。'
-  }
-})
-
-const memberRequirement = computed(() => (['S', 'A', 'M'].includes(builderKind.value) ? 2 : 2))
-
-const labelHelp = computed(() => {
-  const code = selectedLabel.value?.labelCode
-  return labels.value.find((label) => label.code === code) ?? null
-})
-
-const validityBanner = computed(() => {
-  if (!draft.value) return null
-  if (draft.value.staleSegmentation) {
-    return '统一切割已更新：当前草稿基于旧切割版本，仅可查看历史；请重新确认后建立新草稿。'
-  }
-  if (draft.value.validity === 'STALE') {
-    return '当前草稿已被标记为历史失效，不能提交或导出为当前成果。'
-  }
-  return null
-})
-
-const canEdit = computed(() => Boolean(task.value?.canAnnotate) && !draft.value?.staleSegmentation)
-
-// ---------------------------------------------------------------- 加载
-
+async function refreshTask() {
+  task.value = await api.get<TaskView>(`/tasks/${taskId}`)
+  if (task.value.unifiedConfirmed && !draft.value) await loadDraft()
+}
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    task.value = await api.get<TaskView>(`/tasks/${taskId}`)
-    ruleSet.value = await api.get<RuleSet>(`/guides/${task.value.guideVersionId}`)
-    if (task.value.canAnnotate) {
-      await loadProposal()
-    }
-    if (task.value.unifiedConfirmed) {
-      await loadDraft()
-    }
+    await refreshTask()
+    ruleSet.value = await api.get<RuleSet>(`/guides/${task.value!.guideVersionId}`)
+    if (task.value!.canAnnotate) await loadProposal()
   } catch (e) {
     error.value = errorMessage(e)
     toastError(error.value)
@@ -122,329 +52,8 @@ async function loadAll() {
     loading.value = false
   }
 }
-
-async function loadProposal() {
-  const data = await api.get<ProposalView & { revision: number }>(
-    `/tasks/${taskId}/segmentation-proposals/me`
-  )
-  proposal.value = data
-  if (data.spans.length > 0) {
-    spans.value = data.spans.map((span) => ({ startCp: span.startCp, endCp: span.endCp }))
-  } else {
-    spans.value = [{ startCp: 0, endCp: data.reasonLengthCp }]
-  }
-}
-
-async function loadDraft() {
-  const data = await api.get<DraftView>(`/tasks/${taskId}/drafts/me`)
-  draft.value = data
-  elements.value = data.elements.map((element) => ({ ...element }))
-  relations.value = data.relationNodes.map((node) => ({
-    id: node.id,
-    kind: node.kind,
-    args: node.args.map((arg) => ({ ...arg }))
-  }))
-  roots.value = [...data.roots]
-  if (!selectedSegmentId.value && data.segments.length > 0) {
-    selectedSegmentId.value = data.segments[0].segmentId
-  }
-  dirty.value = false
-}
-
-// ---------------------------------------------------------------- 切割
-
-function spanText(startCp: number, endCp: number): string {
-  return sliceCp(reasonText.value, startCp, endCp)
-}
-
-function spanLength(startCp: number, endCp: number): number {
-  return endCp - startCp
-}
-
-const splitCandidates = computed(() => {
-  if (!splitMode.value || selectedSpanIndex.value === null) return []
-  const span = spans.value[selectedSpanIndex.value]
-  if (!span) return []
-  const text = spanText(span.startCp, span.endCp)
-  const candidates: { offset: number; preview: string; label: string }[] = []
-  const sets = [
-    { chars: '。', label: '句号' },
-    { chars: '；;', label: '分号' },
-    { chars: '，,', label: '逗号' },
-    { chars: '：:', label: '冒号' }
-  ]
-  const seen = new Set<number>()
-  for (const set of sets) {
-    for (const position of punctuationPositions(text, set.chars)) {
-      if (position <= 0 || position >= text.length || seen.has(position)) continue
-      seen.add(position)
-      candidates.push({
-        offset: position,
-        preview: sliceCp(text, Math.max(0, position - 12), position) + '｜' + sliceCp(text, position, position + 12),
-        label: set.label
-      })
-    }
-  }
-  return candidates.sort((a, b) => a.offset - b.offset)
-})
-
-function selectSpan(index: number) {
-  selectedSpanIndex.value = index
-  splitMode.value = false
-}
-
-function mergeWithNext(index: number) {
-  if (index >= spans.value.length - 1) return
-  spans.value[index] = { startCp: spans.value[index].startCp, endCp: spans.value[index + 1].endCp }
-  spans.value.splice(index + 1, 1)
-  selectedSpanIndex.value = index
-  dirty.value = true
-}
-
-function mergeWithPrevious(index: number) {
-  if (index <= 0) return
-  spans.value[index - 1] = { startCp: spans.value[index - 1].startCp, endCp: spans.value[index].endCp }
-  spans.value.splice(index, 1)
-  selectedSpanIndex.value = index - 1
-  dirty.value = true
-}
-
-function splitAt(offset: number) {
-  if (selectedSpanIndex.value === null) return
-  const index = selectedSpanIndex.value
-  const span = spans.value[index]
-  const middle = span.startCp + offset
-  if (middle <= span.startCp || middle >= span.endCp) return
-  spans.value.splice(index, 1, { startCp: span.startCp, endCp: middle }, { startCp: middle, endCp: span.endCp })
-  splitMode.value = false
-  dirty.value = true
-}
-
-function resetSpans() {
-  spans.value = [{ startCp: 0, endCp: proposal.value?.reasonLengthCp ?? 0 }]
-  dirty.value = true
-}
-
-async function saveProposal() {
-  if (!proposal.value) return
-  busy.value = true
-  try {
-    const result = await api.put<ProposalView & { revision: number }>(
-      `/tasks/${taskId}/segmentation-proposals/me`,
-      { spans: spans.value },
-      proposal.value.revision
-    )
-    proposal.value = result
-    toastOk(`切割提案已保存（修订号 ${result.revision}）`)
-    dirty.value = false
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-async function submitProposal() {
-  if (!proposal.value) return
-  if (dirty.value) {
-    toastWarn('请先保存切割提案')
-    return
-  }
-  busy.value = true
-  try {
-    await api.post(`/tasks/${taskId}/segmentation-proposals/submit`, {
-      revision: proposal.value.revision,
-      operationId: crypto.randomUUID()
-    })
-    toastOk('切割提案已提交，等待指定裁定者确认统一切割')
-    await loadAll()
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-// ---------------------------------------------------------------- 要素
-
-function setLabel(code: string) {
-  if (!selectedSegmentId.value || !canEdit.value) return
-  const existing = elements.value.find((e) => e.segmentId === selectedSegmentId.value)
-  if (existing) {
-    existing.labelCode = code
-  } else {
-    elements.value.push({ segmentId: selectedSegmentId.value, labelCode: code, propositionText: null })
-  }
-  dirty.value = true
-}
-
-function clearLabel() {
-  if (!selectedSegmentId.value) return
-  elements.value = elements.value.filter((e) => e.segmentId !== selectedSegmentId.value)
-  dirty.value = true
-}
-
-function setPropositionText(value: string) {
-  const existing = elements.value.find((e) => e.segmentId === selectedSegmentId.value)
-  if (existing) {
-    existing.propositionText = value || null
-    dirty.value = true
-  }
-}
-
-// ---------------------------------------------------------------- 关系
-
-function addMember(type: Member['type'], id: string) {
-  if (!id) return
-  if (builderMembers.value.some((m) => m.type === type && m.id === id)) return
-  builderMembers.value.push({ type, id })
-}
-
-function removeMember(index: number) {
-  builderMembers.value.splice(index, 1)
-}
-
-function memberLabel(member: Member): string {
-  if (member.type === 'segment') {
-    const segment = segments.value.find((s) => s.segmentId === member.id)
-    const element = elements.value.find((e) => e.segmentId === member.id)
-    return `${segment ? 'P' + segment.ordinal : '?'}（${element?.labelCode ?? '未标注'}）`
-  }
-  const relation = relations.value.find((r) => r.id === member.id)
-  return relation ? `${relation.kind}(…)` : '关系节点'
-}
-
-function addRelation() {
-  const kind = builderKind.value
-  const required = ['S', 'A', 'M'].includes(kind) ? 2 : 2
-  if (builderMembers.value.length < required) {
-    toastWarn(`${kind} 关系至少需要 ${required} 个参数`)
-    return
-  }
-  if (['S', 'A', 'M'].includes(kind) && builderMembers.value.length !== 2) {
-    toastWarn(`${kind} 关系恰好需要两个参数`)
-    return
-  }
-  const id = crypto.randomUUID()
-  relations.value.push({
-    id,
-    kind,
-    args: builderMembers.value.map((member) =>
-      member.type === 'segment' ? { segmentId: member.id } : { relationId: member.id }
-    )
-  })
-  roots.value.push(id)
-  builderMembers.value = []
-  dirty.value = true
-}
-
-function removeRelation(id: string) {
-  const dependents = relations.value.filter((relation) =>
-    relation.args.some((arg) => arg.relationId === id)
-  )
-  if (dependents.length > 0 && !confirm('该关系被其他关系引用，删除后需要一并删除依赖关系。是否继续？')) {
-    return
-  }
-  const toRemove = new Set<string>([id])
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const relation of relations.value) {
-      if (toRemove.has(relation.id)) continue
-      if (relation.args.some((arg) => arg.relationId && toRemove.has(arg.relationId))) {
-        toRemove.add(relation.id)
-        changed = true
-      }
-    }
-  }
-  relations.value = relations.value.filter((relation) => !toRemove.has(relation.id))
-  roots.value = roots.value.filter((root) => !toRemove.has(root))
-  dirty.value = true
-}
-
-function toggleRoot(id: string) {
-  const index = roots.value.indexOf(id)
-  if (index >= 0) {
-    roots.value.splice(index, 1)
-  } else {
-    roots.value.push(id)
-  }
-  dirty.value = true
-}
-
-function relationExpression(relation: RelationNodeInput): string {
-  const parts = relation.args.map((arg) => {
-    if (arg.segmentId) {
-      const segment = segments.value.find((s) => s.segmentId === arg.segmentId)
-      return segment ? `P${segment.ordinal}` : '?'
-    }
-    const child = relations.value.find((r) => r.id === arg.relationId)
-    return child ? relationExpression(child) : '?'
-  })
-  return `${relation.kind}(${parts.join(', ')})`
-}
-
-// ---------------------------------------------------------------- 保存/提交
-
-async function saveDraft() {
-  if (!draft.value) return
-  busy.value = true
-  try {
-    const result = await api.put<DraftView>(
-      `/tasks/${taskId}/drafts/me`,
-      { elements: elements.value, relationNodes: relations.value, roots: roots.value },
-      draft.value.revision
-    )
-    draft.value = result
-    elements.value = result.elements.map((element) => ({ ...element }))
-    relations.value = result.relationNodes.map((node) => ({
-      id: node.id,
-      kind: node.kind,
-      args: node.args.map((arg) => ({ ...arg }))
-    }))
-    roots.value = [...result.roots]
-    dirty.value = false
-    if (result.warnings.length > 0) {
-      toastWarn(`草稿已保存，存在 ${result.warnings.length} 条指南提示`)
-    } else {
-      toastOk(`草稿已保存（修订号 ${result.revision}）`)
-    }
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-async function submitAnnotation() {
-  if (!draft.value) return
-  if (dirty.value) {
-    toastWarn('请先保存草稿')
-    return
-  }
-  busy.value = true
-  try {
-    await api.post(`/tasks/${taskId}/submissions`, {
-      draftRevision: draft.value.revision,
-      segVersionId: draft.value.segVersionId,
-      operationId: crypto.randomUUID()
-    })
-    toastOk('独立结果已提交，原始提交不可被覆盖')
-    await loadAll()
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-function selectSegment(segmentId: string) {
-  selectedSegmentId.value = segmentId
-}
-
 onMounted(loadAll)
 </script>
-
 <template>
   <div v-if="loading" class="empty">加载中…</div>
   <div v-else-if="error" class="alert alert-error">{{ error }}</div>
@@ -470,8 +79,8 @@ onMounted(loadAll)
       <span class="spacer"></span>
 
       <template v-if="stage === 'segment'">
-        <button class="btn btn-ghost sm" :disabled="busy || !task.canAnnotate" @click="saveProposal">保存切割</button>
-        <button class="btn btn-primary sm" :disabled="busy || !task.canAnnotate" @click="submitProposal">提交切割提案</button>
+        <button class="btn btn-ghost sm" :disabled="!canEditProposal" @click="saveProposal">保存切割</button>
+        <button class="btn btn-primary sm" :disabled="!canEditProposal" @click="submitProposal">提交切割提案</button>
       </template>
       <template v-else>
         <button class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveDraft">保存草稿</button>
@@ -479,7 +88,14 @@ onMounted(loadAll)
       </template>
     </div>
 
-    <div v-if="validityBanner" class="alert alert-warn">{{ validityBanner }}</div>
+    <div v-if="proposalDirty || draftDirty" class="alert alert-info">
+      <span v-if="proposalDirty">个人切割提案有未保存修改。</span>
+      <span v-if="draftDirty">要素与关系草稿有未保存修改。</span>
+    </div>
+    <div v-if="validityBanner" class="alert alert-warn">
+      {{ validityBanner }}
+      <button v-if="draft?.staleSegmentation && task.canAnnotate" class="btn btn-ghost sm" :disabled="busy" @click="restartDraft">基于当前切割建立空白草稿</button>
+    </div>
     <div v-if="!task.unifiedConfirmed" class="alert alert-info">
       本任务尚未确认统一切割。标注员先提交个人切割提案，由指定裁定者确认统一版本后，才能进入要素、关系与图示阶段。
     </div>
@@ -495,7 +111,7 @@ onMounted(loadAll)
           <span>点击片段同步中间编辑对象与右侧图示</span>
         </div>
         <div class="wb-body">
-          <template v-if="task.unifiedConfirmed && segments.length">
+          <template v-if="stage !== 'segment' && task.unifiedConfirmed && segments.length">
             <div class="wb-block">
               <h4>裁判理由原文 <router-link class="mini-link" to="/guide">切割规则</router-link></h4>
               <div class="text-frame">
@@ -569,7 +185,7 @@ onMounted(loadAll)
             <div class="row" style="margin: 8px 0">
               <span class="note">共 {{ spans.length }} 个片段 · 覆盖 {{ spans.length ? spans[spans.length - 1].endCp : 0 }} / {{ proposal?.reasonLengthCp }} 码点</span>
               <span class="spacer"></span>
-              <button class="btn-mini" :disabled="!canEdit" @click="resetSpans">恢复为整段</button>
+              <button class="btn-mini" :disabled="!canEditProposal" @click="resetSpans">恢复为整段</button>
             </div>
 
             <div v-for="(span, index) in spans" :key="index" class="seg-item" :class="{ on: selectedSpanIndex === index }" @click="selectSpan(index)">
@@ -578,7 +194,7 @@ onMounted(loadAll)
                 <span class="len">{{ spanLength(span.startCp, span.endCp) }} 码点</span>
               </div>
               <p>{{ spanText(span.startCp, span.endCp) }}</p>
-              <div v-if="selectedSpanIndex === index && canEdit" class="row tight mt-sm">
+              <div v-if="selectedSpanIndex === index && canEditProposal" class="row tight mt-sm">
                 <button class="btn-mini" :disabled="index === 0" @click.stop="mergeWithPrevious(index)">与上一段合并</button>
                 <button class="btn-mini" :disabled="index === spans.length - 1" @click.stop="mergeWithNext(index)">与下一段合并</button>
                 <button class="btn-mini" @click.stop="splitMode = !splitMode">{{ splitMode ? '取消拆分' : '在此段拆分' }}</button>
@@ -600,8 +216,8 @@ onMounted(loadAll)
             </div>
 
             <div class="row mt">
-              <button class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveProposal">保存草案</button>
-              <button class="btn btn-primary sm" :disabled="busy || !canEdit || proposal?.state === 'SUBMITTED'" @click="submitProposal">
+              <button class="btn btn-ghost sm" :disabled="busy || !canEditProposal" @click="saveProposal">保存草案</button>
+              <button class="btn btn-primary sm" :disabled="busy || !canEditProposal || proposal?.state === 'SUBMITTED'" @click="submitProposal">
                 提交切割提案
               </button>
               <span v-if="proposal?.state === 'SUBMITTED'" class="pill pill-ok">已提交，等待裁定</span>
@@ -767,6 +383,7 @@ onMounted(loadAll)
                 {{ warning.message }}
               </div>
             </div>
+            <div v-else-if="draftDirty" class="alert alert-info">当前修改尚未保存，表达式、图示与校验结果仍对应上次保存的草稿。</div>
             <div v-else class="alert alert-ok">结构校验通过：引用、参数数量、重复与循环引用均未发现问题。</div>
 
             <h4 class="mt">形式化表达式</h4>
@@ -804,6 +421,7 @@ onMounted(loadAll)
           <GraphCanvas
             :graph="draft?.graph"
             :highlight="highlightRelation"
+            :selected-segment-id="selectedSegmentId"
             @select-segment="selectSegment"
             @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
           />

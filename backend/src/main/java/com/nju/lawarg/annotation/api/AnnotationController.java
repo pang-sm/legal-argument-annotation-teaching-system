@@ -1,5 +1,7 @@
 package com.nju.lawarg.annotation.api;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.common.IfMatch;
 import com.nju.lawarg.common.port.SnapshotReadPort;
@@ -48,7 +50,7 @@ public class AnnotationController {
     @PostMapping("/submissions")
     public Map<String, Object> submit(@PathVariable UUID taskId, @RequestBody SubmitRequest request) {
         if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid("MISSING_OPERATION_ID",
+            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
                     "提交必须携带 operationId");
         }
         return annotations.submit(taskId, request.draftRevision() == null ? 0 : request.draftRevision(),

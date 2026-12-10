@@ -11,7 +11,7 @@ public final class IfMatch {
 
     public static long parse(String header) {
         if (header == null || header.isBlank()) {
-            throw ApiException.invalid("MISSING_IF_MATCH", "写请求必须携带 If-Match 修订号");
+            throw ApiException.invalid(ErrorCodes.MISSING_IF_MATCH, "写请求必须携带 If-Match 修订号");
         }
         String value = header.trim();
         if (value.startsWith("W/")) {
@@ -25,7 +25,7 @@ public final class IfMatch {
             }
             return revision;
         } catch (NumberFormatException e) {
-            throw ApiException.invalid("INVALID_IF_MATCH", "If-Match 必须是整数修订号");
+            throw ApiException.invalid(ErrorCodes.INVALID_IF_MATCH, "If-Match 必须是整数修订号");
         }
     }
 }

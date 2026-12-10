@@ -12,6 +12,28 @@ class AnswerComparatorTest {
 
     private final AnswerComparator comparator = new AnswerComparator();
 
+    @Test
+    void unsupportedDimensionsDoNotProduceOrReduceAScore() {
+        var result = comparator.compare(attempt(List.of(), List.of(), List.of()), List.of(
+                new AnswerComparator.AnswerItemSpec("boundary", "S1", "BOUNDARY", "{}", "§2.3", true)));
+        assertThat(result.comparable()).isZero();
+        assertThat(result.hasScore()).isFalse();
+        assertThat(result.items()).isEmpty();
+    }
+
+    @Test
+    void membershipCannotBeAssembledFromSeparateRelations() {
+        var payload = attempt(List.of(), List.of(
+                new TeachingAttemptPayload.RelationAnswer("j1", "J", List.of(
+                        new TeachingAttemptPayload.Arg("S1", null), new TeachingAttemptPayload.Arg("S2", null))),
+                new TeachingAttemptPayload.RelationAnswer("j2", "J", List.of(
+                        new TeachingAttemptPayload.Arg("S3", null), new TeachingAttemptPayload.Arg("S4", null)))),
+                List.of("j1", "j2"));
+        var result = comparator.compare(payload, List.of(new AnswerComparator.AnswerItemSpec(
+                "members", "r", "RELATION_MEMBER", "{\"kind\":\"J\",\"members\":\"P:S1,P:S3\"}", "§5.1.2", true)));
+        assertThat(result.correct()).isZero();
+    }
+
     private static TeachingAttemptPayload attempt(List<TeachingAttemptPayload.ElementAnswer> elements,
                                                   List<TeachingAttemptPayload.RelationAnswer> relations,
                                                   List<String> roots) {

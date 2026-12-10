@@ -1,5 +1,7 @@
 package com.nju.lawarg.identity.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.identity.domain.RoleApplication;
 import com.nju.lawarg.identity.domain.RoleCode;
@@ -27,15 +29,15 @@ public class RoleAdministrationService {
     @Transactional
     public RoleApplication apply(UUID userId, String requestedRole, String reason) {
         RoleCode role = RoleCode.parse(requestedRole)
-                .orElseThrow(() -> ApiException.invalid("UNKNOWN_ROLE", "未知角色"));
+                .orElseThrow(() -> ApiException.invalid(ErrorCodes.UNKNOWN_ROLE, "未知角色"));
         if (!role.selfApplicable()) {
             throw ApiException.forbidden("只能申请学生或标注员角色；其他角色由管理员授予");
         }
         if (grants.activeRoles(userId).contains(role.name())) {
-            throw ApiException.conflict("ROLE_ALREADY_HELD", "已拥有该角色");
+            throw ApiException.conflict(ErrorCodes.ROLE_ALREADY_HELD, "已拥有该角色");
         }
         if (applications.pendingExists(userId, role.name())) {
-            throw ApiException.conflict("APPLICATION_PENDING", "该角色申请正在等待审批");
+            throw ApiException.conflict(ErrorCodes.APPLICATION_PENDING, "该角色申请正在等待审批");
         }
         RoleApplication app = new RoleApplication(UUID.randomUUID(), userId, role.name(),
                 "PENDING", reason == null ? null : reason.trim(), null, null, Instant.now());
@@ -53,7 +55,7 @@ public class RoleAdministrationService {
         String target = "APPROVE".equalsIgnoreCase(decision) ? "APPROVED"
                 : "REJECT".equalsIgnoreCase(decision) ? "REJECTED" : null;
         if (target == null) {
-            throw ApiException.invalid("INVALID_DECISION", "决定只能为 APPROVE 或 REJECT");
+            throw ApiException.invalid(ErrorCodes.INVALID_DECISION, "决定只能为 APPROVE 或 REJECT");
         }
         if (!"PENDING".equals(app.state())) {
             // 幂等：已决定则原样返回，不再改变授权

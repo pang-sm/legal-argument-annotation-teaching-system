@@ -46,6 +46,8 @@ const roleEntries = computed(() => {
       to: '/activities',
       badge: '教'
     })
+  } else if (hasRole('STUDENT', 'ANNOTATOR')) {
+    entries.push({ title: '我的教学活动', desc: '进入本人所属活动，完成独立试标并查看分项反馈', to: '/activities', badge: '学' })
   }
   entries.push({
     title: 'DEMO 示范学习',
@@ -84,7 +86,7 @@ const todo = computed(() => {
 async function load() {
   loading.value = true
   try {
-    tasks.value = await api.get<TaskView[]>('/tasks')
+    tasks.value = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR') ? await api.get<TaskView[]>('/tasks') : []
     applications.value = await api.get<RoleApplication[]>('/role-applications/me')
   } catch (e) {
     toastError(errorMessage(e))
@@ -181,7 +183,7 @@ onMounted(load)
     </div>
   </div>
 
-  <div class="card">
+  <div v-if="hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')" class="card">
     <div class="card-head">
       <h2>我的任务</h2>
       <span class="spacer"></span>
@@ -206,7 +208,7 @@ onMounted(load)
               {{ stage.label }}
             </span>
             <span class="spacer"></span>
-            <router-link class="btn-mini" :to="task.canAnnotate ? `/tasks/${task.id}/workbench` : `/tasks/${task.id}/adjudication`">
+            <router-link class="btn-mini" :to="task.canAnnotate ? `/tasks/${task.id}/workbench` : task.canAdjudicate ? `/tasks/${task.id}/adjudication` : `/tasks/${task.id}/result`">
               进入任务
             </router-link>
           </div>

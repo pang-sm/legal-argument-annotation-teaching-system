@@ -5,6 +5,7 @@ import com.nju.lawarg.identity.application.CurrentUser;
 import com.nju.lawarg.identity.application.CurrentSession;
 import com.nju.lawarg.identity.application.CurrentUserHolder;
 import com.nju.lawarg.identity.application.IdentityService;
+import com.nju.lawarg.common.ErrorCodes;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -74,7 +75,7 @@ public class SessionContextFilter extends OncePerRequestFilter {
                     log.info("CSRF 校验失败 requestId={} path={}", requestId, request.getRequestURI());
                     response.setStatus(HttpServletResponse.SC_FORBIDDEN);
                     response.setContentType("application/json;charset=UTF-8");
-                    response.getWriter().write("{\"code\":\"CSRF_FAILED\",\"message\":\"缺少或无效的 CSRF 令牌\","
+                    response.getWriter().write("{\"code\":\"" + ErrorCodes.CSRF_FAILED + "\",\"message\":\"缺少或无效的 CSRF 令牌\","
                             + "\"requestId\":\"" + requestId + "\",\"details\":[]}");
                     return;
                 }

@@ -101,6 +101,12 @@ class DemoReviewIT extends SupportFlows {
         List<Map<String, Object>> after = api().get(login(annotator), "/api/v1/demo-samples",
                 List.class).getBody();
         assertThat(after).extracting(m -> m.get("id")).contains(taskId.toString());
+        String learner = uniqueLogin("demo-unassigned-student");
+        fixtures.user(learner, "STUDENT");
+        List<Map<String, Object>> publicSamples = api().get(login(learner), "/api/v1/demo-samples", List.class).getBody();
+        assertThat(publicSamples).extracting(m -> m.get("id")).contains(taskId.toString());
+        assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
+                + finalized.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(200);
     }
 
     @Test

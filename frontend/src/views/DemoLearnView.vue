@@ -16,6 +16,9 @@ const step = ref(0)
 const loading = ref(true)
 const error = ref('')
 const activeSegment = ref<string | null>(null)
+const sampleLoading = ref(false)
+const sampleError = ref('')
+let selectionRequest = 0
 
 const steps = ['原文与切割', '要素类型', '关系结构', '论证图示']
 
@@ -39,23 +42,30 @@ function exprOf(node: any, depth = 0): string {
 }
 
 async function select(sample: TaskView) {
+  const request = ++selectionRequest
   selected.value = sample
   step.value = 0
   activeSegment.value = null
+  segments.value = []
+  result.value = null
+  graph.value = null
+  sampleError.value = ''
+  sampleLoading.value = true
   try {
-    segments.value = await api.get(`/tasks/${sample.id}/unified-segments`)
-    if (sample.currentFinalId) {
-      const bundle = await api.get<{ result: Record<string, unknown>; graph: GraphView }>(
-        `/tasks/${sample.id}/results/${sample.currentFinalId}`
-      )
-      result.value = bundle.result
-      graph.value = bundle.graph
-    } else {
-      result.value = null
-      graph.value = null
-    }
+    const loadedSegments = await api.get<typeof segments.value>(`/tasks/${sample.id}/unified-segments`)
+    const bundle = sample.currentFinalId
+      ? await api.get<{ result: Record<string, unknown>; graph: GraphView }>(`/tasks/${sample.id}/results/${sample.currentFinalId}`)
+      : null
+    if (request !== selectionRequest) return
+    segments.value = loadedSegments
+    result.value = bundle?.result ?? null
+    graph.value = bundle?.graph ?? null
   } catch (e) {
-    toastError(errorMessage(e))
+    if (request !== selectionRequest) return
+    sampleError.value = errorMessage(e)
+    toastError(sampleError.value)
+  } finally {
+    if (request === selectionRequest) sampleLoading.value = false
   }
 }
 
@@ -112,7 +122,9 @@ onMounted(load)
       </button>
     </div>
 
-    <div class="card">
+    <div v-if="sampleLoading" class="empty">正在加载所选示范…</div>
+    <div v-else-if="sampleError" class="alert alert-error">{{ sampleError }}</div>
+    <div v-else class="card">
       <!-- 步骤 1：原文与切割 -->
       <template v-if="step === 0">
         <h3>原文与颗粒度</h3>

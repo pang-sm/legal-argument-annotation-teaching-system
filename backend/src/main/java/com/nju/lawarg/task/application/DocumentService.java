@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
@@ -49,7 +51,7 @@ public class DocumentService {
         CurrentUser user = auth.requireAuthenticated();
         requireCreatorRole();
         if (!List.of("ORDINARY", "GUIDING", "REFERENCE").contains(documentType)) {
-            throw ApiException.invalid("INVALID_DOCUMENT_TYPE", "文书类别只能为普通判决、指导性案例或参考案例");
+            throw ApiException.invalid(ErrorCodes.INVALID_DOCUMENT_TYPE, "文书类别只能为普通判决、指导性案例或参考案例");
         }
 
         DocumentParser.ParsedText parsed;
@@ -66,12 +68,12 @@ public class DocumentService {
             String normalized = CodePoints.normalizeNewlines(pastedText);
             parsed = new DocumentParser.ParsedText(normalized, "粘贴文本", List.of());
         } else {
-            throw ApiException.invalid("EMPTY_INPUT", "请上传文件或粘贴文书正文");
+            throw ApiException.invalid(ErrorCodes.EMPTY_INPUT, "请上传文件或粘贴文书正文");
         }
 
         String frozen = parsed.text();
         if (CodePoints.length(frozen) == 0) {
-            throw ApiException.unprocessable("EMPTY_DOCUMENT", "文书正文为空");
+            throw ApiException.unprocessable(ErrorCodes.EMPTY_DOCUMENT, "文书正文为空");
         }
 
         UUID documentId = UUID.randomUUID();
@@ -95,17 +97,28 @@ public class DocumentService {
     /** 创建者确认裁判理由范围；自动候选不构成确认。 */
     @Transactional
     public ReasonScope confirmScope(UUID revisionId, int startCp, int endCp) {
+        return confirmScope(null, revisionId, startCp, endCp);
+    }
+
+    @Transactional
+    public ReasonScope confirmScope(UUID documentId, UUID revisionId, int startCp, int endCp) {
         CurrentUser user = auth.requireAuthenticated();
         requireCreatorRole();
         DocumentRevision revision = documents.findRevision(revisionId)
                 .orElseThrow(() -> ApiException.notFound("文书修订不存在"));
+        CaseDocument document = documents.findDocument(revision.documentId())
+                .orElseThrow(() -> ApiException.notFound("文书不存在"));
+        if (!document.createdBy().equals(user.userId())
+                || (documentId != null && !documentId.equals(revision.documentId()))) {
+            throw ApiException.notFound("文书修订不存在");
+        }
         int length = CodePoints.length(revision.frozenText());
         if (startCp < 0 || endCp > length || endCp <= startCp) {
-            throw ApiException.unprocessable("INVALID_SCOPE", "理由范围必须是正文内非空的码点区间");
+            throw ApiException.unprocessable(ErrorCodes.INVALID_SCOPE, "理由范围必须是正文内非空的码点区间");
         }
         String slice = CodePoints.substring(revision.frozenText(), startCp, endCp);
         if (slice.isBlank()) {
-            throw ApiException.unprocessable("INVALID_SCOPE", "理由范围不能只包含空白");
+            throw ApiException.unprocessable(ErrorCodes.INVALID_SCOPE, "理由范围不能只包含空白");
         }
         ReasonScope scope = new ReasonScope(UUID.randomUUID(), revisionId, startCp, endCp,
                 user.userId(), Instant.now(), Hashes.sha256(revision.textHash() + ":" + startCp + ":" + endCp));

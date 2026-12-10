@@ -71,6 +71,12 @@ public class TeachingRepository {
                 .stream().findFirst();
     }
 
+    /** Locks exist even before the learner's first draft, unlike SELECT on an absent attempt. */
+    public Optional<ActivityRow> lockActivity(UUID id) {
+        return jdbc.query("select * from teaching_activity where id = ? for update", ACTIVITY_MAPPER, id)
+                .stream().findFirst();
+    }
+
     public List<ActivityRow> activitiesByTeacher(UUID teacherId) {
         return jdbc.query("select * from teaching_activity where teacher_id = ? order by created_at desc",
                 ACTIVITY_MAPPER, teacherId);

@@ -1,74 +1,37 @@
-﻿# 构建交付包：后端 jar、前端静态资源，并生成不含依赖与构建产物的 zip。
-#
-#   .\scripts\package.ps1
-#   .\scripts\package.ps1 -SkipTests
-#
-param(
-    [switch]$SkipTests
-)
-
+﻿# 构建并验证交付源码包，支持仅打包源码（用于清单回归）。
+param([switch]$SkipTests, [switch]$SourceOnly, [string]$OutputPath)
 . "$PSScriptRoot\common.ps1"
-
-$mvn = Ensure-Maven
-
-Write-Step '构建后端'
-Push-Location $BackendDir
-try {
-    $mvnArgs = @('-B', 'package')
-    if ($SkipTests) { $mvnArgs += '-DskipTests' }
-    if ($mvn -eq 'mvn') { & mvn @mvnArgs } else { & $mvn @mvnArgs }
-    if ($LASTEXITCODE -ne 0) { Write-Err '后端构建失败'; exit 1 }
-    Write-Ok '后端 jar 已生成'
-} finally { Pop-Location }
-
-Write-Step '构建前端'
-Push-Location $FrontendDir
-try {
-    if (-not (Test-Path 'node_modules')) { & npm ci --no-audit --no-fund }
-    & npm run build
-    if ($LASTEXITCODE -ne 0) { Write-Err '前端构建失败'; exit 1 }
-    Write-Ok '前端静态资源已生成'
-} finally { Pop-Location }
-
-Write-Step '生成源码压缩包（排除依赖与构建产物）'
-$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
-$outDir = Join-Path $Root 'dist-package'
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$zipPath = Join-Path $outDir "lawarg-source-$stamp.zip"
-
-$exclude = @(
-    'backend\target\*',
-    'frontend\node_modules\*',
-    'frontend\dist\*',
-    'frontend\.vite\*',
-    '.tools\*',
-    'data\*',
-    'dist-package\*',
-    '.git\*',
-    '*.log'
-)
-
-$staging = Join-Path $env:TEMP "lawarg-package-$stamp"
-if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $staging | Out-Null
-
-# 显式排除依赖与构建产物目录
-$dirExcludes = @(
-    (Join-Path $Root 'backend\target'),
-    (Join-Path $Root 'frontend\node_modules'),
-    (Join-Path $Root 'frontend\dist'),
-    (Join-Path $Root 'frontend\.vite'),
-    (Join-Path $Root '.tools'),
-    (Join-Path $Root 'data'),
-    (Join-Path $Root 'dist-package'),
-    (Join-Path $Root '.git')
-)
-$args2 = @($Root, $staging, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + $dirExcludes
-& robocopy @args2 | Out-Null
-if ($LASTEXITCODE -ge 8) { Write-Err '复制源码失败'; exit 1 }
-
-if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath -CompressionLevel Optimal
-Remove-Item $staging -Recurse -Force
-Write-Ok "已生成 $zipPath"
-Write-Host "    源码包不包含 node_modules、target、dist、数据库数据与本地工具。"
+if (-not $SourceOnly) {
+    Assert-Java21
+    Assert-Node
+    Assert-Npm
+    $mvn = Ensure-Maven
+    Write-Step '构建后端'
+    Push-Location $BackendDir
+    try {
+        $mvnArgs = @('-B', 'package')
+        if ($SkipTests) { $mvnArgs += '-DskipTests' }
+        & $mvn @mvnArgs
+        if ($LASTEXITCODE -ne 0) { throw '后端构建或测试失败' }
+    } finally { Pop-Location }
+    Write-Step '测试与构建前端'
+    Push-Location $FrontendDir
+    try {
+        & npm ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'npm ci 失败，未生成交付包' }
+        if (-not $SkipTests) {
+            & npm test
+            if ($LASTEXITCODE -ne 0) { throw '前端测试失败，未生成交付包' }
+        }
+        & npm run build
+        if ($LASTEXITCODE -ne 0) { throw '前端构建失败，未生成交付包' }
+    } finally { Pop-Location }
+}
+if (-not $OutputPath) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $OutputPath = Join-Path $Root "dist-package\lawarg-source-$stamp.zip"
+}
+Write-Step '生成源码包（包含隐藏配置示例，排除私有配置、原始文书、依赖、工具与运行数据）'
+Export-LawargSourceArchive -SourceRoot $Root -Destination $OutputPath
+Write-Ok "源码包：$([IO.Path]::GetFullPath($OutputPath))"
+Write-Ok "大小：$((Get-Item -LiteralPath $OutputPath).Length) bytes"

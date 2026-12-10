@@ -1,5 +1,7 @@
 package com.nju.lawarg.guide.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.guide.domain.GuideEntry;
@@ -43,7 +45,7 @@ public class GuideService {
     public GuideRuleSet ruleSet(UUID versionId) {
         return cache.computeIfAbsent(versionId, id -> {
             GuideVersion version = repository.findVersion(id)
-                    .orElseThrow(() -> ApiException.unprocessable("GUIDE_NOT_AVAILABLE",
+                    .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE,
                             "指南版本不存在，不能按“最新版本”回退"));
             return new GuideRuleSet(version, repository.entries(id), repository.labels(id));
         });
@@ -51,7 +53,7 @@ public class GuideService {
 
     public GuideRuleSet activeRuleSet() {
         GuideVersion active = repository.findActive()
-                .orElseThrow(() -> ApiException.unprocessable("GUIDE_NOT_AVAILABLE", "尚无已启用指南版本"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE, "尚无已启用指南版本"));
         return ruleSet(active.id());
     }
 
@@ -68,17 +70,17 @@ public class GuideService {
     public GuideVersion register(UUID adminId, String versionCode, String sourceText,
                                  List<SectionInput> sections, List<LabelInput> labels) {
         if (versionCode == null || versionCode.isBlank()) {
-            throw ApiException.invalid("INVALID_GUIDE_CODE", "版次编号不能为空");
+            throw ApiException.invalid(ErrorCodes.INVALID_GUIDE_CODE, "版次编号不能为空");
         }
         String sourceHash = Hashes.sha256(sourceText == null ? "" : sourceText);
         repository.findByCodeAndHash(versionCode.trim(), sourceHash).ifPresent(v -> {
-            throw ApiException.conflict("GUIDE_VERSION_EXISTS", "相同版次与来源的指南已登记");
+            throw ApiException.conflict(ErrorCodes.GUIDE_VERSION_EXISTS, "相同版次与来源的指南已登记");
         });
         if (sections == null || sections.isEmpty()) {
-            throw ApiException.unprocessable("GUIDE_INCOMPLETE", "指南版本至少需要一个章节");
+            throw ApiException.unprocessable(ErrorCodes.GUIDE_INCOMPLETE, "指南版本至少需要一个章节");
         }
         if (labels == null || labels.isEmpty()) {
-            throw ApiException.unprocessable("GUIDE_INCOMPLETE", "指南版本需要标签字典");
+            throw ApiException.unprocessable(ErrorCodes.GUIDE_INCOMPLETE, "指南版本需要标签字典");
         }
         UUID versionId = UUID.randomUUID();
         GuideVersion version = new GuideVersion(versionId, versionCode.trim(), null, sourceHash,
@@ -87,7 +89,7 @@ public class GuideService {
         int ordinal = 0;
         for (SectionInput s : sections) {
             if (s.sectionKey() == null || s.sectionKey().isBlank() || s.body() == null) {
-                throw ApiException.unprocessable("GUIDE_SECTION_INVALID", "章节键与正文不能为空");
+                throw ApiException.unprocessable(ErrorCodes.GUIDE_SECTION_INVALID, "章节键与正文不能为空");
             }
             repository.insertEntry(new GuideEntry(UUID.randomUUID(), versionId, s.sectionKey(),
                     s.title() == null ? s.sectionKey() : s.title(), s.body(), s.exampleRef(), ordinal++));
@@ -107,7 +109,7 @@ public class GuideService {
             return version;
         }
         if (repository.countEntries(versionId) == 0 || repository.countLabels(versionId) == 0) {
-            throw ApiException.unprocessable("GUIDE_INCOMPLETE", "指南缺少章节或标签字典，不能启用");
+            throw ApiException.unprocessable(ErrorCodes.GUIDE_INCOMPLETE, "指南缺少章节或标签字典，不能启用");
         }
         repository.activate(versionId, adminId);
         cache.clear();

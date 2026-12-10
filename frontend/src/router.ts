@@ -25,25 +25,25 @@ const routes = [
     path: '/tasks',
     name: 'tasks',
     component: () => import('@/views/TaskListView.vue'),
-    meta: { title: '我的任务' }
+    meta: { title: '我的任务', roles: ['CREATOR', 'ANNOTATOR', 'ADJUDICATOR'] }
   },
   {
     path: '/tasks/:id/workbench',
     name: 'workbench',
     component: () => import('@/views/WorkbenchView.vue'),
-    meta: { title: '标注工作台' }
+    meta: { title: '标注工作台', roles: ['CREATOR', 'ANNOTATOR'] }
   },
   {
     path: '/tasks/:id/adjudication',
     name: 'adjudication',
     component: () => import('@/views/AdjudicationView.vue'),
-    meta: { title: '裁定工作台' }
+    meta: { title: '裁定工作台', roles: ['ADJUDICATOR'] }
   },
   {
     path: '/tasks/:id/result',
     name: 'result',
     component: () => import('@/views/ResultView.vue'),
-    meta: { title: '成果与导出' }
+    meta: { title: '成果与导出', roles: ['CREATOR', 'ANNOTATOR', 'ADJUDICATOR'] }
   },
   {
     path: '/demo',
@@ -55,19 +55,19 @@ const routes = [
     path: '/activities',
     name: 'activities',
     component: () => import('@/views/ActivitiesView.vue'),
-    meta: { title: '教学活动' }
+    meta: { title: '教学活动', roles: ['TEACHER', 'STUDENT', 'ANNOTATOR'] }
   },
   {
     path: '/activities/:id',
     name: 'activity',
     component: () => import('@/views/ActivityView.vue'),
-    meta: { title: '教学活动详情' }
+    meta: { title: '教学活动详情', roles: ['TEACHER', 'STUDENT', 'ANNOTATOR'] }
   },
   {
     path: '/attempt/:id',
     name: 'attempt',
     component: () => import('@/views/AttemptView.vue'),
-    meta: { title: '独立试标' }
+    meta: { title: '独立试标', roles: ['STUDENT', 'ANNOTATOR'] }
   },
   {
     path: '/admin/users',

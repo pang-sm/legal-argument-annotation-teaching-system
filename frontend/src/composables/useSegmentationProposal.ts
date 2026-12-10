@@ -1,0 +1,151 @@
+import { computed, ref, type Ref } from 'vue'
+import { api, errorMessage } from '@/api/client'
+import type { ProposalView, TaskView } from '@/api/types'
+import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { cpLength, punctuationPositions, sliceCp } from '@/utils/codepoints'
+
+/** 个人切割提案独立保存，阶段切换不重建状态，也不清除结构化草稿的修改。 */
+export function useSegmentationProposal(taskId: string, task: Ref<TaskView | null>, busy: Ref<boolean>, onSubmitted: () => Promise<void>) {
+  const proposal = ref<ProposalView | null>(null)
+  const spans = ref<{ startCp: number; endCp: number }[]>([])
+  const selectedSpanIndex = ref<number | null>(null)
+  const splitMode = ref(false)
+  const proposalDirty = ref(false)
+  const reasonText = computed(() => proposal.value?.reasonText ?? '')
+  const canEditProposal = computed(() => Boolean(task.value?.canAnnotate) && !busy.value && proposal.value?.state !== 'SUBMITTED')
+
+  async function loadProposal() {
+    const data = await api.get<ProposalView & { revision: number }>(
+      `/tasks/${taskId}/segmentation-proposals/me`
+    )
+    proposal.value = data
+    if (data.spans.length > 0) {
+      spans.value = data.spans.map((span) => ({ startCp: span.startCp, endCp: span.endCp }))
+    } else {
+      spans.value = [{ startCp: 0, endCp: data.reasonLengthCp }]
+    }
+    proposalDirty.value = false
+  }
+
+  // ---------------------------------------------------------------- 切割
+
+  function spanText(startCp: number, endCp: number): string {
+    return sliceCp(reasonText.value, startCp, endCp)
+  }
+
+  function spanLength(startCp: number, endCp: number): number {
+    return endCp - startCp
+  }
+
+  const splitCandidates = computed(() => {
+    if (!splitMode.value || selectedSpanIndex.value === null) return []
+    const span = spans.value[selectedSpanIndex.value]
+    if (!span) return []
+    const text = spanText(span.startCp, span.endCp)
+    const candidates: { offset: number; preview: string; label: string }[] = []
+    const sets = [
+      { chars: '。', label: '句号' },
+      { chars: '；;', label: '分号' },
+      { chars: '，,', label: '逗号' },
+      { chars: '：:', label: '冒号' }
+    ]
+    const seen = new Set<number>()
+    for (const set of sets) {
+      for (const position of punctuationPositions(text, set.chars)) {
+        if (position <= 0 || position >= cpLength(text) || seen.has(position)) continue
+        seen.add(position)
+        candidates.push({
+          offset: position,
+          preview: sliceCp(text, Math.max(0, position - 12), position) + '｜' + sliceCp(text, position, position + 12),
+          label: set.label
+        })
+      }
+    }
+    return candidates.sort((a, b) => a.offset - b.offset)
+  })
+
+  function selectSpan(index: number) {
+    selectedSpanIndex.value = index
+    splitMode.value = false
+  }
+
+  function mergeWithNext(index: number) {
+    if (!canEditProposal.value || index >= spans.value.length - 1) return
+    spans.value[index] = { startCp: spans.value[index].startCp, endCp: spans.value[index + 1].endCp }
+    spans.value.splice(index + 1, 1)
+    selectedSpanIndex.value = index
+    proposalDirty.value = true
+  }
+
+  function mergeWithPrevious(index: number) {
+    if (!canEditProposal.value || index <= 0) return
+    spans.value[index - 1] = { startCp: spans.value[index - 1].startCp, endCp: spans.value[index].endCp }
+    spans.value.splice(index, 1)
+    selectedSpanIndex.value = index - 1
+    proposalDirty.value = true
+  }
+
+  function splitAt(offset: number) {
+    if (!canEditProposal.value || selectedSpanIndex.value === null) return
+    const index = selectedSpanIndex.value
+    const span = spans.value[index]
+    const middle = span.startCp + offset
+    if (middle <= span.startCp || middle >= span.endCp) return
+    spans.value.splice(index, 1, { startCp: span.startCp, endCp: middle }, { startCp: middle, endCp: span.endCp })
+    splitMode.value = false
+    proposalDirty.value = true
+  }
+
+  function resetSpans() {
+    if (!canEditProposal.value) return
+    selectedSpanIndex.value = null
+    splitMode.value = false
+    spans.value = [{ startCp: 0, endCp: proposal.value?.reasonLengthCp ?? 0 }]
+    proposalDirty.value = true
+  }
+
+  async function saveProposal() {
+    if (!proposal.value || !canEditProposal.value) return
+    busy.value = true
+    try {
+      const result = await api.put<ProposalView & { revision: number }>(
+        `/tasks/${taskId}/segmentation-proposals/me`,
+        { spans: spans.value },
+        proposal.value.revision
+      )
+      proposal.value = result
+      toastOk(`切割提案已保存（修订号 ${result.revision}）`)
+      proposalDirty.value = false
+    } catch (e) {
+      toastError(errorMessage(e))
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function submitProposal() {
+    if (!proposal.value || !canEditProposal.value) return
+    if (proposalDirty.value) {
+      toastWarn('请先保存切割提案')
+      return
+    }
+    busy.value = true
+    try {
+      await api.post(`/tasks/${taskId}/segmentation-proposals/submit`, {
+        revision: proposal.value.revision,
+        operationId: crypto.randomUUID()
+      })
+      toastOk('切割提案已提交，等待指定裁定者确认统一切割')
+      await loadProposal()
+      await onSubmitted()
+    } catch (e) {
+      toastError(errorMessage(e))
+    } finally {
+      busy.value = false
+    }
+  }
+
+
+  return { proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
+    loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
+}

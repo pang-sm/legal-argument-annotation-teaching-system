@@ -24,7 +24,9 @@ const navGroups = computed(() => {
   if (hasRole('CREATOR')) {
     formal.push({ label: '文书与任务', to: '/documents', active: path.startsWith('/documents') })
   }
-  formal.push({ label: '我的任务', to: '/tasks', active: path === '/tasks' })
+  if (hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')) {
+    formal.push({ label: '我的任务', to: '/tasks', active: path === '/tasks' })
+  }
   if (hasRole('ANNOTATOR')) {
     const taskId = currentTaskId()
     if (taskId) {
@@ -52,7 +54,9 @@ const navGroups = computed(() => {
     label: '教学辅助',
     items: [
       { label: 'DEMO 示范', to: '/demo', active: path.startsWith('/demo') },
-      { label: '教学活动', to: '/activities', active: path.startsWith('/activities') || path.startsWith('/attempt') }
+      ...(hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')
+        ? [{ label: '教学活动', to: '/activities', active: path.startsWith('/activities') || path.startsWith('/attempt') }]
+        : [])
     ]
   })
   if (hasRole('ADMIN')) {
@@ -69,6 +73,7 @@ const navGroups = computed(() => {
 })
 
 function currentTaskId(): string | null {
+  if (!route.path.startsWith('/tasks/')) return null
   const id = route.params.id
   return typeof id === 'string' ? id : null
 }
@@ -124,7 +129,7 @@ async function doLogout() {
 
     <router-view v-slot="{ Component }">
       <main class="main" :class="{ narrow: route.name === 'login' }">
-        <component :is="Component" />
+        <component :is="Component" :key="route.path" />
       </main>
     </router-view>
 

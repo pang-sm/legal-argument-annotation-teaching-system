@@ -78,4 +78,27 @@ describe('GraphCanvas', () => {
     const node = wrapper.find('[data-node="p1"]')
     expect(node.attributes('opacity')).toBe('0.2')
   })
+
+  it('同层有向边从圆的右边到矩形的左边，保持匹配方向', () => {
+    const lateral: GraphView = { ...graph, nodes: [{ ...graph.nodes[1], x: 80, y: 80 }, { ...graph.nodes[2], x: 240, y: 80 }], edges: [{ from: 'r1', to: 'p2', arrow: true, lateral: true, relationIds: ['r1'] }] }
+    const wrapper = mount(GraphCanvas, { props: { graph: lateral } })
+    const line = wrapper.get('line')
+    expect(Number(line.attributes('x1'))).toBe(94)
+    expect(Number(line.attributes('y1'))).toBe(80)
+    expect(Number(line.attributes('x2'))).toBe(201)
+    expect(Number(line.attributes('y2'))).toBe(80)
+    expect(line.attributes('marker-end')).toBeDefined()
+  })
+
+  it('左侧片段选择会突出对应图元', () => {
+    const wrapper = mount(GraphCanvas, { props: { graph, selectedSegmentId: 'seg-2' } })
+    expect(wrapper.get('[data-node="p2"]').classes()).toContain('prop-on')
+    expect(wrapper.get('[data-node="p1"]').classes()).not.toContain('prop-on')
+  })
+
+  it('同页多张图使用互不冲突的箭头标记', () => {
+    const page = mount({ components: { GraphCanvas }, setup: () => ({ graph }), template: '<GraphCanvas :graph="graph" /><GraphCanvas :graph="graph" />' })
+    const [first, second] = page.findAllComponents(GraphCanvas)
+    expect(first.get('marker').attributes('id')).not.toBe(second.get('marker').attributes('id'))
+  })
 })

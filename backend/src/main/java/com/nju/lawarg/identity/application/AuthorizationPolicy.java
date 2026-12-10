@@ -42,7 +42,7 @@ public class AuthorizationPolicy {
     /** 读取任务元数据：创建者、管理者或活动成员。 */
     public TaskAccess requireTaskRead(UUID taskId) {
         CurrentUser user = requireAuthenticated();
-        TaskAccess access = taskAccess.taskAccess(taskId, user.userId());
+        TaskAccess access = currentAccess(taskId, user);
         if (!access.exists()) {
             throw ApiException.notFound("任务不存在或不可访问");
         }
@@ -54,8 +54,8 @@ public class AuthorizationPolicy {
 
     /** 指定裁定者：可读取他人真实提交并作出裁定。 */
     public TaskAccess requireTaskAdjudicator(UUID taskId) {
-        CurrentUser user = requireAuthenticated();
-        TaskAccess access = taskAccess.taskAccess(taskId, user.userId());
+        CurrentUser user = requireRole(RoleCode.ADJUDICATOR);
+        TaskAccess access = currentAccess(taskId, user);
         if (!access.exists()) {
             throw ApiException.notFound("任务不存在或不可访问");
         }
@@ -67,8 +67,8 @@ public class AuthorizationPolicy {
 
     /** 本任务有效标注员：可读写本人切割、草稿与提交。 */
     public TaskAccess requireTaskAnnotator(UUID taskId) {
-        CurrentUser user = requireAuthenticated();
-        TaskAccess access = taskAccess.taskAccess(taskId, user.userId());
+        CurrentUser user = requireRole(RoleCode.ANNOTATOR);
+        TaskAccess access = currentAccess(taskId, user);
         if (!access.exists()) {
             throw ApiException.notFound("任务不存在或不可访问");
         }
@@ -80,8 +80,8 @@ public class AuthorizationPolicy {
 
     /** 任务创建者或经授权管理者。 */
     public TaskAccess requireTaskManager(UUID taskId) {
-        CurrentUser user = requireAuthenticated();
-        TaskAccess access = taskAccess.taskAccess(taskId, user.userId());
+        CurrentUser user = requireRole(RoleCode.CREATOR);
+        TaskAccess access = currentAccess(taskId, user);
         if (!access.exists()) {
             throw ApiException.notFound("任务不存在或不可访问");
         }
@@ -89,5 +89,15 @@ public class AuthorizationPolicy {
             throw ApiException.forbidden("只有任务创建者或被授权管理者可以执行该操作");
         }
         return access;
+    }
+
+    private TaskAccess currentAccess(UUID taskId, CurrentUser user) {
+        TaskAccess access = taskAccess.taskAccess(taskId, user.userId());
+        boolean manager = access.manager() && user.has(RoleCode.CREATOR);
+        boolean creator = access.creator() && user.has(RoleCode.CREATOR);
+        boolean annotator = access.annotator() && user.has(RoleCode.ANNOTATOR);
+        boolean adjudicator = access.adjudicator() && user.has(RoleCode.ADJUDICATOR);
+        return new TaskAccess(taskId, access.exists(), creator, manager, annotator, adjudicator,
+                manager || annotator || adjudicator);
     }
 }

@@ -113,9 +113,8 @@ public class SnapshotRepository {
     }
 
     public boolean existsFinal(UUID taskId) {
-        Integer n = jdbc.queryForObject("select count(*) from annotation_snapshot where task_id = ? "
-                + "and source_kind = 'FINAL'", Integer.class, taskId);
-        return n != null && n > 0;
+        return currentFinal(taskId).filter(id -> "VALID".equals(currentValidity("ANNOTATION_SNAPSHOT", id)))
+                .isPresent();
     }
 
     public int countSubmittedAnnotators(UUID taskId, UUID segVersionId) {
@@ -168,7 +167,7 @@ public class SnapshotRepository {
                     roots.add(rs.getObject("node_id", UUID.class).toString());
                 }, snapshotId);
 
-        boolean valid = currentValidity("ANNOTATION_SNAPSHOT", snapshotId) != "STALE";
+        boolean valid = "VALID".equals(currentValidity("ANNOTATION_SNAPSHOT", snapshotId));
         return new SnapshotReadPort.SnapshotView(row.id(), row.taskId(), row.ownerId(), row.sourceKind(),
                 row.segVersionId(), row.guideVersionId(), row.contentHash(), row.submittedAt(),
                 elements, relations, roots, valid);
@@ -176,7 +175,7 @@ public class SnapshotRepository {
 
     private String currentValidity(String objectKind, UUID objectId) {
         List<String> states = jdbc.queryForList("select state from version_validity "
-                        + "where object_kind = ? and object_id = ? order by created_at desc limit 1",
+                        + "where object_kind = ? and object_id = ? order by event_order desc limit 1",
                 String.class, objectKind, objectId);
         return states.isEmpty() ? "VALID" : states.get(0);
     }
@@ -216,8 +215,8 @@ public class SnapshotRepository {
     }
 
     public Optional<UUID> currentFinal(UUID taskId) {
-        List<UUID> rows = jdbc.queryForList("select id from annotation_snapshot where task_id = ? "
-                + "and source_kind = 'FINAL' order by submitted_at desc limit 1", UUID.class, taskId);
+        List<UUID> rows = jdbc.queryForList("select current_final_id from annotation_task where id = ? "
+                + "and current_final_id is not null", UUID.class, taskId);
         return rows.stream().findFirst();
     }
 }

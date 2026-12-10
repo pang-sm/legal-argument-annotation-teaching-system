@@ -1,5 +1,7 @@
 package com.nju.lawarg.annotation.api;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.annotation.application.SegmentationService;
 import com.nju.lawarg.annotation.domain.MetricDefinition;
 import com.nju.lawarg.common.IfMatch;
@@ -61,7 +63,7 @@ public class SegmentationController {
     public Map<String, Object> submit(@PathVariable UUID taskId,
                                       @RequestBody SubmitProposalRequest request) {
         if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid("MISSING_OPERATION_ID",
+            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
                     "提交必须携带 operationId");
         }
         return segmentation.submitProposal(taskId, request.revision() == null ? 0 : request.revision(),
@@ -99,7 +101,7 @@ public class SegmentationController {
     public SegmentationService.UnifiedResult confirmUnified(@PathVariable UUID taskId,
                                                             @RequestBody UnifiedRequest request) {
         if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid("MISSING_OPERATION_ID",
+            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
                     "统一切割确认必须携带 operationId");
         }
         return segmentation.confirmUnified(taskId, request.proposalIds(), request.spans(),

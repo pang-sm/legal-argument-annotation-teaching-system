@@ -11,6 +11,8 @@ param(
 
 . "$PSScriptRoot\common.ps1"
 
+if ($BackendOnly -and $FrontendOnly) { throw '不能同时指定 BackendOnly 和 FrontendOnly。' }
+
 $failed = $false
 
 if (-not $FrontendOnly) {
@@ -31,6 +33,7 @@ if (-not $BackendOnly) {
     try {
         if (-not (Test-Path 'node_modules')) {
             & npm ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'npm ci 失败，无法执行前端测试。' }
         }
         & npm test
         if ($LASTEXITCODE -ne 0) { $failed = $true }

@@ -1,5 +1,7 @@
 package com.nju.lawarg.identity.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.identity.domain.RoleCode;
 import com.nju.lawarg.identity.domain.UserAccount;
@@ -59,14 +61,14 @@ public class AccountAdministrationService {
                               String password, Set<String> roles) {
         String name = loginName == null ? "" : loginName.trim().toLowerCase();
         if (name.length() < 3 || name.length() > 64) {
-            throw ApiException.invalid("INVALID_LOGIN_NAME", "账号长度需为 3～64 个字符");
+            throw ApiException.invalid(ErrorCodes.INVALID_LOGIN_NAME, "账号长度需为 3～64 个字符");
         }
         if (displayName == null || displayName.isBlank()) {
-            throw ApiException.invalid("INVALID_DISPLAY_NAME", "显示名称不能为空");
+            throw ApiException.invalid(ErrorCodes.INVALID_DISPLAY_NAME, "显示名称不能为空");
         }
         IdentityService.validatePassword(password);
         if (accounts.loginNameExists(name)) {
-            throw ApiException.conflict("LOGIN_NAME_TAKEN", "该账号已存在");
+            throw ApiException.conflict(ErrorCodes.LOGIN_NAME_TAKEN, "该账号已存在");
         }
         UserAccount account = new UserAccount(UUID.randomUUID(), name, displayName.trim(),
                 encoder.encode(password), "ACTIVE", 0, Instant.now(), Instant.now());
@@ -82,10 +84,10 @@ public class AccountAdministrationService {
         UserAccount target = accounts.findById(targetId)
                 .orElseThrow(() -> ApiException.notFound("账号不存在"));
         if (!"ACTIVE".equals(status) && !"DISABLED".equals(status)) {
-            throw ApiException.invalid("INVALID_STATUS", "状态只能为 ACTIVE 或 DISABLED");
+            throw ApiException.invalid(ErrorCodes.INVALID_STATUS, "状态只能为 ACTIVE 或 DISABLED");
         }
         if ("DISABLED".equals(status) && target.active() && isLastActiveAdmin(targetId)) {
-            throw ApiException.conflict("LAST_ADMIN", "不能停用最后一个有效的系统管理员");
+            throw ApiException.conflict(ErrorCodes.LAST_ADMIN, "不能停用最后一个有效的系统管理员");
         }
         accounts.updateStatus(targetId, status);
         if ("DISABLED".equals(status)) {
@@ -117,7 +119,7 @@ public class AccountAdministrationService {
         for (String raw : toRevoke) {
             String role = requireRole(raw);
             if (RoleCode.ADMIN.name().equals(role) && current.contains(role) && isLastActiveAdmin(targetId)) {
-                throw ApiException.conflict("LAST_ADMIN", "不能撤销最后一个有效系统管理员的角色");
+                throw ApiException.conflict(ErrorCodes.LAST_ADMIN, "不能撤销最后一个有效系统管理员的角色");
             }
             if (current.contains(role)) {
                 grants.revoke(targetId, role);
@@ -150,7 +152,7 @@ public class AccountAdministrationService {
 
     private static String requireRole(String raw) {
         return RoleCode.parse(raw)
-                .orElseThrow(() -> ApiException.invalid("UNKNOWN_ROLE", "未知角色: " + raw))
+                .orElseThrow(() -> ApiException.invalid(ErrorCodes.UNKNOWN_ROLE, "未知角色: " + raw))
                 .name();
     }
 }

@@ -24,4 +24,14 @@ public class ScopeReadService implements ScopeReadPort {
                 ctx.document().title(), ctx.document().answerPublic(), ctx.revision().frozenText(),
                 ctx.scope().startCp(), ctx.scope().endCp(), ctx.scope().scopeHash());
     }
+
+    @Override
+    public ScopeView teachingSource(UUID scopeId, UUID teacherId) {
+        var ctx = documents.scopeContext(scopeId)
+                .orElseThrow(() -> ApiException.notFound("理由范围不存在"));
+        if (!ctx.document().answerPublic() && !ctx.document().createdBy().equals(teacherId)) {
+            throw ApiException.notFound("理由范围不存在");
+        }
+        return scope(scopeId);
+    }
 }

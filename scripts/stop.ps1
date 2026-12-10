@@ -1,51 +1,20 @@
-﻿# 停止系统。默认保留数据库卷与文件存储，不删除任何业务数据。
-#
-#   .\scripts\stop.ps1
-#   .\scripts\stop.ps1 -RemoveVolumes   # 同时删除数据库与存储卷（谨慎）
-#
-param(
-    [switch]$RemoveVolumes
-)
-
+﻿# 默认仅停止服务，保留全部数据库和文件卷。
+param([switch]$RemoveVolumes, [ValidateSet('auto', 'docker', 'local')][string]$Mode = 'auto')
 . "$PSScriptRoot\common.ps1"
-
-Write-Step '停止 Docker 服务'
-if (Test-Command 'docker') {
+if ($Mode -eq 'docker' -and -not (Assert-Docker)) { throw 'Docker 不可连接，无法确认容器停止状态。' }
+if ($Mode -ne 'local' -and (Assert-Docker)) {
+    Write-Step '停止 Docker Compose 服务'
+    Push-Location $Root
     try {
-        Push-Location $Root
-        if ($RemoveVolumes) {
-            & docker compose down -v
-        } else {
-            & docker compose down
-        }
-        Pop-Location
-        Write-Ok 'Docker 服务已停止'
-    } catch {
-        Write-Warn2 'docker compose 停止失败或未启动'
-    }
-} else {
-    Write-Warn2 '未安装 Docker，跳过'
+        if ($RemoveVolumes) { & docker compose down -v }
+        else { & docker compose down }
+        if ($LASTEXITCODE -ne 0) {
+            if ($Mode -eq 'docker') { throw 'Docker 停止失败；未确认容器状态。' }
+            Write-Warn2 'Docker 不可连接或未启动；继续停止本项目登记的本地进程。'
+        } else { Write-Ok 'Docker 服务已停止' }
+    } finally { Pop-Location }
 }
-
-Write-Step '停止本地进程'
-$ports = 8080, 5173
-foreach ($port in $ports) {
-    $connections = netstat -ano | Select-String ":$port\s+.*LISTENING"
-    foreach ($line in $connections) {
-        $pid = ($line.ToString().Trim() -split '\s+')[-1]
-        if ($pid -and $pid -ne '0') {
-            try {
-                Stop-Process -Id ([int]$pid) -Force -ErrorAction Stop
-                Write-Ok "已停止监听 $port 的进程 PID $pid"
-            } catch {
-                Write-Warn2 "无法停止 PID $pid"
-            }
-        }
-    }
-}
-
-if ($RemoveVolumes) {
-    Write-Warn2 '已按参数删除数据库与存储卷。'
-} else {
-    Write-Ok '数据库与上传文件均保留，可再次 start 继续使用。'
-}
+Write-Step '停止本项目登记的本地进程'
+Stop-LawargLocalProcesses
+if ($RemoveVolumes) { Write-Warn2 '已请求删除 Docker 数据卷；以 Docker 执行结果为准。' }
+else { Write-Ok '未请求删除数据库与文件卷。' }

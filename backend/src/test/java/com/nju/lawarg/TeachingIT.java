@@ -113,6 +113,97 @@ class TeachingIT extends AbstractFlowIT {
         assertThat(other.getStatusCode().value()).isEqualTo(404);
     }
 
+    private String submitAnswers(TestApi.Session student, String activity, Setup setup, String label) {
+        assertThat(api().put(student, activity + "/attempts/me",
+                Map.of("payload", attemptPayload(setup.relationId(), label, true), "expectedRevision", 0),
+                0L, Map.class).getStatusCode().value()).isEqualTo(200);
+        var response = api().post(student, activity + "/attempts/submit",
+                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        return "/api/v1/training-snapshots/" + response.getBody().get("snapshotId") + "/feedback";
+    }
+
+    @Test
+    void feedbackAndSummaryUseTheSubmittedVersionAcrossPublicationAndMembershipChanges() {
+        Setup setup = createActivity("versioned", true);
+        String path = "/api/v1/activities/" + setup.activityId();
+        var teacher = login(setup.teacherLogin());
+        var first = login(setup.studentOneLogin());
+        var second = login(setup.studentTwoLogin());
+        String key1 = api().get(teacher, path + "/answer-keys/current", Map.class).getBody().get("id").toString();
+        String firstFeedback = submitAnswers(first, path, setup, "GF");
+        var items = List.of(
+                Map.of("itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "GF"),
+                        "guideSection", "§4.2", "enabled", true),
+                Map.of("itemKey", "S2", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SM"),
+                        "guideSection", "§4.2", "enabled", false));
+        String key2 = api().post(teacher, path + "/answer-keys", Map.of("items", items), Map.class)
+                .getBody().get("id").toString();
+        assertThat(api().get(teacher, path, Map.class).getBody().get("answerKeyId")).isEqualTo(key1);
+        api().post(teacher, path + "/answer-keys/" + key2 + "/publish", Map.of(), Map.class);
+
+        for (String resource : List.of("/api/v1/activities", path, path + "/attempts/me")) {
+            var read = api().get(second, resource, String.class);
+            assertThat(read.getBody()).doesNotContain("expectedValue", "canonicalKey", "§4.2", "labelCode\":\"GF");
+            assertThat(read.getHeaders().getCacheControl()).contains("no-store");
+        }
+        assertThat(api().get(second, path + "/answer-keys/current", Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(second, path + "/summary", Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(second, firstFeedback, Map.class).getStatusCode().value()).isEqualTo(404);
+
+        var firstResponse = api().get(first, firstFeedback, List.class);
+        assertThat(firstResponse.getHeaders().getCacheControl()).contains("no-store");
+        List<Map<String, Object>> feedback = firstResponse.getBody();
+        var difference = feedback.stream().filter(f -> "S1".equals(f.get("itemKey"))).findFirst().orElseThrow();
+        assertThat(difference).containsEntry("expected", "SF").containsEntry("actual", "GF")
+                .containsEntry("correct", false).containsEntry("guideRef", "§4.2")
+                .containsEntry("answerKeyId", key1).containsEntry("answerVersion", 1);
+        assertThat(api().get(first, path + "/attempts/me", Map.class).getBody())
+                .containsEntry("answerKeyId", key1).containsEntry("answerVersion", 1);
+
+        String secondFeedback = submitAnswers(second, path, setup, "GF");
+        List<Map<String, Object>> newer = api().get(second, secondFeedback, List.class).getBody();
+        assertThat(newer).singleElement().satisfies(item -> assertThat(item).containsEntry("answerVersion", 2)
+                .containsEntry("expected", "GF").containsEntry("correct", true));
+
+        var summary = api().get(teacher, path + "/summary", Map.class).getBody();
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) summary.get("rows");
+        var old = rows.stream().filter(r -> key1.equals(r.get("answerKeyId"))).findFirst().orElseThrow();
+        assertThat(old).containsEntry("answerVersion", 1).containsEntry("correct", 2).containsEntry("comparable", 3);
+        assertThat((List<?>) old.get("differences")).hasSize(1);
+        var recent = rows.stream().filter(r -> key2.equals(r.get("answerKeyId"))).findFirst().orElseThrow();
+        assertThat(recent).containsEntry("answerVersion", 2).containsEntry("correct", 1).containsEntry("comparable", 1);
+        var firstId = old.get("learnerId");
+        api().patch(teacher, path + "/members", Map.of("remove", List.of(firstId)), Map.class);
+        summary = api().get(teacher, path + "/summary", Map.class).getBody();
+        assertThat(summary).containsEntry("memberCount", 1).containsEntry("submittedCount", 1)
+                .containsEntry("historicalSubmittedCount", 2);
+        assertThat((List<?>) summary.get("formerRows")).hasSize(1);
+        assertThat(api().get(first, firstFeedback, Map.class).getStatusCode().value()).isEqualTo(403);
+        api().patch(teacher, path + "/members", Map.of("add", List.of(firstId)), Map.class);
+        summary = api().get(teacher, path + "/summary", Map.class).getBody();
+        assertThat(summary).containsEntry("memberCount", 2).containsEntry("historicalSubmittedCount", 2);
+        assertThat((List<?>) summary.get("formerRows")).isEmpty();
+    }
+
+    @Test
+    void publishedAnswersCannotBeAlteredInPlace() {
+        Setup setup = createActivity("frozen", true);
+        var key = jdbc.queryForObject("select answer_key_id from teaching_activity where id=?", UUID.class,
+                setup.activityId());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                jdbc.update("update answer_item set guide_section='changed' where answer_key_id=?", key))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                jdbc.update("update answer_key_version set version_no=27 where id=?", key))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                jdbc.update("insert into answer_item(id,answer_key_id,item_key,dimension,expected_value,"
+                        + "guide_section,enabled) values (?,?, 'extra','ELEMENT_LABEL','{}','',true)",
+                        UUID.randomUUID(), key))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
     @Test
     void wrongAnswersAreReportedItemByItem() {
         Setup setup = createActivity("teach-wrong", true);

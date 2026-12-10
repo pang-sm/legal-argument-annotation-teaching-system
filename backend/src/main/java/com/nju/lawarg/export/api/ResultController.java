@@ -48,18 +48,24 @@ public class ResultController {
 
     @GetMapping("/results/{snapshotId}/json")
     public ObjectNode resultJson(@PathVariable UUID taskId, @PathVariable UUID snapshotId) {
-        return exports.result(taskId, snapshotId).json();
+        return currentResult(taskId, snapshotId).json();
     }
 
     @GetMapping("/results/{snapshotId}/svg")
     public ResponseEntity<String> resultSvg(@PathVariable UUID taskId, @PathVariable UUID snapshotId) {
-        ExportService.ResultBundle bundle = exports.result(taskId, snapshotId);
+        ExportService.ResultBundle bundle = currentResult(taskId, snapshotId);
         if (bundle.svg() == null || bundle.svg().isBlank()) {
             throw ApiException.unprocessable(ErrorCodes.NO_GRAPH, "当前结果没有关系结构，无法生成图示");
         }
         return ResponseEntity.ok()
                 .header("Content-Type", "image/svg+xml;charset=UTF-8")
                 .body(bundle.svg());
+    }
+
+    private ExportService.ResultBundle currentResult(UUID taskId, UUID snapshotId) {
+        var bundle = exports.result(taskId, snapshotId);
+        if (!bundle.valid()) throw ApiException.conflict(ErrorCodes.STALE_RESULT, "历史成果仅可在归档中查阅");
+        return bundle;
     }
 
     @PostMapping("/exports")

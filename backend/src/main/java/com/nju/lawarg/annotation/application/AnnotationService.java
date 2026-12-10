@@ -80,7 +80,6 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     private final ExpressionFormatter formatter;
     private final GraphProjector projector;
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
-    private final com.nju.lawarg.common.port.UserDirectoryPort users;
     private final com.nju.lawarg.common.AuditLog auditLog;
 
     public AnnotationService(AuthorizationPolicy auth, TaskContextPort taskContext, TaskMemberPort taskMembers,
@@ -89,7 +88,6 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                              ValidityRepository validity, RelationValidator validator,
                              ExpressionFormatter formatter, GraphProjector projector,
                              com.nju.lawarg.common.port.TaskLockPort taskLocks,
-                             com.nju.lawarg.common.port.UserDirectoryPort users,
                                com.nju.lawarg.common.AuditLog auditLog) {
         this.auth = auth;
         this.taskContext = taskContext;
@@ -104,7 +102,6 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         this.formatter = formatter;
         this.projector = projector;
         this.taskLocks = taskLocks;
-        this.users = users;
         this.auditLog = auditLog;
     }
 
@@ -318,36 +315,11 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                 .map(r -> snapshots.load(taskId, r.id())).toList();
     }
 
-    public record SnapshotSummary(String snapshotId, String ownerId, String ownerName, String sourceKind,
-                                  String submittedAt, String contentHash, boolean valid) {
-    }
-
-    /** 成果页可选的快照：本人个人提交 + 有效最终版；裁定者可见全部真实提交。 */
-    public java.util.List<SnapshotSummary> listSnapshots(UUID taskId) {
-        CurrentUser user = CurrentUserHolder.require();
+    /** 授权成果归档覆盖所有切割版本与历史最终版。 */
+    public List<SnapshotReadPort.ArchiveEntry> listSnapshots(UUID taskId) {
         var access = auth.requireTaskRead(taskId);
-        TaskContext ctx = taskContext.context(taskId);
-        java.util.List<SnapshotSummary> out = new java.util.ArrayList<>();
-        if (ctx.activeSegId() != null) {
-            for (SnapshotReadPort.SnapshotView view : snapshots.personal(taskId, ctx.activeSegId()).stream()
-                    .map(row -> snapshots.load(taskId, row.id())).toList()) {
-                boolean mine = view.ownerId() != null && view.ownerId().equals(user.userId());
-                if (!mine && !access.canAdjudicate()) {
-                    continue;
-                }
-                String name = view.ownerId() == null ? "未知"
-                        : users.find(view.ownerId()).map(com.nju.lawarg.common.port.UserDirectoryPort
-                        .UserSummary::displayName).orElse("未知");
-                out.add(new SnapshotSummary(view.snapshotId().toString(), String.valueOf(view.ownerId()),
-                        name, view.sourceKind(), view.submittedAt().toString(), view.contentHash(), view.valid()));
-            }
-        }
-        snapshots.currentFinal(taskId).ifPresent(id -> {
-            var view = snapshots.load(taskId, id);
-            out.add(new SnapshotSummary(view.snapshotId().toString(), null, "最终裁定版",
-                    view.sourceKind(), view.submittedAt().toString(), view.contentHash(), view.valid()));
-        });
-        return out;
+        return snapshots.archive(taskId, CurrentUserHolder.require().userId(), access.canWriteOwnAnnotation(),
+                access.canAdjudicate());
     }
 
     /** 标注员只看本人；裁定者可读真实提交与最终版；创建者只看有效最终版。 */
@@ -355,16 +327,16 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         CurrentUser user = com.nju.lawarg.identity.application.CurrentUserHolder.require();
         var access = auth.requireTaskRead(taskId);
         SnapshotView view = snapshots.load(taskId, snapshotId);
+        if (access.canAdjudicate()) return view;
         if ("PERSONAL".equals(view.sourceKind())) {
-            if (view.ownerId() != null && view.ownerId().equals(user.userId())) {
+            if (access.canWriteOwnAnnotation() && user.userId().equals(view.ownerId())) return view;
+        } else {
+            var ctx = taskContext.context(taskId);
+            if (view.valid() && snapshotId.equals(ctx.currentFinalId()) && view.segVersionId().equals(ctx.activeSegId())) {
                 return view;
             }
-            if (access.canAdjudicate()) {
-                return view;
-            }
-            throw ApiException.notFound("提交不存在");
         }
-        return view;
+        throw ApiException.notFound("提交不存在");
     }
 
     // ------------------------------------------------------------ 进度

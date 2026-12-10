@@ -21,6 +21,7 @@ import com.nju.lawarg.identity.application.AuthorizationPolicy;
 import com.nju.lawarg.identity.application.CurrentUser;
 import com.nju.lawarg.identity.application.CurrentUserHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -48,6 +49,15 @@ public class SegmentationService {
 
     public record ProposalSummary(String segVersionId, String ownerId, String ownerName, String state,
                                   long revision, int segmentCount, List<Integer> boundaryEnds) {
+    }
+
+    public record ConfirmedSegmentation(UUID segVersionId, List<Integer> boundaryEnds, List<UUID> proposalIds) {
+    }
+
+    /** Scope bounds reference the document revision; proposal boundaries start at zero in reasonText. */
+    public record SegmentationComparison(UUID taskId, UUID documentRevisionId, UUID scopeId, int scopeStartCp,
+                                         int scopeEndCp, String scopeHash, UUID guideVersionId, String reasonText,
+                                         List<ProposalSummary> proposals, ConfirmedSegmentation confirmed) {
     }
 
     public record MetricView(String id, String definitionId, String definitionCode, String value,
@@ -202,12 +212,28 @@ public class SegmentationService {
 
     public List<ProposalSummary> listProposals(UUID taskId) {
         auth.requireTaskAdjudicator(taskId);
+        return submittedProposalSummaries(taskId);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SegmentationComparison segmentationComparison(UUID taskId) {
+        auth.requireTaskAdjudicator(taskId);
+        TaskContext ctx = taskContext.context(taskId);
+        UUID active = ctx.activeSegId();
+        ConfirmedSegmentation confirmed = active == null ? null
+                : new ConfirmedSegmentation(active, segmentation.boundaryEnds(active), segmentation.sources(active));
+        return new SegmentationComparison(taskId, ctx.documentRevisionId(), ctx.scopeId(), ctx.scopeStartCp(),
+                ctx.scopeEndCp(), ctx.scopeHash(), ctx.guideVersionId(), ctx.reasonText(),
+                submittedProposalSummaries(taskId), confirmed);
+    }
+
+    private List<ProposalSummary> submittedProposalSummaries(UUID taskId) {
         List<ProposalSummary> out = new ArrayList<>();
-        for (SegmentationVersion p : segmentation.proposals(taskId)) {
-            List<Segment> segs = segmentation.segments(p.id());
+        for (SegmentationVersion p : segmentation.submittedProposals(taskId)) {
+            List<Integer> ends = segmentation.boundaryEnds(p.id());
             String name = users.find(p.ownerId()).map(u -> u.displayName()).orElse("未知账号");
             out.add(new ProposalSummary(p.id().toString(), p.ownerId().toString(), name, p.state(),
-                    p.revision(), segs.size(), segs.stream().map(Segment::endCp).toList()));
+                    p.revision(), ends.size(), ends));
         }
         return out;
     }

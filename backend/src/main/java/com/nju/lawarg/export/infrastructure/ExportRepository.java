@@ -11,7 +11,8 @@ import java.util.UUID;
 public class ExportRepository {
 
     public record ExportRow(UUID id, UUID taskId, UUID snapshotId, String format, UUID requestedBy,
-                            String state, UUID fileId, String contentHash, String errorCode) {
+                            String state, UUID fileId, String contentHash, String errorCode, String createdAt,
+                            boolean adjudicatorOnly) {
     }
 
     private final JdbcTemplate jdbc;
@@ -21,44 +22,31 @@ public class ExportRepository {
     }
 
     public void insert(UUID id, UUID taskId, UUID snapshotId, String format, UUID requestedBy,
-                       String state, UUID fileId, String contentHash, String errorCode) {
+                       String state, UUID fileId, String contentHash, String errorCode, boolean adjudicatorOnly) {
         jdbc.update("""
                 insert into export_record (id, task_id, snapshot_id, format, requested_by, state,
-                                           file_id, content_hash, error_code)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, taskId, snapshotId, format, requestedBy, state, fileId, contentHash, errorCode);
+                                           file_id, content_hash, error_code, adjudicator_only)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, taskId, snapshotId, format, requestedBy, state, fileId, contentHash, errorCode, adjudicatorOnly);
     }
 
+    private static final org.springframework.jdbc.core.RowMapper<ExportRow> ROW = (rs, i) ->
+            new ExportRow(rs.getObject("id", UUID.class), rs.getObject("task_id", UUID.class),
+                    rs.getObject("snapshot_id", UUID.class), rs.getString("format"),
+                    rs.getObject("requested_by", UUID.class), rs.getString("state"),
+                    rs.getObject("file_id", UUID.class), rs.getString("content_hash"), rs.getString("error_code"),
+                    rs.getTimestamp("created_at").toInstant().toString(), rs.getBoolean("adjudicator_only"));
+
     public Optional<ExportRow> find(UUID id) {
-        return jdbc.query("select * from export_record where id = ?",
-                (rs, i) -> new ExportRow(
-                        rs.getObject("id", UUID.class), rs.getObject("task_id", UUID.class),
-                        rs.getObject("snapshot_id", UUID.class), rs.getString("format"),
-                        rs.getObject("requested_by", UUID.class), rs.getString("state"),
-                        rs.getObject("file_id", UUID.class), rs.getString("content_hash"),
-                        rs.getString("error_code")),
-                id).stream().findFirst();
+        return jdbc.query("select * from export_record where id = ?", ROW, id).stream().findFirst();
     }
 
     public Optional<ExportRow> findByFileId(UUID fileId) {
-        return jdbc.query("select * from export_record where file_id = ?",
-                (rs, i) -> new ExportRow(
-                        rs.getObject("id", UUID.class), rs.getObject("task_id", UUID.class),
-                        rs.getObject("snapshot_id", UUID.class), rs.getString("format"),
-                        rs.getObject("requested_by", UUID.class), rs.getString("state"),
-                        rs.getObject("file_id", UUID.class), rs.getString("content_hash"),
-                        rs.getString("error_code")),
-                fileId).stream().findFirst();
+        return jdbc.query("select * from export_record where file_id = ?", ROW, fileId).stream().findFirst();
     }
 
     public List<ExportRow> listForTask(UUID taskId) {
-        return jdbc.query("select * from export_record where task_id = ? order by created_at desc",
-                (rs, i) -> new ExportRow(
-                        rs.getObject("id", UUID.class), rs.getObject("task_id", UUID.class),
-                        rs.getObject("snapshot_id", UUID.class), rs.getString("format"),
-                        rs.getObject("requested_by", UUID.class), rs.getString("state"),
-                        rs.getObject("file_id", UUID.class), rs.getString("content_hash"),
-                        rs.getString("error_code")),
-                taskId);
+        return jdbc.query("select * from export_record where task_id = ? order by created_at desc, id",
+                ROW, taskId);
     }
 }

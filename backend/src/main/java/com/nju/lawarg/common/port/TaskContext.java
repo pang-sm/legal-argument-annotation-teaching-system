@@ -25,7 +25,8 @@ public record TaskContext(
         int scopeEndCp,
         String scopeHash,
         long revision,
-        Instant createdAt) {
+        Instant createdAt,
+        UUID documentRevisionId) {
 
     /** 理由范围文本，按码点区间截取。 */
     public String reasonText() {

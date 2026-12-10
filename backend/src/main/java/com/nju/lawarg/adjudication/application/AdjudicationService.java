@@ -331,6 +331,7 @@ public class AdjudicationService implements ReviewProgressPort {
     @Transactional
     public ReviewIssue createReview(UUID taskId, String objectRefJson, String question) {
         CurrentUser actor = requireAdjudicator(taskId);
+        taskLocks.lockTask(taskId);
         if (question == null || question.isBlank()) {
             throw ApiException.invalid(ErrorCodes.MISSING_QUESTION, "复核事项必须说明争议对象与问题");
         }
@@ -352,6 +353,7 @@ public class AdjudicationService implements ReviewProgressPort {
         ReviewIssue issue = repository.findReview(issueId)
                 .orElseThrow(() -> ApiException.notFound("复核事项不存在"));
         requireAdjudicator(issue.taskId());
+        taskLocks.lockTask(issue.taskId());
         if (issue.state().equals("RESOLVED")) {
             return issue;
         }
@@ -446,6 +448,11 @@ public class AdjudicationService implements ReviewProgressPort {
                 elements, validation.normalized());
         for (UUID decisionId : m.decisionIds()) {
             repository.insertFinalMapping(finalId, decisionId);
+        }
+        repository.recordFinalization(taskId, finalId, actor.userId(), ctx.activeSegId(), ctx.currentFinalId());
+        if (ctx.currentFinalId() != null) {
+            validity.append("ANNOTATION_SNAPSHOT", ctx.currentFinalId(), "SUPERSEDED",
+                    "FINAL_REPLACED", finalId, actor.userId());
         }
         validity.append("ANNOTATION_SNAPSHOT", finalId, "VALID", null, null, actor.userId());
         auditLog.record(actor.userId(), "FINAL_SNAPSHOT_CREATED", "ANNOTATION_SNAPSHOT", finalId,

@@ -75,6 +75,11 @@ public class SegmentationController {
         return segmentation.unifiedSegments(taskId);
     }
 
+    @GetMapping("/segmentation-comparison")
+    public SegmentationService.SegmentationComparison comparison(@PathVariable UUID taskId) {
+        return segmentation.segmentationComparison(taskId);
+    }
+
     @GetMapping("/segmentation-proposals")
     public List<SegmentationService.ProposalSummary> list(@PathVariable UUID taskId) {
         return segmentation.listProposals(taskId);

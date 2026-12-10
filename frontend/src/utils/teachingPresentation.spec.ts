@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canonicalTeachingRelation, teachingAnswerText, teachingLabelText, teachingQuestionTitle } from './teachingPresentation'
+import { canonicalTeachingRelation, teachingGuideSection, teachingAnswerText, teachingLabelText, teachingQuestionTitle } from './teachingPresentation'
 
 const labels = [{ code: 'SF', definition: '个别事实判断：关于案件中个别对象的事实判断。' }, { code: 'SM-C', definition: '合同及合同解释：来源于合同条款。' }]
 
@@ -18,6 +18,19 @@ describe('教学题目可读展示与平面规范键', () => {
     expect(() => canonicalTeachingRelation('M', ['S1', 'S2', 'S3'])).toThrow()
     expect(() => canonicalTeachingRelation('I', ['S1', 'S1'])).toThrow()
     expect(() => canonicalTeachingRelation('J', ['S1', 'S(P:S2,P:S3)'])).toThrow()
+  })
+  it('旧反馈优先按真实章节键定位，数字引用匹配最深章节，自由文本保持原样', () => {
+    const sections = [
+      { sectionKey: 'proposition', title: '4.2 命题要素的长标题也不能覆盖更精确的小节' },
+      { sectionKey: 'general', title: '4.2.3 一般规范' },
+      { sectionKey: '4.2.3.1', title: '另行编排的专章' },
+      { sectionKey: 'rules', title: '5.1.1—5.1.5 各类关系的标注原则' }
+    ]
+    expect(teachingGuideSection('4.2.3.1', sections)?.title).toBe('另行编排的专章')
+    expect(teachingGuideSection('§4.2.3.2', sections)?.sectionKey).toBe('general')
+    expect(teachingGuideSection('§5.1.2', sections)?.sectionKey).toBe('rules')
+    expect(teachingGuideSection('教师说明 §4.2.3', sections)).toBeUndefined()
+    expect(teachingGuideSection('§4.2.3 手记', sections)).toBeUndefined()
   })
   it('标准答案 JSON 变成中文标签，规范键变成可读方向', () => {
     expect(teachingAnswerText('{"labelCode":"SF"}', 'ELEMENT_LABEL', labels)).toBe('SF · 个别事实判断')

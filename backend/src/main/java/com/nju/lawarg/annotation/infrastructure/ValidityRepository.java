@@ -53,6 +53,9 @@ public class ValidityRepository {
                 select gen_random_uuid(), 'ANNOTATION_SNAPSHOT', s.id, 'STALE', 'SEGMENTATION_REPLACED', ?, ?
                 from annotation_snapshot s
                 where s.task_id = ? and s.seg_version_id <> ?
+                  and coalesce((select v.state from version_validity v
+                    where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
+                    order by v.event_order desc limit 1), 'VALID') = 'VALID'
                 """, basisId, actorId, taskId, newSegVersionId);
         count += jdbc.update("""
                 insert into version_validity (id, object_kind, object_id, state, reason_code, basis_id, changed_by)

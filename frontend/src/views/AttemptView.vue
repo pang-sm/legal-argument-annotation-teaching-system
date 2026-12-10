@@ -7,7 +7,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { teachingAnswerText, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
+import { teachingAnswerText, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 
@@ -36,26 +36,23 @@ useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && re
 
 const submitted = computed(() => attempt.value?.submitted ?? false)
 const score = computed(() => {
-  if (attempt.value?.comparable == null) return null
-  return `${attempt.value.correct ?? 0} / ${attempt.value.comparable}`
+  if (!attempt.value?.comparable || attempt.value.correct == null) return null
+  return `${attempt.value.correct} / ${attempt.value.comparable}`
 })
 const labelOptions = computed(() => ruleSet.value?.labels ?? [])
 function feedbackQuote(item: FeedbackView) {
   const keys = item.dimension === 'ELEMENT_LABEL' ? [item.itemKey] : [...new Set((`${item.expected} ${item.itemKey}`.match(/P:([^,()]+)/g) ?? []).map(key => key.slice(2)))]
   return activity.value?.segments.filter(segment => keys.includes(segment.key)) ?? []
 }
-function guideHash(reference: string) {
-  const number = reference?.replace(/^§/, '').trim()
-  const sections = (ruleSet.value?.sections ?? []).filter(section => {
-    const sectionNumber = section.title.match(/^[\d.]+/)?.[0]
-    return section.sectionKey === number || Boolean(sectionNumber && (number === sectionNumber || number.startsWith(`${sectionNumber}.`)))
-  }).sort((a, b) => b.title.length - a.title.length)
-  return sections[0] ? `#guide-${sections[0].sectionKey}` : ''
-}
+const feedbackWithSections = computed(() => feedback.value.map(item => ({
+  ...item,
+  section: teachingGuideSection(item.guideRef, ruleSet.value?.sections ?? [])
+})))
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
 async function loadAll() {
   loading.value = true
+  feedback.value = []
   error.value = ''
   try {
     activity.value = await api.get<ActivityView>(`/activities/${activityId}`)
@@ -265,15 +262,15 @@ onMounted(loadAll)
     </div>
 
     <section v-if="submitted" class="card feedback-report" aria-label="本次试标反馈">
-      <div class="card-head"><h2>分项反馈</h2><span class="spacer"></span><span class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项一致</span></div>
+      <div class="card-head"><h2>分项反馈</h2><span class="pill pill-off">{{ attempt.answerVersion != null ? `本次答案版本 v${attempt.answerVersion}` : '本次提交无绑定答案版本' }}</span><span class="spacer"></span><span v-if="feedback.length" class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项一致</span></div>
       <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
-      <article v-for="(item, index) in feedback" :key="index" class="feedback-card" :class="{ 'feedback-different': !item.correct }">
+      <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': !item.correct }">
         <div class="row"><span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '与标准一致' : '存在差异' }}</span><h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3></div>
         <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
         <div class="feedback-comparison">
           <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
-          <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: guideHash(item.guideRef) }">查阅指南 {{ item.guideRef || '对应章节' }}</router-link></div>
+          <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南（未登记具体章节）' }}</router-link></div>
         </div>
         <p class="feedback-explanation">{{ item.difference }}</p>
       </article>

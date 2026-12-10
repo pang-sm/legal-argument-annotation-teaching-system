@@ -107,6 +107,13 @@ class DemoReviewIT extends SupportFlows {
         assertThat(publicSamples).extracting(m -> m.get("id")).contains(taskId.toString());
         assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
                 + finalized.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(200);
+
+        var replacement = finalizeTask(reviewerSession, taskId, revision(adjudicationDraft(reviewerSession, taskId)), true);
+        assertThat(replacement.getStatusCode().value()).isEqualTo(200);
+        assertThat(api().get(creatorSession, "/api/v1/tasks/" + taskId, Map.class).getBody().get("demoState"))
+                .isEqualTo("PREPARING");
+        assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
+                + replacement.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(403);
     }
 
     @Test

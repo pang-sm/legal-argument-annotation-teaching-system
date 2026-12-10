@@ -62,8 +62,17 @@ public class GuideRepository {
     }
 
     public Optional<GuideVersion> findActive() {
-        return jdbc.query("select * from guide_version where state = 'ACTIVE' "
-                + "order by effective_at desc limit 1", VERSION_MAPPER).stream().findFirst();
+        return jdbc.query("select * from guide_version where state = 'ACTIVE'", VERSION_MAPPER).stream().findFirst();
+    }
+
+    /** Serializes enable/seed, even when there is no active guide yet. */
+    public void lockActivation() {
+        jdbc.queryForObject("select singleton from guide_activation_lock where singleton for update", Boolean.class);
+    }
+
+    /** A formal task keeps its selected guide active until its binding commits. */
+    public void shareActivationLock() {
+        jdbc.queryForObject("select singleton from guide_activation_lock where singleton for share", Boolean.class);
     }
 
     public Optional<GuideVersion> findByCodeAndHash(String versionCode, String sourceHash) {

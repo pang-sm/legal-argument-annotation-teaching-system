@@ -1,3 +1,5 @@
+import type { GuideSection } from '@/api/types'
+
 type Label = { code: string; definition?: string }
 export type TeachingRelationKind = 'S' | 'A' | 'J' | 'M' | 'I'
 export const teachingRelationNames: Record<string, string> = { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }
@@ -8,6 +10,34 @@ export function teachingLabelText(code: string | null | undefined, labels: Label
   const definition = labels.find(label => label.code === code)?.definition
   const name = definition?.split(/[：:。\n]/)[0]?.trim()
   return name ? `${code} · ${name}` : code
+}
+
+/** New items carry a section key. Legacy numbered citations can target a subsection of a heading. */
+export function teachingGuideSection(reference: string, sections: Pick<GuideSection, 'sectionKey' | 'title'>[]) {
+  const text = reference.trim()
+  if (!text) return undefined
+  const exact = sections.find(section => section.sectionKey === text)
+  if (exact) return exact
+
+  const number = /^§?\s*(\d+(?:\.\d+)*)$/.exec(text)?.[1]
+  if (!number) return undefined
+  let best: (typeof sections)[number] | undefined
+  let depth = 0
+  for (const section of sections) {
+    const heading = /^\s*(\d+(?:\.\d+)*)(?:[—–-](\d+(?:\.\d+)*))?(?=\s|$)/.exec(section.title)
+    if (!heading) continue
+    const [, first, last] = heading
+    const levels = first.split('.').length
+    const prefix = number.split('.').slice(0, levels).join('.')
+    const inRange = last && prefix.split('.').length === levels
+      && prefix.localeCompare(first, 'en', { numeric: true }) >= 0
+      && prefix.localeCompare(last, 'en', { numeric: true }) <= 0
+    if (levels > depth && (prefix === first || inRange)) {
+      best = section
+      depth = levels
+    }
+  }
+  return best
 }
 
 /** Mirrors AnswerComparator: S/A/M preserve order, J/I use a Java TreeSet. */

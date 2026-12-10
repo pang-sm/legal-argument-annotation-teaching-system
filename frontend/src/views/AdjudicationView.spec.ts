@@ -113,7 +113,7 @@ beforeEach(() => {
     if (path.endsWith('/unified-segments')) return structuredClone(segments)
     if (path.endsWith('/adjudication-draft')) return structuredClone(draft)
     if (path.endsWith('/review-issues')) return structuredClone(reviews)
-    if (path.endsWith('/segmentation-proposals')) return []
+    if (path.endsWith('/segmentation-comparison')) return { reasonText: segments.map(s => s.quote).join(''), proposals: [] }
     if (path.endsWith('/metric-definitions')) return []
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'SM' }] }
     return structuredClone(task)

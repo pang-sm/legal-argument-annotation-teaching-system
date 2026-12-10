@@ -112,6 +112,25 @@ public class SnapshotRepository {
                 taskId, segVersionId);
     }
 
+    public List<SnapshotReadPort.ArchiveEntry> archive(UUID taskId, UUID readerId, boolean annotator, boolean adjudicator) {
+        return jdbc.query("""
+                select s.*, u.display_name,
+                    coalesce(v.state, 'VALID') = 'VALID' and s.seg_version_id = t.active_seg_id
+                    and (s.source_kind <> 'FINAL' or s.id = t.current_final_id) as valid
+                from annotation_snapshot s join annotation_task t on t.id = s.task_id
+                left join user_account u on u.id = s.owner_id
+                left join lateral (select state from version_validity where object_kind = 'ANNOTATION_SNAPSHOT'
+                    and object_id = s.id order by event_order desc limit 1) v on true
+                where s.task_id = ? and (? or (? and s.owner_id = ?)
+                    or (s.source_kind = 'FINAL' and s.id = t.current_final_id and s.seg_version_id = t.active_seg_id
+                        and coalesce(v.state, 'VALID') = 'VALID'))
+                order by s.submitted_at desc, s.id
+                """, (rs, i) -> new SnapshotReadPort.ArchiveEntry(rs.getString("id"), rs.getString("owner_id"),
+                rs.getString("owner_id") == null ? "最终裁定版" : rs.getString("display_name"),
+                rs.getString("source_kind"), rs.getTimestamp("submitted_at").toInstant().toString(),
+                rs.getString("content_hash"), rs.getBoolean("valid")), taskId, adjudicator, annotator, readerId);
+    }
+
     public boolean existsFinal(UUID taskId) {
         return currentFinal(taskId).filter(id -> "VALID".equals(currentValidity("ANNOTATION_SNAPSHOT", id)))
                 .isPresent();

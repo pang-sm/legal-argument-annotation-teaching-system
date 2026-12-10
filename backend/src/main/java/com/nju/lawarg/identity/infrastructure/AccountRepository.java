@@ -3,10 +3,14 @@ package com.nju.lawarg.identity.infrastructure;
 import com.nju.lawarg.identity.domain.UserAccount;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -35,6 +39,20 @@ public class AccountRepository {
                 values (?, ?, ?, ?, ?, ?)
                 """, account.id(), account.loginName(), account.displayName(),
                 account.passwordHash(), account.status(), account.authRevision());
+    }
+
+    public Map<UUID, String> displayNames(Set<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return new NamedParameterJdbcTemplate(jdbc).query(
+                "select id, display_name from user_account where id in (:ids)", Map.of("ids", ids), rs -> {
+                    Map<UUID, String> names = new HashMap<>();
+                    while (rs.next()) {
+                        names.put(rs.getObject("id", UUID.class), rs.getString("display_name"));
+                    }
+                    return names;
+                });
     }
 
     public Optional<UserAccount> findById(UUID id) {

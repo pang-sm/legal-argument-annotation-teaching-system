@@ -22,6 +22,17 @@ class AnswerComparatorTest {
     }
 
     @Test
+    void itemsWithoutConfiguredExpectedValuesDoNotEnterTheDenominator() {
+        var result = comparator.compare(attempt(List.of(), List.of(), List.of()), List.of(
+                new AnswerComparator.AnswerItemSpec("label", "S1", "ELEMENT_LABEL", "{}", "", true),
+                new AnswerComparator.AnswerItemSpec("key", "R1", "RELATION_KEY", "null", "", true),
+                new AnswerComparator.AnswerItemSpec("members", "R2", "RELATION_MEMBER",
+                        "{\"kind\":\"J\",\"members\":\"\"}", "", true)));
+        assertThat(result.items()).isEmpty();
+        assertThat(result.hasScore()).isFalse();
+    }
+
+    @Test
     void membershipCannotBeAssembledFromSeparateRelations() {
         var payload = attempt(List.of(), List.of(
                 new TeachingAttemptPayload.RelationAnswer("j1", "J", List.of(
@@ -77,6 +88,7 @@ class AnswerComparatorTest {
         assertThat(outcome.correct()).isEqualTo(1);
         assertThat(outcome.items().get(0).correct()).isTrue();
         assertThat(outcome.items().get(1).correct()).isFalse();
+        assertThat(outcome.items().get(1).actual()).isEqualTo("S(P:S1,P:S2)");
     }
 
     @Test

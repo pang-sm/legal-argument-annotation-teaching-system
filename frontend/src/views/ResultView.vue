@@ -28,6 +28,7 @@ interface ExportRecordView {
   snapshotId: string
   fileId?: string | null
   contentHash?: string | null
+  requestedBy?: string | null
   errorCode?: string | null
   createdAt: string
 }
@@ -60,6 +61,22 @@ const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
 const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId && result.value?.provenance?.sourceKind === 'FINAL'))
+
+const metadataLabels: Record<string, string> = {
+  caseNo: '案号', courtName: '法院', courtLevel: '法院层级', trialLevel: '审级',
+  judgmentDate: '裁判日期', caseNature: '案件性质', causeOfAction: '案由', resultType: '裁判结果',
+  caseName: '案例名称', publicationDate: '发布日期', caseType: '案件类型', relatedArticles: '相关法条',
+  keyPoints: '裁判要点', repositoryNo: '入库编号', holdingSummary: '裁判要旨'
+}
+const caseFields = computed(() => Object.entries(result.value?.document?.caseMetadata ?? {})
+  .filter(([, value]) => value != null && value !== '')
+  .map(([key, value]) => ({ label: metadataLabels[key] ?? key, value })))
+const validityReasons: Record<string, string> = {
+  ADJUDICATION_CHANGED: '人工裁定已更新', SEGMENTATION_REPLACED: '统一切割已更换', FINAL_REPLACED: '后续最终版已确认'
+}
+const decisionActions: Record<string, string> = {
+  ADOPT: '采纳', RELABEL: '重新标注', REVOKE: '撤销', CONFIRM_GRAPH: '确认图示'
+}
 
 const labelBySegment = computed(() => {
   const map = new Map<string, string>()
@@ -94,8 +111,7 @@ async function loadAll() {
     snapshots.value = await api.get<SnapshotSummary[]>(`/tasks/${taskId}/snapshots`)
     const preferred =
       snapshots.value.find((s) => s.snapshotId === task.value?.currentFinalId && s.valid) ??
-      snapshots.value.find((s) => s.sourceKind === 'FINAL') ??
-      snapshots.value[0]
+      snapshots.value.find((s) => s.valid) ?? snapshots.value[0]
     const snapshotId = requestedSnapshot || preferred?.snapshotId
     if (snapshotId) {
       selected.value = snapshotId
@@ -129,7 +145,9 @@ async function loadResult(snapshotId: string) {
 
 async function copyProvenance() {
   try {
-    await navigator.clipboard.writeText(JSON.stringify({ snapshotId: selected.value, provenance: result.value?.provenance, reasonScope: result.value?.reasonScope }, null, 2))
+    await navigator.clipboard.writeText(JSON.stringify({ snapshotId: selected.value, document: result.value?.document, documentRevision: result.value?.documentRevision,
+      reasonScope: result.value?.reasonScope, guide: result.value?.guide, segVersionId: result.value?.segmentation?.segVersionId,
+      provenance: result.value?.provenance, validity: result.value?.validity }, null, 2))
     toastOk('溯源信息已复制')
   } catch { toastError('复制失败，请从技术详情选择复制') }
 }
@@ -170,6 +188,7 @@ async function exportAs(format: 'JSON' | 'SVG') {
     await refreshExports()
   } catch (e) {
     toastError(errorMessage(e))
+    await refreshExports()
   } finally {
     busy.value = false
   }
@@ -206,7 +225,7 @@ onMounted(loadAll)
     <div class="grid-2">
       <section class="card">
         <div class="card-head">
-          <h2>可选快照版本</h2>
+          <h2>成果版本归档</h2>
           <span class="spacer"></span>
           <span class="note">共 {{ snapshots.length }} 个快照</span>
         </div>
@@ -263,10 +282,16 @@ onMounted(loadAll)
               <tr v-for="record in exports" :key="record.id">
                 <td><b>{{ record.format }}</b></td>
                 <td>
-                  <span :class="record.state === 'SUCCESS' ? 'chip chip-ok' : 'chip chip-bad'">
+                  <span :class="['SUCCESS', 'SUCCEEDED'].includes(record.state) ? 'chip chip-ok' : 'chip chip-bad'">
                     {{ ['SUCCESS', 'SUCCEEDED'].includes(record.state) ? '成功' : '失败' }}{{ record.errorCode ? ' · ' + record.errorCode : '' }}
                   </span>
-                  <details class="technical-details"><summary>技术详情</summary>{{ record.state }}</details>
+                  <details class="technical-details">
+                    <summary>导出记录详情</summary>
+                    <p>记录 <code>{{ record.id }}</code> · {{ record.state }}</p>
+                    <p v-if="record.requestedBy">导出人 <code>{{ record.requestedBy }}</code></p>
+                    <p v-if="record.contentHash">文件摘要 <code>{{ record.contentHash }}</code></p>
+                    <a v-if="record.fileId && ['SUCCESS', 'SUCCEEDED'].includes(record.state)" :href="`/api/v1/files/${record.fileId}/download`">下载当时生成的文件</a>
+                  </details>
                 </td>
                 <td><button type="button" class="btn-mini" @click="choose(record.snapshotId)">查阅快照</button></td>
                 <td class="note">{{ formatDate(record.createdAt) }}</td>
@@ -282,7 +307,9 @@ onMounted(loadAll)
     <template v-if="bundle && result">
       <div v-if="!bundle.valid" class="alert alert-warn" role="alert">
         <b>历史失效快照（只读）</b>
-        该快照已因统一切割更换或新的裁定决定而失效，仅可查阅历史内容，不能作为当前有效成果导出。
+        {{ validityReasons[result.validity?.reasonCode] ?? result.validity?.reasonCode ?? '该版本已退出当前有效成果，未记录具体原因。' }}
+        <button v-if="result.validity?.replacementSnapshotId" type="button" class="btn-mini"
+          @click="choose(result.validity.replacementSnapshotId)">查阅替代版本</button>
       </div>
 
       <div class="grid-2">
@@ -290,6 +317,8 @@ onMounted(loadAll)
           <div class="card-head"><h2>结构化结果摘要</h2></div>
           <dl class="kv">
             <dt>文书类型</dt><dd>{{ documentTypeLabel(result.document?.documentType) }} · {{ result.document?.title }}</dd>
+            <template v-for="field in caseFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template>
+            <dt v-if="result.documentRevision?.revisionNo">文书修订</dt><dd v-if="result.documentRevision?.revisionNo">第 {{ result.documentRevision.revisionNo }} 版</dd>
             <dt>片段数</dt><dd>{{ segments.length }}</dd>
             <dt>要素数</dt><dd>{{ elements.length }}</dd>
             <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
@@ -299,10 +328,43 @@ onMounted(loadAll)
 
           <details class="ref-box technical-details mt">
             <summary>溯源与哈希校验信息</summary>
+            <p v-if="result.validity?.basisId">失效依据：<code>{{ result.validity.basisId }}</code></p>
             <p>快照：<code>{{ selected }}</code></p>
+            <p>文书修订：<code>{{ result.documentRevision?.revisionId }}</code></p>
+            <p>范围版本：<code>{{ result.reasonScope?.scopeId }}</code></p>
+            <p>切割版本：<code>{{ result.segmentation?.segVersionId }}</code></p>
+            <p v-for="proposal in result.segmentation?.proposalSources" :key="proposal.proposalId">
+              切割提案 <code>{{ proposal.proposalId }}</code> · 提交人 <code>{{ proposal.ownerId }}</code> · 修订 {{ proposal.revision }}
+            </p>
+            <p>指南版本：<code>{{ result.guide?.versionId }}</code></p>
+            <p v-if="result.provenance?.decisionIds?.length">本版采用的裁定决定：
+              <code v-for="decisionId in result.provenance.decisionIds" :key="decisionId">{{ decisionId }} </code>
+            </p>
+            <p v-if="result.provenance?.finalizedBy">最终确认人：<code>{{ result.provenance.finalizedBy }}</code></p>
             <p>内容哈希：<code>{{ result.provenance?.contentHash }}</code></p>
             <p>理由范围：{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</p>
             <button type="button" class="btn-mini" @click="copyProvenance">复制溯源信息</button>
+          </details>
+          <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
+            <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>
+            <p v-if="result.provenance.historyCaptured === false" class="note">本版只留存已绑定决定，可追溯范围以现有记录为准。</p>
+            <div v-for="decision in result.provenance.decisions" :key="decision.id" class="mt">
+              <b>{{ decisionActions[decision.action] ?? decision.action }}</b> · {{ decision.reason }}
+              <span v-if="decision.appliedToFinal" class="pill">已用于本版</span>
+              <p>决定 <code>{{ decision.id }}</code> · {{ formatDate(decision.createdAt) }}</p>
+              <p v-if="decision.sourceSnapshotId">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
+              <p v-if="decision.previousDecisionId">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
+            </div>
+          </details>
+          <details v-if="result.provenance && 'reviews' in result.provenance" class="ref-box technical-details mt">
+            <summary>最终确认时的专家复核</summary>
+            <p v-if="result.provenance.reviews == null">历史版本未留存复核绑定。</p>
+            <p v-else-if="!result.provenance.reviews.length">本次确认时没有已登记的复核意见。</p>
+            <div v-for="review in result.provenance.reviews ?? []" :key="review.id" class="mt">
+              <b>{{ review.question }}</b><p>{{ review.opinion }}</p>
+              <p>确认人 {{ review.confirmedPerson }} · {{ formatDate(review.resolvedAt) }}</p>
+              <p>依据 {{ review.evidence }}</p>
+            </div>
           </details>
           <h4 class="mt">形式化表达式</h4>
           <div class="expr-panel">

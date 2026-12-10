@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 指南登记、启用与只读规则集。
@@ -47,7 +46,6 @@ public class GuideService {
 
     private final GuideRepository repository;
     private final com.nju.lawarg.common.AuditLog auditLog;
-    private final Map<UUID, GuideRuleSet> cache = new ConcurrentHashMap<>();
 
     public GuideService(GuideRepository repository,
                                com.nju.lawarg.common.AuditLog auditLog) {
@@ -56,18 +54,20 @@ public class GuideService {
     }
 
     public GuideRuleSet ruleSet(UUID versionId) {
-        return cache.computeIfAbsent(versionId, id -> {
-            GuideVersion version = repository.findVersion(id)
-                    .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE,
-                            "指南版本不存在，不能按“最新版本”回退"));
-            return new GuideRuleSet(version, repository.entries(id), repository.labels(id));
-        });
+        GuideVersion version = repository.findVersion(versionId)
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE,
+                        "指南版本不存在，不能按“最新版本”回退"));
+        return rulesFor(version);
+    }
+
+    private GuideRuleSet rulesFor(GuideVersion version) {
+        return new GuideRuleSet(version, repository.entries(version.id()), repository.labels(version.id()));
     }
 
     public GuideRuleSet activeRuleSet() {
         GuideVersion active = repository.findActive()
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE, "尚无已启用指南版本"));
-        return ruleSet(active.id());
+        return rulesFor(active);
     }
 
     public List<GuideVersion> listVersions() {
@@ -81,12 +81,13 @@ public class GuideService {
 
     /** 新正式任务必须使用当前启用且完整的指南；历史任务仍调用 ruleSet 读取原版。 */
     public GuideRuleSet requireActiveRuleSet(UUID id) {
+        repository.shareActivationLock();
         GuideVersion version = getVersion(id);
         if (!version.active()) {
             throw ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE, "新正式任务必须使用已启用指南版本");
         }
         validateStored(version.id(), true);
-        return ruleSet(id);
+        return rulesFor(version);
     }
 
     @Transactional
@@ -128,6 +129,7 @@ public class GuideService {
     /** 启用新版本：校验完整性；失败时上一有效版本保持不变。 */
     @Transactional
     public GuideVersion activate(UUID adminId, UUID versionId) {
+        repository.lockActivation();
         GuideVersion version = getVersion(versionId);
         if (!Set.of("DRAFT", "ACTIVE", "RETIRED").contains(version.state())) {
             throw ApiException.unprocessable(ErrorCodes.GUIDE_NOT_AVAILABLE, "指南版本状态不允许启用");
@@ -137,7 +139,6 @@ public class GuideService {
             return version;
         }
         repository.activate(versionId, adminId);
-        cache.clear();
         auditLog.record(adminId, "GUIDE_ACTIVATED", "GUIDE_VERSION", versionId, null,
                 java.util.Map.of("versionCode", version.versionCode()));
         return getVersion(versionId);

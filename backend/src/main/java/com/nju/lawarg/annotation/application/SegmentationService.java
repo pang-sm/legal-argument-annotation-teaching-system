@@ -138,7 +138,7 @@ public class SegmentationService {
         TaskContext ctx = taskContext.context(taskId);
         String reason = ctx.reasonText();
         int length = CodePoints.length(reason);
-        validateCoverage(spans, length);
+        List<SpanInput> orderedSpans = validateCoverage(spans, length);
 
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId()).orElse(null);
         if (proposal != null && "SUBMITTED".equals(proposal.state())) {
@@ -148,7 +148,7 @@ public class SegmentationService {
         if (expectedRevision != currentRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "切割提案已在其他终端更新，请重新加载", currentRevision);
         }
-        String hash = hashSpans(reason, spans);
+        String hash = hashSpans(reason, orderedSpans);
         UUID versionId = proposal == null
                 ? segmentation.insertProposal(taskId, ctx.scopeId(), user.userId(), hash)
                 : proposal.id();
@@ -158,7 +158,7 @@ public class SegmentationService {
         segmentation.deleteSegments(versionId);
         int ordinal = 1;
         List<SpanView> views = new ArrayList<>();
-        for (SpanInput span : spans) {
+        for (SpanInput span : orderedSpans) {
             String quote = CodePoints.substring(reason, span.startCp(), span.endCp());
             segmentation.insertSegment(versionId, ordinal, span.startCp(), span.endCp(), quote);
             views.add(new SpanView(null, ordinal, span.startCp(), span.endCp(), quote));
@@ -463,7 +463,7 @@ public class SegmentationService {
         }
         String reasonText = ctx.reasonText();
         int length = CodePoints.length(reasonText);
-        validateCoverage(spans, length);
+        List<SpanInput> orderedSpans = validateCoverage(spans, length);
 
         boolean formal = "FORMAL".equals(ctx.kind());
         List<UUID> ids = proposalIds == null ? List.of() : proposalIds;
@@ -500,11 +500,11 @@ public class SegmentationService {
             }
         }
 
-        String hash = hashSpans(reasonText, spans);
+        String hash = hashSpans(reasonText, orderedSpans);
         UUID unifiedId = segmentation.insertUnified(taskId, ctx.scopeId(), actor.userId(), hash,
                 formal ? metricId : null);
         int ordinal = 1;
-        for (SpanInput span : spans) {
+        for (SpanInput span : orderedSpans) {
             segmentation.insertSegment(unifiedId, ordinal++, span.startCp(), span.endCp(),
                     CodePoints.substring(reasonText, span.startCp(), span.endCp()));
         }
@@ -524,7 +524,7 @@ public class SegmentationService {
 
     // ------------------------------------------------------------ 校验
 
-    public static void validateCoverage(List<SpanInput> spans, int length) {
+    public static List<SpanInput> validateCoverage(List<SpanInput> spans, int length) {
         if (spans == null || spans.isEmpty()) {
             throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE, "切割片段不能为空");
         }
@@ -546,6 +546,7 @@ public class SegmentationService {
             throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE,
                     "切割必须完整覆盖裁判理由文本：结束于 " + expected + "，正文长度 " + length);
         }
+        return sorted;
     }
 
     static String hashSpans(String reasonText, List<SpanInput> spans) {

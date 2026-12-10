@@ -57,6 +57,37 @@ class TeachingHardeningIT extends AbstractFlowIT {
     }
 
     @Test
+    void publishingAfterAnUngradedSubmissionCannotGiveItARetroactiveGrade() {
+        Setup s = setup();
+        String path = "/api/v1/activities/" + s.activity();
+        var learner = login(s.student());
+        var teacher = login(s.teacher());
+        var payload = Map.of("schemaVersion", "1.0", "elements", List.of(), "relationNodes", List.of(), "roots", List.of());
+        api().put(learner, path + "/attempts/me", Map.of("expectedRevision", 0, "payload", payload), 0L, Map.class);
+        var submitted = api().post(learner, path + "/attempts/submit",
+                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        assertThat(submitted.getStatusCode().value()).isEqualTo(200);
+
+        var key = api().post(teacher, path + "/answer-keys", Map.of("items", List.of(
+                Map.of("itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SF"),
+                        "guideSection", "§4.2"))), Map.class);
+        api().post(teacher, path + "/answer-keys/" + key.getBody().get("id") + "/publish", Map.of(), Map.class);
+        var result = api().get(learner, path + "/attempts/me", Map.class).getBody();
+        assertThat(result).containsEntry("submitted", true);
+        assertThat(result.get("answerVersion")).isNull();
+        assertThat(result.get("answerKeyId")).isNull();
+        assertThat(result.get("comparable")).isNull();
+        assertThat(result.get("correct")).isNull();
+        assertThat(api().get(learner, "/api/v1/training-snapshots/" + result.get("snapshotId") + "/feedback",
+                List.class).getBody()).isEmpty();
+        var summary = api().get(teacher, path + "/summary", Map.class).getBody();
+        Map<?, ?> row = (Map<?, ?>) ((List<?>) summary.get("rows")).getFirst();
+        assertThat(row.get("state")).isEqualTo("SUBMITTED");
+        assertThat(row.get("answerVersion")).isNull();
+        assertThat(row.get("correct")).isNull();
+    }
+
+    @Test
     void concurrentFirstSavesReturnOneSuccessAndOneRevisionConflict() throws Exception {
         Setup s = setup();
         var session = login(s.student());

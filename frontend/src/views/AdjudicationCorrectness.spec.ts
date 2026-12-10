@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.mocked(api.get).mockImplementation(async path => {
     if (path === '/tasks/task') return { ...task } as never
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'GF' }] } as never
+    if (path.endsWith('/segmentation-comparison')) return { reasonText: '原文', proposals: [] } as never
     if (path.endsWith('/adjudication-draft')) return structuredClone(draft) as never
     if (path.endsWith('/unified-segments')) return [{ segmentId: 's1', ordinal: 1, quote: '原文', startCp: 0, endCp: 2 }] as never
     return [] as never
@@ -46,7 +47,7 @@ describe('B-3/B-5 adjudication state', () => {
     vi.mocked(api.get).mockImplementation(async path => {
       if (path === '/tasks/task') return { ...task, kind: 'DEMO', unifiedConfirmed: false } as never
       if (path.includes('/guides/')) return { labels: [] } as never
-      if (path.endsWith('/segmentation-proposals')) return [{ segVersionId: 'p1', state: 'SUBMITTED', boundaryEnds: [2] }] as never
+      if (path.endsWith('/segmentation-comparison')) return { reasonText: '原文', proposals: [{ segVersionId: 'p1', state: 'SUBMITTED', boundaryEnds: [2] }] } as never
       return [] as never
     })
     vi.mocked(api.post).mockRejectedValue(new Error('response lost'))

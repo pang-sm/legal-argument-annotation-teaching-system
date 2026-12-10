@@ -116,6 +116,19 @@ export interface ProposalSummary {
   boundaryEnds: number[]
 }
 
+export interface SegmentationComparison {
+  taskId: string
+  documentRevisionId: string
+  scopeId: string
+  scopeStartCp: number
+  scopeEndCp: number
+  scopeHash: string
+  guideVersionId: string
+  reasonText: string
+  proposals: ProposalSummary[]
+  confirmed: { segVersionId: string; boundaryEnds: number[]; proposalIds: string[] } | null
+}
+
 export interface ArgumentArg {
   segmentId?: string | null
   relationId?: string | null
@@ -372,6 +385,8 @@ export interface AttemptView {
   relationNodes: TrainingRelation[]
   roots: string[]
   snapshotId?: string | null
+  answerKeyId?: string | null
+  answerVersion?: number | null
   correct?: number | null
   comparable?: number | null
 }
@@ -384,12 +399,17 @@ export interface FeedbackView {
   correct?: boolean | null
   difference: string
   guideRef: string
+  answerKeyId: string
+  answerVersion: number
 }
 
 export interface SummaryRow {
   learnerId: string
   displayName: string
   state: string
+  answerKeyId?: string | null
+  answerVersion?: number | null
+  differences: FeedbackView[]
   correct?: number | null
   comparable?: number | null
 }
@@ -399,6 +419,8 @@ export interface SummaryView {
   activityName: string
   memberCount: number
   submittedCount: number
+  historicalSubmittedCount: number
+  formerRows: SummaryRow[]
   rows: SummaryRow[]
   note: string
 }

@@ -9,6 +9,7 @@ import type {
   MetricView,
   ProposalSummary,
   ReviewIssue,
+  SegmentationComparison,
   RuleSet,
   SegmentView,
   TaskView
@@ -18,7 +19,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import StatusBanner from '@/components/StatusBanner.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
-import { cpLength, punctuationPositions, sliceCp } from '@/utils/codepoints'
+import { punctuationPositions } from '@/utils/codepoints'
 
 const route = useRoute()
 const taskId = String(route.params.id)
@@ -35,7 +36,9 @@ const comparison = ref<ComparisonResult | null>(null)
 const segments = ref<UnifiedSegment[]>([])
 const reviews = ref<ReviewIssue[]>([])
 const ruleSet = ref<RuleSet | null>(null)
-const proposals = ref<ProposalSummary[]>([])
+const segmentationComparison = ref<SegmentationComparison | null>(null)
+const proposals = computed(() => segmentationComparison.value?.proposals ?? [])
+const manualBoundary = ref<number | null>(null)
 const definitions = ref<MetricDefinition[]>([])
 const tab = ref<Tab>('element')
 const busy = ref(false)
@@ -93,19 +96,37 @@ const relationDiffs = computed(() => comparison.value?.differences?.[0]?.report.
 const comparisonPair = computed(() => comparison.value?.differences?.[0] ?? null)
 const primarySources = computed(() => draft.value?.submissions.slice(0, 2) ?? [])
 const selectedProposalSources = computed(() => submittedProposals.value.filter(p => selectedProposals.value.includes(p.segVersionId)))
-const proposalBoundaryPositions = computed(() => [...new Set(selectedProposalSources.value.flatMap(p => p.boundaryEnds))].sort((a, b) => a - b))
-// Only reconstruct text when returned frozen quotes cover a complete, contiguous range.
-// Before unification no adjudicator-readable endpoint supplies the reason text.
-const unifiedSourceText = computed(() => {
-  let end = 0
-  let text = ''
-  for (const segment of segments.value) {
-    if (segment.startCp !== end || cpLength(segment.quote) !== segment.endCp - segment.startCp) return null
-    text += segment.quote
-    end = segment.endCp
+const boundarySources = computed(() => {
+  const sources = new Map<number, Set<string>>()
+  for (const proposal of selectedProposalSources.value) {
+    for (const end of proposal.boundaryEnds) {
+      if (!sources.has(end)) sources.set(end, new Set())
+      sources.get(end)!.add(proposal.segVersionId)
+    }
   }
-  return segments.value.length ? text : null
+  return sources
 })
+const proposalBoundaryPositions = computed(() => [...boundarySources.value.keys()].sort((a, b) => a - b))
+const sourceCodePoints = computed(() => Array.from(segmentationComparison.value?.reasonText ?? ''))
+function sourceQuote(start: number, end: number) {
+  return sourceCodePoints.value.slice(start, end).join('')
+}
+const draftEnds = computed(() => new Set(unifiedSpans.value.map(span => span.endCp)))
+const comparisonRuns = computed(() => {
+  const length = sourceCodePoints.value.length
+  const ends = new Set([...proposalBoundaryPositions.value, ...draftEnds.value, length])
+  let start = 0
+  return [...ends].filter(end => end > 0 && end <= length).sort((a, b) => a - b).map(end => {
+    const text = sourceQuote(start, end)
+    start = end
+    const votes = boundarySources.value.get(end)?.size ?? 0
+    const kind = votes === 0 ? '新增' : votes === selectedProposalSources.value.length ? '一致' : '分歧'
+    return { end, text, kind }
+  })
+})
+const canAddBoundary = computed(() => manualBoundary.value !== null && Number.isInteger(manualBoundary.value)
+  && manualBoundary.value > 0 && manualBoundary.value < sourceCodePoints.value.length
+  && !draftEnds.value.has(manualBoundary.value) && unifiedSpans.value.length > 0)
 const stageItems: { id: Tab; text: string }[] = [
   { id: 'segment', text: '① 统一切割' }, { id: 'element', text: '② 要素裁定' },
   { id: 'relation', text: '③ 关系裁定' }, { id: 'graph', text: '④ 图示与最终确认' }, { id: 'review', text: '⑤ 专家复核' }
@@ -142,8 +163,9 @@ function elementSourceText(segmentId: string) {
 
 function boundaryDescription(position: number) {
   const sources = selectedProposalSources.value
-  const cutting = sources.filter(p => p.boundaryEnds.includes(position)).map(p => p.ownerName)
-  const uncut = sources.filter(p => !p.boundaryEnds.includes(position)).map(p => p.ownerName)
+  const votes = boundarySources.value.get(position)
+  const cutting = sources.filter(p => votes?.has(p.segVersionId)).map(p => p.ownerName)
+  const uncut = sources.filter(p => !votes?.has(p.segVersionId)).map(p => p.ownerName)
   if (!sources.length) return '尚未选择提案'
   if (!cutting.length) return `裁定草案新增边界：所选 ${sources.length} 份提案均未在此切分`
   return !uncut.length ? `所选 ${sources.length} 份提案边界一致` : `边界分歧：${cutting.join('、') || '无提案'}切分；${uncut.join('、')}未切`
@@ -151,8 +173,8 @@ function boundaryDescription(position: number) {
 
 function splitOptions(index: number) {
   const span = unifiedSpans.value[index]
-  if (!span || unifiedSourceText.value === null) return []
-  return punctuationPositions(sliceCp(unifiedSourceText.value, span.startCp, span.endCp), '，。；！？：、,;!?\n')
+  if (!span) return []
+  return punctuationPositions(sourceQuote(span.startCp, span.endCp), '，。；！？：、,;!?\n')
     .map(position => span.startCp + position).filter(position => position > span.startCp && position < span.endCp)
 }
 
@@ -221,7 +243,7 @@ async function loadAll() {
   try {
     task.value = await api.get<TaskView>(`/tasks/${taskId}`)
     ruleSet.value = await api.get<RuleSet>(`/guides/${task.value.guideVersionId}`)
-    proposals.value = await api.get<ProposalSummary[]>(`/tasks/${taskId}/segmentation-proposals`)
+    restoreSegmentation(await api.get<SegmentationComparison>(`/tasks/${taskId}/segmentation-comparison`))
     definitions.value = await api.get<MetricDefinition[]>(`/tasks/${taskId}/metric-definitions`)
     reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
 
@@ -233,10 +255,6 @@ async function loadAll() {
       tab.value = 'segment'
     }
 
-    if (submittedProposals.value.length > 0 && selectedProposals.value.length === 0) {
-      selectedProposals.value = submittedProposals.value.map((proposal) => proposal.segVersionId)
-      seedSpansFromProposal(submittedProposals.value[0])
-    }
     if (!selectedDefinition.value && confirmedDefinitions.value.length > 0) {
       selectedDefinition.value = confirmedDefinitions.value[0].id
     }
@@ -248,10 +266,25 @@ async function loadAll() {
   }
 }
 
-function seedSpansFromProposal(proposal: ProposalSummary) {
+function restoreSegmentation(next: SegmentationComparison) {
+  const previous = segmentationComparison.value
+  segmentationComparison.value = next
+  const available = submittedProposals.value.map(p => p.segVersionId)
+  if (previous && previous.scopeId === next.scopeId && previous.guideVersionId === next.guideVersionId
+    && previous.confirmed?.segVersionId === next.confirmed?.segVersionId
+    && selectedProposals.value.every(id => available.includes(id))
+    && (previous.proposals.length > 0 || available.length === 0)) return
+
+  selectedProposals.value = next.confirmed ? [...next.confirmed.proposalIds] : available
+  setDraftBoundaries(next.confirmed?.boundaryEnds ?? submittedProposals.value[0]?.boundaryEnds ?? [])
+  metricRecord.value = null
+  pendingUnified = null
+}
+
+function setDraftBoundaries(ends: number[]) {
   const spans: { startCp: number; endCp: number }[] = []
   let start = 0
-  for (const end of proposal.boundaryEnds) {
+  for (const end of ends) {
     if (end > start) {
       spans.push({ startCp: start, endCp: end })
       start = end
@@ -266,6 +299,30 @@ function toggleProposal(id: string) {
   if (index >= 0) selectedProposals.value.splice(index, 1)
   else selectedProposals.value.push(id)
   metricRecord.value = null
+  if (index >= 0 && unifiedSpans.value.length) {
+    setDraftBoundaries([])
+    toastWarn('提案已移出来源，请从所选提案重新生成统一草案')
+  }
+}
+
+function toggleBoundary(position: number) {
+  if (!Number.isInteger(position) || position <= 0 || position >= sourceCodePoints.value.length) return
+  const index = unifiedSpans.value.findIndex(span => span.startCp < position && position <= span.endCp)
+  if (index < 0) return
+  const span = unifiedSpans.value[index]
+  if (span.endCp === position) {
+    mergeUnified(index)
+  } else {
+    unifiedSpans.value.splice(index, 1, { startCp: span.startCp, endCp: position }, { startCp: position, endCp: span.endCp })
+    splitPositions.value = {}
+  }
+}
+
+function addManualBoundary() {
+  if (canAddBoundary.value && manualBoundary.value !== null) {
+    toggleBoundary(manualBoundary.value)
+    manualBoundary.value = null
+  }
 }
 
 async function recordMetric() {
@@ -294,11 +351,9 @@ async function recordMetric() {
 }
 
 function splitUnified(index: number) {
-  const span = unifiedSpans.value[index]
   const position = Number(splitPositions.value[index])
   if (!splitOptions(index).includes(position)) return
-  unifiedSpans.value.splice(index, 1, { startCp: span.startCp, endCp: position }, { startCp: position, endCp: span.endCp })
-  splitPositions.value = {}
+  toggleBoundary(position)
 }
 
 function mergeUnified(index: number) {
@@ -577,6 +632,11 @@ onMounted(loadAll)
     <details class="adj-technical">
       <summary>任务与切割版本详情</summary>
       <p>任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
+      <template v-if="segmentationComparison">
+        <p>文书修订：<code>{{ segmentationComparison.documentRevisionId }}</code> · 理由范围：<code>{{ segmentationComparison.scopeId }}</code>
+          （文书码点 {{ segmentationComparison.scopeStartCp }}–{{ segmentationComparison.scopeEndCp }}）</p>
+        <p>理由范围哈希：<code>{{ segmentationComparison.scopeHash }}</code> · 指南版本：<code>{{ segmentationComparison.guideVersionId }}</code></p>
+      </template>
       <p>统一切割版本：<code>{{ draft?.segVersionId ?? '尚未确认' }}</code></p>
     </details>
 
@@ -608,7 +668,10 @@ onMounted(loadAll)
               <thead><tr><th>标注员</th><th>状态</th><th>片段数</th><th>边界终点（码点）</th><th>选择</th></tr></thead>
               <tbody>
                 <tr v-for="proposal in proposals" :key="proposal.segVersionId">
-                  <td><b>{{ proposal.ownerName }}</b></td>
+                  <td><b>{{ proposal.ownerName }}</b>
+                    <details><summary>提案来源</summary>账号 <code>{{ proposal.ownerId }}</code><br>
+                      提案 <code>{{ proposal.segVersionId }}</code> · 修订 {{ proposal.revision }}
+                    </details></td>
                   <td>
                     <span :class="proposal.state === 'SUBMITTED' ? 'chip chip-ok' : 'chip chip-wait'">
                       {{ proposal.state === 'SUBMITTED' ? '已提交' : '草稿' }}
@@ -637,7 +700,8 @@ onMounted(loadAll)
               :key="prop.segVersionId"
               type="button"
               class="btn-mini"
-              @click="seedSpansFromProposal(prop)"
+              :disabled="!selectedProposals.includes(prop.segVersionId)"
+              @click="setDraftBoundaries(prop.boundaryEnds)"
             >
               以 {{ prop.ownerName }}（提案 {{ idx + 1 }}）生成统一草案
             </button>
@@ -701,33 +765,45 @@ onMounted(loadAll)
           <span class="note">共 {{ unifiedSpans.length }} 个片段</span>
         </div>
         <div v-if="unifiedSpans.length === 0" class="empty">先选择提案生成统一草案，再按四项原则逐段调整边界。</div>
-        <p v-if="unifiedSourceText === null" class="alert alert-warn" data-testid="source-unavailable">
-          当前裁定接口未提供统一前的理由原文；提案仅返回码点边界，无法核对语义或精确拆分。请依据原文核对提案，勿仅凭数字确认；已有统一版本后可显示服务端片段原文。
-        </p>
-        <details v-if="proposalBoundaryPositions.length" class="ref-box" data-testid="boundary-comparison" open>
-          <summary>所选提案边界对照（{{ selectedProposalSources.length }} 份真实提案）</summary>
-          <p v-for="position in proposalBoundaryPositions" :key="position"><b>码点 {{ position }}</b> · {{ boundaryDescription(position) }}</p>
-        </details>
+        <section data-testid="boundary-comparison">
+          <h3>裁判理由原文与边界</h3>
+          <p class="note">边界从理由首字符起按 Unicode 码点计数。已选择 {{ selectedProposalSources.length }} 份提案，点击原文中的边界可切换采纳状态。</p>
+          <p class="source-passage"><template v-for="run in comparisonRuns" :key="run.end"><span class="source-run">{{ run.text }}</span><button
+            v-if="run.end < sourceCodePoints.length" type="button" class="boundary-marker" :data-boundary="run.end"
+            :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="!unifiedSpans.length"
+            :aria-label="`码点 ${run.end} · ${boundaryDescription(run.end)} · ${draftEnds.has(run.end) ? '已采纳' : '未采纳'}`"
+            :title="boundaryDescription(run.end)" @click="toggleBoundary(run.end)"
+          >{{ run.kind }} {{ run.end }}{{ draftEnds.has(run.end) ? ' ✓' : '' }}</button></template></p>
+          <details v-if="proposalBoundaryPositions.length" class="ref-box">
+            <summary>查看所选提案的逐边界来源</summary>
+            <p v-for="position in proposalBoundaryPositions" :key="position"><b>码点 {{ position }}</b> · {{ boundaryDescription(position) }}</p>
+          </details>
+          <div v-if="unifiedSpans.length" class="row">
+            <label class="fld">新增边界码点
+              <input v-model.number="manualBoundary" type="number" min="1" :max="sourceCodePoints.length - 1" step="1" aria-label="新增边界码点">
+            </label>
+            <span v-if="canAddBoundary && manualBoundary !== null" class="note">{{ sourceQuote(Math.max(0, manualBoundary - 8), manualBoundary) }} ｜ {{ sourceQuote(manualBoundary, manualBoundary + 8) }}</span>
+            <button type="button" class="btn-mini" :disabled="!canAddBoundary" @click="addManualBoundary">添加边界</button>
+          </div>
+        </section>
         <div v-if="unifiedSpans.length" class="seg-list unified-list">
           <div v-for="(span, index) in unifiedSpans" :key="index" class="seg-item">
             <div class="si-head">
               <b>P{{ index + 1 }}</b>
               <span class="len">{{ span.startCp }}–{{ span.endCp }}（{{ span.endCp - span.startCp }} 码点）</span>
             </div>
-            <p v-if="unifiedSourceText !== null" class="unified-quote">{{ sliceCp(unifiedSourceText, span.startCp, span.endCp) }}</p>
+            <p class="unified-quote">{{ sourceQuote(span.startCp, span.endCp) }}</p>
             <p class="boundary-note">{{ boundaryDescription(span.endCp) }}</p>
             <div class="row tight">
               <button type="button" class="btn-mini" :disabled="index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
               <button type="button" class="btn-mini" :disabled="index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
-              <template v-if="unifiedSourceText !== null">
                 <label class="split-choice">P{{ index + 1 }} 精确拆分位置
                   <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="!splitOptions(index).length">
                     <option value="">{{ splitOptions(index).length ? '选择标点后的边界' : '本段无内部标点候选' }}</option>
-                    <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sliceCp(unifiedSourceText, Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
+                    <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sourceQuote(Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
                   </select>
                 </label>
                 <button type="button" class="btn-mini" :disabled="!splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
-              </template>
             </div>
           </div>
         </div>
@@ -1233,6 +1309,10 @@ onMounted(loadAll)
 .element-comparison .row-diff { border-left: 3px solid var(--warn); }
 .element-comparison .row.tight { align-items: stretch; flex-wrap: wrap; gap: 8px; }
 .element-comparison .relabel-select { width: 100%; margin-top: 4px; }
+.source-passage { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 2.2; }
+.boundary-marker { padding: 2px 6px; margin-inline: 3px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-2); background: var(--surface-2); cursor: pointer; }
+.boundary-marker.disputed { border-color: var(--warn); }
+.boundary-marker[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .unified-list { max-height: none; overflow: visible; }
 .unified-list .seg-item { padding: 20px 16px; border-bottom: 1px solid var(--line); }
 .unified-quote { font-size: 18px; line-height: 1.9; white-space: pre-wrap; margin: 12px 0; }

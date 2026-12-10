@@ -52,9 +52,9 @@ public class SegmentationRepository {
                 VERSION_MAPPER, taskId, ownerId).stream().findFirst();
     }
 
-    public List<SegmentationVersion> proposals(UUID taskId) {
+    public List<SegmentationVersion> submittedProposals(UUID taskId) {
         return jdbc.query("select * from segmentation_version where task_id = ? and kind = 'PROPOSAL' "
-                + "order by created_at", VERSION_MAPPER, taskId);
+                + "and state = 'SUBMITTED' order by created_at, id", VERSION_MAPPER, taskId);
     }
 
     public UUID insertProposal(UUID taskId, UUID scopeId, UUID ownerId, String contentHash) {
@@ -87,6 +87,11 @@ public class SegmentationRepository {
                 UUID.randomUUID(), segVersionId, ordinal, startCp, endCp, quote);
     }
 
+    public List<Integer> boundaryEnds(UUID segVersionId) {
+        return jdbc.queryForList("select end_cp from segment where seg_version_id = ? order by end_cp",
+                Integer.class, segVersionId);
+    }
+
     public List<Segment> segments(UUID segVersionId) {
         return jdbc.query("select * from segment where seg_version_id = ? order by ordinal",
                 SEGMENT_MAPPER, segVersionId);
@@ -108,7 +113,7 @@ public class SegmentationRepository {
     }
 
     public List<UUID> sources(UUID unifiedId) {
-        return jdbc.queryForList("select proposal_id from segmentation_source where unified_id = ?",
+        return jdbc.queryForList("select proposal_id from segmentation_source where unified_id = ? order by proposal_id",
                 UUID.class, unifiedId);
     }
 

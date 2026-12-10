@@ -40,6 +40,6 @@ public class ExportFailureRecorder {
             return;
         }
         CurrentUserHolder.get().ifPresent(user -> exports.insert(UUID.randomUUID(), taskId, snapshotId,
-                fmt, user.userId(), "FAILED", null, null, error.code()));
+                fmt, user.userId(), "FAILED", null, null, error.code(), false));
     }
 }

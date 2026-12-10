@@ -112,6 +112,7 @@ public class DemoDataInitializer implements ApplicationRunner {
     // ------------------------------------------------------------ 指南
 
     private void seedGuide() {
+        guides.lockActivation();
         if (guides.findActive().isPresent()) {
             return;
         }

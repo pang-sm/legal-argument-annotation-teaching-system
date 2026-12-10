@@ -58,7 +58,7 @@ public class AnnotationController {
     }
 
     @GetMapping("/snapshots")
-    public java.util.List<AnnotationService.SnapshotSummary> list(@PathVariable UUID taskId) {
+    public java.util.List<SnapshotReadPort.ArchiveEntry> list(@PathVariable UUID taskId) {
         return annotations.listSnapshots(taskId);
     }
 

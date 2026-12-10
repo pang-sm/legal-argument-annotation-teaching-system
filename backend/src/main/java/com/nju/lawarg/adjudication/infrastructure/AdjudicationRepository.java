@@ -79,6 +79,27 @@ public class AdjudicationRepository {
                 + "on conflict do nothing", finalSnapshotId, decisionId);
     }
 
+    /** Freeze the reviewed task issues and the decision log boundary under the task lock. */
+    public void recordFinalization(UUID taskId, UUID snapshotId, UUID actorId, UUID segmentVersion,
+                                   UUID currentFinalId) {
+        jdbc.update("""
+                insert into finalization_evidence
+                    (snapshot_id, task_id, finalized_by, last_decision_order, previous_snapshot_id, reviews)
+                select ?, ?, ?, coalesce((select max(decision_order) from adjudication_decision
+                           where task_id = ? and seg_version_id = ?), 0),
+                    coalesce(?::uuid, (select s.id from annotation_snapshot s
+                        join version_validity v on v.object_id = s.id and v.object_kind = 'ANNOTATION_SNAPSHOT'
+                        where s.task_id = ? and s.source_kind = 'FINAL' and v.state = 'VALID'
+                        order by v.event_order desc limit 1)),
+                    coalesce((select jsonb_agg(jsonb_build_object(
+                        'id', r.id, 'objectRef', r.object_ref, 'question', r.question, 'state', r.state,
+                        'opinion', r.opinion, 'confirmedPerson', r.confirmed_person, 'evidence', r.evidence,
+                        'recordedBy', r.recorded_by, 'resolvedAt', r.resolved_at)
+                        order by r.created_at, r.id) from review_issue r
+                        where r.task_id = ? and r.state = 'RESOLVED'), '[]'::jsonb)
+                """, snapshotId, taskId, actorId, taskId, segmentVersion, currentFinalId, taskId, taskId);
+    }
+
     // ------------------------------------------------------------ 裁定草稿
 
     public Optional<DraftRow> draft(UUID taskId) {

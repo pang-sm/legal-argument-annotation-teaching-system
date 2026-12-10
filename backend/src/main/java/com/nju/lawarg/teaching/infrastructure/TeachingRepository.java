@@ -6,7 +6,10 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,12 +37,15 @@ public class TeachingRepository {
                              String state, Instant updatedAt) {
     }
 
-    public record SnapshotRow(UUID id, UUID attemptId, UUID answerKeyId, String payload,
+    public record SnapshotRow(UUID id, UUID attemptId, UUID answerKeyId, Integer answerVersion, String payload,
                               String contentHash, Instant submittedAt) {
     }
 
-    public record FeedbackRow(UUID id, UUID trainingSnapshotId, UUID answerItemId, String actualValue,
+    public record FeedbackRow(String itemKey, String dimension, String expectedValue, String actualValue,
                               Boolean isCorrect, String difference, String guideRef) {
+    }
+
+    public record LearnerSubmission(UUID learnerId, boolean active, boolean submitted, SnapshotRow snapshot) {
     }
 
     private static final RowMapper<ActivityRow> ACTIVITY_MAPPER = (rs, i) -> new ActivityRow(
@@ -188,7 +194,7 @@ public class TeachingRepository {
     }
 
     public void publishAnswerKey(UUID answerKeyId) {
-        jdbc.update("update answer_key_version set state = 'PUBLISHED' where id = ?", answerKeyId);
+        jdbc.update("update answer_key_version set state = 'PUBLISHED' where id = ? and state <> 'PUBLISHED'", answerKeyId);
     }
 
     // ------------------------------------------------------------ 试标
@@ -244,22 +250,22 @@ public class TeachingRepository {
                 + "values (?, ?, ?, ?::jsonb, ?)", id, attemptId, answerKeyId, payload, hash);
     }
 
-    public List<SnapshotRow> snapshotsForAttempt(UUID attemptId) {
-        return jdbc.query("select * from training_snapshot where attempt_id = ? order by submitted_at desc",
-                (rs, i) -> new SnapshotRow(
-                        rs.getObject("id", UUID.class), rs.getObject("attempt_id", UUID.class),
-                        rs.getObject("answer_key_id", UUID.class), rs.getString("payload"),
-                        rs.getString("content_hash"), rs.getTimestamp("submitted_at").toInstant()),
-                attemptId);
+    private static final String SNAPSHOT_SELECT = """
+            select s.*, k.version_no from training_snapshot s
+            left join answer_key_version k on k.id = s.answer_key_id
+            """;
+    private static final RowMapper<SnapshotRow> SNAPSHOT_MAPPER = (rs, i) -> new SnapshotRow(
+            rs.getObject("id", UUID.class), rs.getObject("attempt_id", UUID.class),
+            rs.getObject("answer_key_id", UUID.class), rs.getObject("version_no", Integer.class),
+            rs.getString("payload"), rs.getString("content_hash"), rs.getTimestamp("submitted_at").toInstant());
+
+    public Optional<SnapshotRow> latestSnapshot(UUID attemptId) {
+        return jdbc.query(SNAPSHOT_SELECT + " where s.attempt_id = ? order by s.submitted_at desc, s.id limit 1",
+                SNAPSHOT_MAPPER, attemptId).stream().findFirst();
     }
 
     public Optional<SnapshotRow> findSnapshot(UUID id) {
-        return jdbc.query("select * from training_snapshot where id = ?",
-                (rs, i) -> new SnapshotRow(
-                        rs.getObject("id", UUID.class), rs.getObject("attempt_id", UUID.class),
-                        rs.getObject("answer_key_id", UUID.class), rs.getString("payload"),
-                        rs.getString("content_hash"), rs.getTimestamp("submitted_at").toInstant()),
-                id).stream().findFirst();
+        return jdbc.query(SNAPSHOT_SELECT + " where s.id = ?", SNAPSHOT_MAPPER, id).stream().findFirst();
     }
 
     public void insertFeedback(UUID id, UUID snapshotId, UUID itemId, String actualValue,
@@ -271,14 +277,52 @@ public class TeachingRepository {
                 """, id, snapshotId, itemId, actualValue, correct, difference, guideRef);
     }
 
+    private static final String FEEDBACK_SELECT = """
+            select s.id as snapshot_id, i.item_key, i.dimension, i.expected_value, f.actual_value,
+                   f.is_correct, f.difference, f.guide_ref
+            from training_feedback f
+            join training_snapshot s on s.id = f.training_snapshot_id
+            join answer_item i on i.id = f.answer_item_id and i.answer_key_id = s.answer_key_id
+            """;
+    private static final RowMapper<FeedbackRow> FEEDBACK_MAPPER = (rs, i) -> new FeedbackRow(
+            rs.getString("item_key"), rs.getString("dimension"), rs.getString("expected_value"),
+            rs.getString("actual_value"), (Boolean) rs.getObject("is_correct"),
+            rs.getString("difference"), rs.getString("guide_ref"));
+
     public List<FeedbackRow> feedback(UUID snapshotId) {
-        return jdbc.query("select * from training_feedback where training_snapshot_id = ?",
-                (rs, i) -> new FeedbackRow(
-                        rs.getObject("id", UUID.class), rs.getObject("training_snapshot_id", UUID.class),
-                        rs.getObject("answer_item_id", UUID.class), rs.getString("actual_value"),
-                        (Boolean) rs.getObject("is_correct"), rs.getString("difference"),
-                        rs.getString("guide_ref")),
-                snapshotId);
+        return jdbc.query(FEEDBACK_SELECT + " where s.id = ? order by i.item_key", FEEDBACK_MAPPER, snapshotId);
+    }
+
+    public Map<UUID, List<FeedbackRow>> activityFeedback(UUID activityId) {
+        return jdbc.query(FEEDBACK_SELECT + """
+                join training_attempt a on a.id = s.attempt_id
+                where a.activity_id = ? order by s.id, i.item_key
+                """, rs -> {
+            Map<UUID, List<FeedbackRow>> rows = new HashMap<>();
+            while (rs.next()) {
+                rows.computeIfAbsent(rs.getObject("snapshot_id", UUID.class), k -> new ArrayList<>())
+                        .add(FEEDBACK_MAPPER.mapRow(rs, rs.getRow()));
+            }
+            return rows;
+        }, activityId);
+    }
+
+    public List<LearnerSubmission> learnerSubmissions(UUID activityId) {
+        return jdbc.query("""
+                with roster as (
+                    select learner_id, bool_or(ended_at is null) as active, min(joined_at) as first_join
+                    from activity_member where activity_id = ? group by learner_id
+                )
+                select roster.learner_id, roster.active, a.state, s.*, k.version_no from roster
+                left join training_attempt a on a.activity_id = ? and a.learner_id = roster.learner_id
+                left join lateral (
+                    select * from training_snapshot where attempt_id = a.id order by submitted_at desc, id limit 1
+                ) s on true
+                left join answer_key_version k on k.id = s.answer_key_id
+                where roster.active or a.state = 'SUBMITTED' order by roster.first_join, roster.learner_id
+                """, (rs, i) -> new LearnerSubmission(rs.getObject("learner_id", UUID.class),
+                rs.getBoolean("active"), "SUBMITTED".equals(rs.getString("state")),
+                rs.getObject("id") == null ? null : SNAPSHOT_MAPPER.mapRow(rs, i)), activityId, activityId);
     }
 
     public int countAttempts(UUID activityId, String state) {

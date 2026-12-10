@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AdjudicationView from './AdjudicationView.vue'
 import { api } from '@/api/client'
+import type { SegmentationComparison } from '@/api/types'
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'task' } }) }))
 vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() }, errorMessage: (e: Error) => e.message }))
@@ -23,10 +24,13 @@ beforeEach(() => {
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'GF' }] } as never
     if (path.endsWith('/unified-segments')) return [{ segmentId: 's1', ordinal: 1, startCp: 0, endCp: 5, quote: '甲😀，乙。' }] as never
     if (path.endsWith('/adjudication-draft')) return { revision: 8, submissions: sources, elements: [], decisions: [], expressions: [], elementSources: {} } as never
-    if (path.endsWith('/segmentation-proposals')) return [
-      { segVersionId: 'p1', ownerName: '甲', state: 'SUBMITTED', boundaryEnds: [5], segmentCount: 1 },
-      { segVersionId: 'p2', ownerName: '乙', state: 'SUBMITTED', boundaryEnds: [3, 5], segmentCount: 2 }
-    ] as never
+    if (path.endsWith('/segmentation-comparison')) return {
+      taskId: 'task', scopeId: 'scope', guideVersionId: 'g', documentRevisionId: 'doc-rev',
+      scopeStartCp: 2, scopeEndCp: 7, reasonText: '甲😀，乙。', proposals: [
+        { segVersionId: 'p1', ownerId: 'u1', ownerName: '甲', state: 'SUBMITTED', revision: 3, boundaryEnds: [5], segmentCount: 1 },
+        { segVersionId: 'p2', ownerId: 'u2', ownerName: '乙', state: 'SUBMITTED', revision: 5, boundaryEnds: [3, 5], segmentCount: 2 }
+      ]
+    } as never
     return [] as never
   })
   vi.mocked(api.post).mockImplementation(async path => path.endsWith('/comparisons') ? {
@@ -37,10 +41,11 @@ beforeEach(() => {
 describe('裁定展示与来源追溯', () => {
   it('新增草案边界与来源分歧分开标识，不误报一致未切的来源', async () => {
     const originalGet = vi.mocked(api.get).getMockImplementation()!
-    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/segmentation-proposals') ? [
-      { segVersionId: 'p1', ownerName: '甲', state: 'SUBMITTED', boundaryEnds: [5], segmentCount: 1 },
-      { segVersionId: 'p2', ownerName: '乙', state: 'SUBMITTED', boundaryEnds: [5], segmentCount: 1 }
-    ] as never : await originalGet(path) as never)
+    vi.mocked(api.get).mockImplementation(async path => {
+      const result = await originalGet(path) as SegmentationComparison
+      if (path.endsWith('/segmentation-comparison')) result.proposals[1].boundaryEnds = [5]
+      return result as never
+    })
     const w = render()
     await flushPromises()
     await button(w, '统一切割').trigger('click')
@@ -111,14 +116,72 @@ describe('裁定展示与来源追溯', () => {
     w.unmount()
   })
 
-  it('shows real proposal boundary owners and an honest source gap before unified confirmation', async () => {
+  it('withholds the editor when its source cannot be loaded', async () => {
     unified = false
+    const originalGet = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.endsWith('/segmentation-comparison')) throw new Error('原文暂不可用')
+      return await originalGet(path) as never
+    })
     const w = render()
     await flushPromises()
-    expect(w.get('[data-testid="source-unavailable"]').text()).toContain('原文')
-    expect(w.get('[data-testid="boundary-comparison"]').text()).toContain('乙')
-    expect(w.find('select[aria-label="P1 精确拆分位置"]').exists()).toBe(false)
+    expect(w.get('[role="alert"]').text()).toContain('原文暂不可用')
+    expect(w.find('[data-testid="unified-editor"]').exists()).toBe(false)
     expect(vi.mocked(api.get).mock.calls.some(([path]) => path.endsWith('/segmentation-proposals/me'))).toBe(false)
+    w.unmount()
+  })
+
+  it('compares submitted boundaries on the bound original before unification and confirms an adjusted draft', async () => {
+    unified = false
+    const originalGet = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      const result = await originalGet(path) as SegmentationComparison
+      if (path.endsWith('/segmentation-comparison')) {
+        result.reasonText = '𠀀😀，乙。'
+        result.proposals[0].boundaryEnds = [1, 5]
+        result.proposals[1].boundaryEnds = [1, 3, 5]
+      }
+      return result as never
+    })
+    const w = render()
+    await flushPromises()
+    const original = w.get('[data-testid="boundary-comparison"]')
+    expect(original.findAll('.source-run').map(run => run.element.textContent).join('')).toBe('𠀀😀，乙。')
+    expect(original.get('[data-boundary="1"]').text()).toContain('一致')
+    const disputed = original.get('[data-boundary="3"]')
+    expect(disputed.text()).toContain('分歧')
+    expect(disputed.attributes('aria-label')).toContain('乙切分')
+    await disputed.trigger('click')
+    await w.get('input[aria-label="新增边界码点"]').setValue('2')
+    await button(w, '添加边界').trigger('click')
+    expect(w.findAll('.unified-quote').map(q => q.text())).toEqual(['𠀀', '😀', '，', '乙。'])
+    expect(w.text()).toContain('doc-rev')
+    expect(w.text()).toContain('p2')
+    await button(w, '确认统一切割').trigger('click')
+    expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({
+      proposalIds: ['p1', 'p2'], spans: [{ startCp: 0, endCp: 1 }, { startCp: 1, endCp: 2 }, { startCp: 2, endCp: 3 }, { startCp: 3, endCp: 5 }]
+    }))
+    w.unmount()
+  })
+
+  it('reloads the confirmed manual cuts and only their recorded source versions', async () => {
+    const originalGet = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      const result = await originalGet(path) as SegmentationComparison
+      if (path.endsWith('/segmentation-comparison')) {
+        return { ...result, confirmed: { segVersionId: 'unified-2', proposalIds: ['p2'], boundaryEnds: [2, 5] } } as never
+      }
+      return result as never
+    })
+    const w = render()
+    await flushPromises()
+    await button(w, '统一切割').trigger('click')
+    expect(w.findAll('.unified-quote').map(q => q.text())).toEqual(['甲😀', '，乙。'])
+    expect(w.get('[data-testid="boundary-comparison"]').text()).toContain('已选择 1 份提案')
+    await button(w, '确认统一切割').trigger('click')
+    expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({
+      proposalIds: ['p2'], spans: [{ startCp: 0, endCp: 2 }, { startCp: 2, endCp: 5 }]
+    }))
     w.unmount()
   })
 

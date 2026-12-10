@@ -254,12 +254,16 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--recover-state', type=Path)
+    parser.add_argument('--browser-url', help='Also exercise the Vue UI on this isolated server (Python Playwright)')
     args = parser.parse_args()
     actors = {name: Api(args.base_url, name) for name in ('admin', 'creator', 'annotator_a', 'annotator_b', 'adjudicator', 'student_a', 'student_b')}
     if args.recover_state:
         result = verify_recovery(actors, json.loads(args.recover_state.read_text(encoding='utf-8')))
     else:
         result = run_flows(actors)
+        if args.browser_url:
+            from verify_core_browser import verify
+            verify(args.browser_url, actors, result, create_task, finish)
         if args.benchmark:
             result['benchmark'] = benchmark(actors, result['guideId'])
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

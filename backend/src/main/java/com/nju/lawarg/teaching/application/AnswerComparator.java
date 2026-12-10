@@ -1,7 +1,6 @@
 package com.nju.lawarg.teaching.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.common.Json;
 import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
 import org.springframework.stereotype.Service;
@@ -55,12 +54,11 @@ public class AnswerComparator {
         int correctCount = 0;
         int comparable = 0;
         for (AnswerItemSpec spec : specs) {
-            if (!spec.enabled() || !Set.of("ELEMENT_LABEL", "RELATION_KEY", "RELATION_DIRECTION", "RELATION_MEMBER")
-                    .contains(spec.dimension())) {
+            JsonNode expected = Json.readTree(spec.expectedValue());
+            if (!spec.enabled() || !hasExpectedValue(spec.dimension(), expected)) {
                 continue;
             }
             comparable++;
-            JsonNode expected = Json.readTree(spec.expectedValue());
             String expectedText = expectedText(spec.dimension(), expected);
             String actualText;
             boolean ok;
@@ -73,10 +71,11 @@ public class AnswerComparator {
                     difference = ok ? "与标准标注一致" : "实际类型与标准结果不同";
                 }
                 case "RELATION_KEY", "RELATION_DIRECTION" -> {
-                    String key = expected.hasNonNull("canonicalKey") ? expected.get("canonicalKey").asText()
-                            : expectedText;
-                    ok = canonicalKeys.contains(key);
-                    actualText = ok ? key : "（未建立该关系）";
+                    ok = canonicalKeys.contains(expectedText);
+                    actualText = ok ? expectedText : String.join("；", canonicalKeys);
+                    if (actualText.isEmpty()) {
+                        actualText = "（未建立该关系）";
+                    }
                     difference = ok ? "关系结构一致" : "缺少该关系或方向/参数不同";
                 }
                 case "RELATION_MEMBER" -> {
@@ -102,7 +101,17 @@ public class AnswerComparator {
         return new Outcome(outcomes, comparable, correctCount);
     }
 
-    private static String expectedText(String dimension, JsonNode expected) {
+    static boolean hasExpectedValue(String dimension, JsonNode expected) {
+        return switch (dimension) {
+            case "ELEMENT_LABEL" -> !expected.path("labelCode").asText("").isBlank();
+            case "RELATION_KEY", "RELATION_DIRECTION" -> !expected.path("canonicalKey").asText("").isBlank();
+            case "RELATION_MEMBER" -> !expected.path("kind").asText("").isBlank()
+                    && !expected.path("members").asText("").isBlank();
+            default -> false;
+        };
+    }
+
+    static String expectedText(String dimension, JsonNode expected) {
         if ("ELEMENT_LABEL".equals(dimension)) {
             return expected.path("labelCode").asText();
         }

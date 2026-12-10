@@ -1,6 +1,7 @@
 package com.nju.lawarg.common.port;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -14,4 +15,6 @@ public interface UserDirectoryPort {
     Optional<UserSummary> find(UUID userId);
 
     List<UserSummary> findAll();
+
+    Map<UUID, String> displayNames(Set<UUID> userIds);
 }

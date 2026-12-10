@@ -19,6 +19,9 @@ public interface SnapshotReadPort {
     record RelationItem(String nodeId, String kind, List<ArgumentItem> args) {
     }
 
+    record ArchiveEntry(String snapshotId, String ownerId, String ownerName, String sourceKind,
+                        String submittedAt, String contentHash, boolean valid) {}
+
     record SnapshotView(
             UUID snapshotId,
             UUID taskId,

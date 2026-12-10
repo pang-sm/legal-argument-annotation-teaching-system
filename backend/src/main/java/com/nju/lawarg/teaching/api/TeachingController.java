@@ -5,7 +5,9 @@ import com.nju.lawarg.common.ErrorCodes;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.teaching.application.TeachingService;
 import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -51,6 +53,11 @@ public class TeachingController {
 
     public TeachingController(TeachingService teaching) {
         this.teaching = teaching;
+    }
+
+    @ModelAttribute
+    public void preventCachingPrivateTeachingData(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "private, no-store");
     }
 
     @PostMapping("/activities")

@@ -12,6 +12,11 @@ public interface ScopeReadPort {
         }
     }
 
+    record ScopeEvidence(ScopeView scope, UUID revisionId, int revisionNo, String textHash, String sourceUri,
+                         java.time.Instant confirmedAt, com.fasterxml.jackson.databind.JsonNode caseMetadata) {}
+
+    ScopeEvidence evidence(UUID scopeId);
+
     ScopeView scope(UUID scopeId);
 
     ScopeView teachingSource(UUID scopeId, UUID teacherId);

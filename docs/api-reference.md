@@ -63,7 +63,8 @@
 | GET | `/tasks/{id}/segmentation-proposals/me` | 本人提案 + 理由原文 + ETag |
 | PUT | `/tasks/{id}/segmentation-proposals/me` | 保存提案（If-Match） |
 | POST | `/tasks/{id}/segmentation-proposals/submit` | 提交提案（幂等） |
-| GET | `/tasks/{id}/segmentation-proposals` | 全部提案（裁定者） |
+| GET | `/tasks/{id}/segmentation-comparison` | 指定裁定者只读。返回任务绑定的文书修订、理由范围及哈希、指南、理由原文和已提交提案来源。范围起止相对文书修订，提案边界相对理由首字符，均为 Unicode 码点 |
+| GET | `/tasks/{id}/segmentation-proposals` | 当前任务已提交提案（指定裁定者） |
 | GET | `/tasks/{id}/metric-definitions` | 指标口径列表 |
 | POST | `/tasks/{id}/metrics` | 登记一致性结果（服务端按已确认口径重算） |
 | GET | `/tasks/{id}/metrics` | 一致性记录 |
@@ -78,7 +79,7 @@
 | GET | `/tasks/{id}/drafts/me` | 本人草稿 + 片段 + 表达式 + 图示 + 警告 |
 | PUT | `/tasks/{id}/drafts/me` | 保存草稿（If-Match） |
 | POST | `/tasks/{id}/submissions` | 提交独立结果（幂等） |
-| GET | `/tasks/{id}/snapshots` | 可选快照（本人 / 裁定者全部 / 最终版） |
+| GET | `/tasks/{id}/snapshots` | 指定裁定者可见所有切割版本的成果归档。其他任务成员仅可见当前有效最终版，当前标注员也可见本人提交 |
 | GET | `/tasks/{id}/snapshots/{snapshotId}` | 快照内容 |
 
 ## 裁定
@@ -105,24 +106,26 @@
 | PATCH | `/activities/{id}/members` | 成员增删 |
 | POST | `/activities/{id}/answer-keys` | 创建答案版本 |
 | POST | `/activities/{id}/answer-keys/{keyId}/publish` | 发布答案版本 |
-| GET | `/activities/{id}/answer-keys/current` | 当前答案（仅教师） |
-| GET | `/activities/{id}/attempts/me` | 本人试标 |
-| PUT | `/activities/{id}/attempts/me` | 保存试标草稿（If-Match） |
+| GET | `/activities/{id}/answer-keys/current` | 本活动负责教师的答案配置入口 |
+| GET | `/activities/{id}/attempts/me` | 本人试标；已交卷时含提交快照与当次绑定的答案版本 |
+| PUT | `/activities/{id}/attempts/me` | 保存本人试标草稿，请求体携带 `expectedRevision` |
 | POST | `/activities/{id}/attempts/submit` | 提交试标（幂等） |
-| GET | `/training-snapshots/{id}/feedback` | 本人或本活动教师的逐项反馈 |
-| GET | `/activities/{id}/summary` | 教师汇总 |
+| GET | `/training-snapshots/{id}/feedback` | 已交快照本人或本活动负责教师可读。逐题返回 `expected`、`actual`、`correct`、`difference`、`guideRef`、`answerKeyId` 和 `answerVersion` |
+| GET | `/activities/{id}/summary` | 本活动负责教师可读。`rows`、`submittedCount` 对应当前成员，`formerRows` 保留已离组提交，`historicalSubmittedCount` 为累计已交人数 |
 | POST/GET | `/activities/{id}/notes` | 疑难题与校准建议 |
 
 ## 导出与文件
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/tasks/{id}/results/{snapshotId}` | 结构化结果 + SVG + 图示 + 警告 |
-| GET | `/tasks/{id}/results/{snapshotId}/json` | 纯 JSON |
-| GET | `/tasks/{id}/results/{snapshotId}/svg` | 纯 SVG（无关系时 422 NO_GRAPH） |
+| GET | `/tasks/{id}/results/{snapshotId}` | 按快照查阅结构化结果、SVG、图示、有效性和版本溯源，包含历史快照 |
+| GET | `/tasks/{id}/results/{snapshotId}/json` | 当前有效版本的 JSON，历史版本返回 409 STALE_RESULT |
+| GET | `/tasks/{id}/results/{snapshotId}/svg` | 当前有效版本的 SVG，历史版本返回 409 STALE_RESULT，无关系时返回 422 NO_GRAPH |
 | POST | `/tasks/{id}/exports` | 生成 JSON/SVG 文件并记录 |
-| GET | `/tasks/{id}/exports` | 导出记录 |
+| GET | `/tasks/{id}/exports` | 授权可见的导出记录，包含生成时间、快照、格式、请求人及文件摘要或错误 |
 | GET | `/files/{id}/download` | 受控下载（重新核对归属与有效性） |
+
+结构化成果的 `document`、`documentRevision`、`reasonScope`、`segmentation` 和 `guide` 对应所选快照的版本。最终版公开其采用的决定引用。指定裁定者还可查看统一切割绑定的提案、带独立快照来源的逐条决定及最终确认时已登记的专家复核。旧版仅返回实际留存的决定映射，缺失的复核绑定返回 `null`。`validity` 给出有效性事件、失效依据及有记录的直接替代版本。历史文件按原快照授权下载，含详细裁定来源的 JSON 文件另需当前指定裁定者资格。
 
 ## 错误码速查
 

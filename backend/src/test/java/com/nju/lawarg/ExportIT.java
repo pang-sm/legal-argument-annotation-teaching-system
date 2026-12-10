@@ -88,6 +88,148 @@ class ExportIT extends SupportFlows {
                 "/api/v1/files/" + svgFileId + "/download", byte[].class).getBody();
         String svg = new String(svgBytes, StandardCharsets.UTF_8);
         assertThat(svg).startsWith("<?xml").contains("<svg");
+        var exported = com.nju.lawarg.common.Json.readTree(json);
+        assertThat(exported.at("/provenance/decisions").toString()).contains(finalized.flow().snapshotA());
+        assertThat(svg).contains(exported.at("/documentRevision/revisionId").asText(),
+                exported.at("/reasonScope/scopeId").asText(), exported.at("/segmentation/segVersionId").asText(),
+                exported.at("/guide/versionId").asText(), finalized.finalSnapshotId(),
+                exported.at("/provenance/contentHash").asText());
+        assertThat(jsonExport.getBody().get("contentHash")).isEqualTo(com.nju.lawarg.common.Hashes.sha256(jsonBytes));
+        assertThat(svgExport.getBody().get("contentHash")).isEqualTo(com.nju.lawarg.common.Hashes.sha256(svgBytes));
+    }
+
+    @Test
+    void archivedFinalKeepsItsSourcesAndOnlyTheReplacementCanBeExported() {
+        Finalized first = finalizeFlow("archive");
+        Flow flow = first.flow();
+        String task = "/api/v1/tasks/" + flow.taskId();
+        String result = task + "/results/" + first.finalSnapshotId();
+        var actor = first.adjudicator();
+        var oldJson = api().post(actor, task + "/exports",
+                Map.of("snapshotId", first.finalSnapshotId(), "format", "JSON"), Map.class);
+        assertThat(oldJson.getStatusCode().value()).isEqualTo(201);
+
+        var reader = login(flow.world().annotatorBLogin());
+        assertThat(api().get(reader, "/api/v1/files/" + oldJson.getBody().get("fileId") + "/download", String.class)
+                .getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(reader, task + "/exports", List.class).getBody()).isEmpty();
+        var limited = api().get(reader, result, Map.class).getBody();
+        assertThat(com.nju.lawarg.common.Json.mapper().valueToTree(limited).at("/result/provenance/decisions").isMissingNode()).isTrue();
+
+        var review = api().post(actor, task + "/review-issues",
+                Map.of("objectRef", Map.of("segmentId", flow.segmentIds().get(0)), "question", "核对该命题"), Map.class);
+        var opinion = api().post(actor, "/api/v1/review-issues/" + review.getBody().get("id") + "/opinion",
+                Map.of("opinion", "保留原标注", "confirmedPerson", "测试专家", "evidence", "测试复核记录"), Map.class);
+        assertThat(opinion.getStatusCode().is2xxSuccessful()).isTrue();
+        // 再次人工最终确认，即使尚无结构改动，也只能保留一个当前最终版本。
+        var next = finalizeTask(actor, flow.taskId(), revision(adjudicationDraft(actor, flow.taskId())), true);
+        assertThat(next.getStatusCode().is2xxSuccessful()).isTrue();
+        String replacement = String.valueOf(next.getBody().get("finalSnapshotId"));
+        assertThat(replacement).isNotEqualTo(first.finalSnapshotId());
+
+        var old = api().get(actor, result, Map.class).getBody();
+        assertThat(old.get("valid")).isEqualTo(false);
+        var history = com.nju.lawarg.common.Json.mapper().valueToTree(old.get("result"));
+        assertThat(history.at("/validity/replacementSnapshotId").asText()).isEqualTo(replacement);
+        assertThat(history.at("/validity/reasonCode").asText()).isEqualTo("FINAL_REPLACED");
+        assertThat(history.at("/provenance/reviews").size()).isZero();
+        assertThat(history.at("/reasonScope/scopeId").asText()).isEqualTo(flow.world().scopeId().toString());
+        assertThat(history.at("/documentRevision/revisionId").asText()).isNotBlank();
+        assertThat(history.at("/document/documentId").asText()).isNotBlank();
+        assertThat(history.at("/document/caseMetadata").isObject()).isTrue();
+        assertThat(history.at("/segmentation/contentHash").asText()).hasSize(64);
+        var proposals = history.at("/segmentation/proposalSources");
+        assertThat(proposals.size()).isEqualTo(2);
+        assertThat(proposals.toString()).contains(flow.proposalA(), flow.proposalB(), flow.world().guideId().toString());
+        assertThat(proposals.get(0).path("contentHash").asText()).hasSize(64);
+        assertThat(history.at("/provenance/finalizedBy").asText()).isEqualTo(flow.world().adjudicatorId().toString());
+        assertThat(history.at("/provenance/decisions").toString())
+                .contains(flow.snapshotA(), flow.relationNodeA(), flow.world().annotatorAId().toString(), "CONFIRM_GRAPH")
+                .doesNotContain(flow.snapshotB());
+        var latest = api().get(actor, task + "/results/" + replacement, Map.class).getBody();
+        var evidence = com.nju.lawarg.common.Json.mapper().valueToTree(latest.get("result"));
+        assertThat(evidence.at("/provenance/reviews/0/confirmedPerson").asText()).isEqualTo("测试专家");
+        assertThat(evidence.at("/provenance/previousFinalSnapshotId").asText()).isEqualTo(first.finalSnapshotId());
+        assertThat(api().get(actor, task + "/snapshots", List.class).getBody().toString())
+                .contains(first.finalSnapshotId(), replacement);
+        assertThat(api().get(login(flow.world().annotatorBLogin()), task + "/snapshots", List.class)
+                .getBody().toString()).doesNotContain(flow.snapshotA());
+        for (String format : List.of("JSON", "SVG")) {
+            assertThat(api().post(actor, task + "/exports", Map.of("snapshotId", first.finalSnapshotId(), "format", format),
+                    Map.class).getStatusCode().value()).isEqualTo(409);
+        }
+        assertThat(api().get(actor, result + "/svg", String.class).getStatusCode().value()).isEqualTo(409);
+        assertThat(api().get(actor, result + "/json", String.class).getStatusCode().value()).isEqualTo(409);
+        byte[] bytes = api().get(actor, "/api/v1/files/" + oldJson.getBody().get("fileId") + "/download", byte[].class).getBody();
+        assertThat(new String(bytes, StandardCharsets.UTF_8)).contains(flow.snapshotA()).doesNotContain(replacement, "测试专家");
+        List<Map<String, Object>> records = api().get(actor, task + "/exports", List.class).getBody();
+        assertThat(records).allSatisfy(r -> {
+            assertThat(r.get("snapshotId")).isEqualTo(first.finalSnapshotId());
+            assertThat(String.valueOf(r.get("createdAt"))).isNotBlank();
+            if ("FAILED".equals(r.get("state"))) assertThat(r.get("fileId")).isNull();
+        });
+    }
+
+    @Test
+    void newlyAssignedAnnotatorCannotReadPriorFinalAfterSegmentationChanges() {
+        Finalized first = finalizeFlow("history-scope");
+        Flow flow = first.flow();
+        String task = "/api/v1/tasks/" + flow.taskId();
+        var actor = first.adjudicator();
+        var exported = api().post(actor, task + "/exports",
+                Map.of("snapshotId", first.finalSnapshotId(), "format", "SVG"), Map.class);
+        assertThat(exported.getStatusCode().value()).isEqualTo(201);
+        var proposals = List.of(flow.proposalA(), flow.proposalB());
+        var metric = recordMetric(actor, flow.taskId(), flow.definitionId(), proposals);
+        var next = confirmUnified(actor, flow.taskId(), proposals, spans(10, 40, 60),
+                UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(next.getStatusCode().value()).as(String.valueOf(next.getBody())).isEqualTo(200);
+        String newcomer = uniqueLogin("history-new");
+        UUID newcomerId = fixtures.user(newcomer, "ANNOTATOR");
+        var changed = api().patch(login(flow.world().creatorLogin()), task + "/members",
+                Map.of("annotatorIds", List.of(flow.world().annotatorAId(), newcomerId)), Void.class);
+        assertThat(changed.getStatusCode().is2xxSuccessful()).isTrue();
+
+        var reader = login(newcomer);
+        assertThat(api().get(reader, task + "/snapshots", List.class).getBody()).isEmpty();
+        assertThat(api().get(reader, task + "/exports", List.class).getBody()).isEmpty();
+        for (String path : List.of("/snapshots/", "/results/")) {
+            assertThat(api().get(reader, task + path + first.finalSnapshotId(), Map.class)
+                    .getStatusCode().value()).isEqualTo(404);
+        }
+        String file = "/api/v1/files/" + exported.getBody().get("fileId") + "/download";
+        assertThat(api().get(reader, file, String.class).getStatusCode().value()).isEqualTo(404);
+        assertThat(api().get(actor, file, String.class).getStatusCode().value()).isEqualTo(200);
+        var old = api().get(actor, task + "/results/" + first.finalSnapshotId(), Map.class).getBody();
+        assertThat(com.nju.lawarg.common.Json.mapper().valueToTree(old).at("/result/validity/basisId").asText())
+                .isEqualTo(next.getBody().get("unifiedId"));
+        var mine = api().get(login(flow.world().annotatorALogin()), task + "/snapshots", List.class).getBody();
+        assertThat(mine.toString()).contains(flow.snapshotA()).doesNotContain(first.finalSnapshotId(), flow.snapshotB());
+    }
+
+    @Test
+    void legacyFinalShowsOnlyStoredMappingsAndDoesNotReconstructMissingReviews() {
+        Finalized current = finalizeFlow("legacy-archive");
+        UUID historical = UUID.randomUUID();
+        jdbc.update("""
+                insert into annotation_snapshot (id, task_id, source_kind, seg_version_id, guide_version_id, content_hash)
+                select ?, task_id, 'FINAL', seg_version_id, guide_version_id, content_hash from annotation_snapshot where id = ?
+                """, historical, UUID.fromString(current.finalSnapshotId()));
+        jdbc.update("""
+                insert into final_snapshot_decision (final_snapshot_id, decision_id)
+                select ?, decision_id from final_snapshot_decision where final_snapshot_id = ?
+                """, historical, UUID.fromString(current.finalSnapshotId()));
+        var reply = api().get(current.adjudicator(), "/api/v1/tasks/" + current.flow().taskId()
+                + "/results/" + historical, Map.class);
+        assertThat(reply.getStatusCode().is2xxSuccessful()).isTrue();
+        var result = com.nju.lawarg.common.Json.mapper().valueToTree(reply.getBody());
+        assertThat(result.path("valid").asBoolean()).isFalse();
+        var evidence = result.at("/result/provenance");
+        assertThat(evidence.path("historyCaptured").asBoolean()).isFalse();
+        assertThat(evidence.path("reviews").isNull()).isTrue();
+        assertThat(evidence.path("decisions").size()).isEqualTo(4);
+        assertThat(evidence.path("finalizedBy").isNull()).isTrue();
+        assertThat(result.at("/result/validity/replacementSnapshotId").isNull()).isTrue();
     }
 
     @Test

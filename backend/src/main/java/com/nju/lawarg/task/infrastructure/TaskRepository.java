@@ -79,7 +79,8 @@ public class TaskRepository {
 
     public void setFinalSnapshot(UUID taskId, UUID currentFinalId) {
         jdbc.update("update annotation_task set current_final_id = ?, "
-                        + "demo_state = case when ?::uuid is null and demo_state = 'PUBLISHED' then 'PREPARING' else demo_state end, "
+                        + "demo_state = case when current_final_id is not null and current_final_id is distinct from ?::uuid "
+                        + "and demo_state in ('PUBLISHED', 'IN_REVIEW') then 'PREPARING' else demo_state end, "
                         + "revision = revision + 1, updated_at = now() where id = ?",
                 currentFinalId, currentFinalId, taskId);
     }

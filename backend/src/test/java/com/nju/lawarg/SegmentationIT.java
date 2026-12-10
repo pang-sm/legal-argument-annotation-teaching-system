@@ -46,6 +46,80 @@ class SegmentationIT extends AbstractFlowIT {
     }
 
     @Test
+    void comparisonRequiresBothCurrentAdjudicatorRoleAndAssignment() {
+        World world = world("seg-access");
+        UUID id = UUID.fromString(createFormalTask(world, "切割对照权限").get("id").toString());
+        String path = "/api/v1/tasks/" + id + "/segmentation-comparison";
+        String outsider = uniqueLogin("outside-adj");
+        fixtures.user(outsider, "ADJUDICATOR");
+        for (String actor : List.of(outsider, world.creatorLogin(), world.annotatorALogin())) {
+            var denied = api().get(login(actor), path, Map.class);
+            assertThat(denied.getStatusCode().value()).isEqualTo(403);
+            assertThat(denied.getBody()).doesNotContainKeys("reasonText", "proposals");
+        }
+        assertThat(api().get(null, path, Map.class).getStatusCode().value()).isEqualTo(401);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void comparisonReadsFrozenRangeAndOnlySubmittedProposalVersions() {
+        String reason = "𠀀甲，😀乙。";
+        World world = worldWithText("seg-src", "头" + reason + "尾");
+        UUID revision = jdbc.queryForObject("select document_revision_id from reason_scope where id=?",
+                UUID.class, world.scopeId());
+        UUID scope = UUID.randomUUID();
+        jdbc.update("insert into reason_scope(id, document_revision_id, start_cp, end_cp, confirmed_by, scope_hash) "
+                        + "values (?, ?, 1, 7, ?, ?)", scope, revision, world.creatorId(),
+                com.nju.lawarg.common.Hashes.sha256(reason));
+        var task = api().post(login(world.creatorLogin()), "/api/v1/tasks", Map.of(
+                "name", "切割对照版本", "kind", "FORMAL", "scopeId", scope, "guideVersionId", world.guideId(),
+                "annotatorIds", List.of(world.annotatorAId(), world.annotatorBId()),
+                "adjudicatorId", world.adjudicatorId()), Map.class);
+        assertThat(task.getStatusCode().value()).isEqualTo(201);
+        UUID id = UUID.fromString(task.getBody().get("id").toString());
+        String path = "/api/v1/tasks/" + id;
+        Map<String, Object> a = saveProposal(world.annotatorALogin(), id, spans(3, 6), 0);
+        Map<String, Object> b = saveProposal(world.annotatorBLogin(), id, spans(3, 6), 0);
+        assertThat(submitProposal(world.annotatorALogin(), id, 1).getStatusCode().value()).isEqualTo(200);
+        TestApi.Session reader = login(world.adjudicatorLogin());
+        var response = api().get(reader, path + "/segmentation-comparison", Map.class);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        var body = (Map<String, Object>) response.getBody();
+        assertThat(body).containsEntry("taskId", id.toString()).containsEntry("reasonText", reason)
+                .containsEntry("scopeId", scope.toString()).containsEntry("documentRevisionId", revision.toString())
+                .containsEntry("scopeStartCp", 1).containsEntry("scopeEndCp", 7)
+                .containsEntry("guideVersionId", world.guideId().toString());
+        var proposals = (List<Map<String, Object>>) body.get("proposals");
+        assertThat(proposals).singleElement().satisfies(source -> assertThat(source)
+                .containsEntry("segVersionId", a.get("segVersionId")).containsEntry("ownerId", world.annotatorAId().toString())
+                .containsEntry("revision", 2).containsEntry("boundaryEnds", List.of(3, 6)));
+        assertThat(api().get(reader, path + "/segmentation-proposals", List.class).getBody()).hasSize(1);
+        assertThat(api().get(reader, path + "/segmentation-proposals/me", Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(login(world.annotatorALogin()), path + "/segmentation-proposals", Map.class)
+                .getStatusCode().value()).isEqualTo(403);
+
+        assertThat(submitProposal(world.annotatorBLogin(), id, 1).getStatusCode().value()).isEqualTo(200);
+        List<String> sources = List.of(a.get("segVersionId").toString(), b.get("segVersionId").toString());
+        UUID definition = newMetricDefinition();
+        confirmMetricDefinition(fixtures.user(uniqueLogin("seg-admin"), "ADMIN"), definition);
+        var metric = recordMetric(reader, id, definition, sources);
+        assertThat(metric.getStatusCode().value()).isEqualTo(200);
+        var confirmed = confirmUnified(reader, id, sources, spans(1, 3, 4, 6),
+                UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(confirmed.getStatusCode().value()).isEqualTo(200);
+        List<Map<String, Object>> segments = api().get(reader, path + "/unified-segments", List.class).getBody();
+        assertThat(segments).extracting(segment -> segment.get("quote")).containsExactly("𠀀", "甲，", "😀", "乙。");
+        assertThat(jdbc.queryForList("select proposal_id::text from segmentation_source where unified_id=?",
+                String.class, UUID.fromString(confirmed.getBody().get("unifiedId").toString())))
+                .containsExactlyInAnyOrderElementsOf(sources);
+        var reloaded = api().get(reader, path + "/segmentation-comparison", Map.class).getBody();
+        var bound = (Map<String, Object>) reloaded.get("confirmed");
+        assertThat(bound).containsEntry("segVersionId", confirmed.getBody().get("unifiedId"))
+                .containsEntry("boundaryEnds", List.of(1, 3, 4, 6));
+        assertThat((List<String>) bound.get("proposalIds")).containsExactlyInAnyOrderElementsOf(sources);
+    }
+
+    @Test
     void consistencyExactlyEightyPercentIsRejected() {
         // A 的边界 {0,25,50,100}；B 的边界 {0,25,50,75,100} → |交|=4 |并|=5 = 0.8
         Prepared p = prepare("thr80",

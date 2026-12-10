@@ -12,8 +12,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GuideReadinessIT extends AbstractFlowIT {
     private Map<String, Object> completeGuide() throws Exception {
@@ -28,6 +32,48 @@ class GuideReadinessIT extends AbstractFlowIT {
         String login = uniqueLogin("guide-admin");
         fixtures.user(login, "ADMIN");
         return login(login);
+    }
+
+    @Test
+    void databaseRejectsASecondActiveGuide() throws Exception {
+        var admin = admin();
+        UUID original = fixtures.guide(UUID.fromString(admin.userId()));
+        var draft = api().post(admin, "/api/v1/admin/guides", completeGuide(), Map.class);
+        UUID draftId = UUID.fromString(draft.getBody().get("id").toString());
+        assertThatThrownBy(() -> jdbc.update("update guide_version set state='ACTIVE' where id=?", draftId))
+                .isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+        assertThat(jdbc.queryForObject("select id from guide_version where state='ACTIVE'", UUID.class))
+                .isEqualTo(original);
+    }
+
+    @Test
+    void concurrentActivationsCommitAndLeaveOneActiveVersion() throws Exception {
+        var admin = admin();
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < 3; i++) {
+            var draft = api().post(admin, "/api/v1/admin/guides", completeGuide(), Map.class);
+            ids.add(draft.getBody().get("id").toString());
+        }
+        var ready = new CountDownLatch(ids.size());
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(ids.size())) {
+            var futures = ids.stream().map(id -> pool.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                return api().post(admin, "/api/v1/admin/guides/" + id + "/activate", Map.of(), Map.class);
+            })).toList();
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (var future : futures) {
+                assertThat(future.get(20, TimeUnit.SECONDS).getStatusCode().value()).isEqualTo(200);
+            }
+        }
+        assertThat(jdbc.queryForList("select id::text from guide_version where state='ACTIVE'", String.class))
+                .singleElement().isIn(ids);
+        for (var id : ids) {
+            assertThat(api().get(admin, "/api/v1/guides/" + id, Map.class).getBody().get("labels"))
+                    .asList().hasSize(15);
+        }
     }
 
     @Test

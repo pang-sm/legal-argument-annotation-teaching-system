@@ -62,7 +62,7 @@ public class TaskContextService implements TaskAccessPort, TaskContextPort {
                 task.guideVersionId(), task.createdBy(), task.activeSegId(), task.currentFinalId(),
                 scope.document().documentType(), scope.document().title(), scope.document().answerPublic(),
                 scope.revision().frozenText(), scope.scope().startCp(), scope.scope().endCp(),
-                scope.scope().scopeHash(), task.revision(), task.createdAt());
+                scope.scope().scopeHash(), task.revision(), task.createdAt(), scope.revision().id());
     }
 
     public AnnotationTask task(UUID taskId) {

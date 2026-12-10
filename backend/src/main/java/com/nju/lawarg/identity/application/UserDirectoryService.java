@@ -7,6 +7,7 @@ import com.nju.lawarg.identity.infrastructure.RoleGrantRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -34,6 +35,11 @@ public class UserDirectoryService implements UserDirectoryPort {
                 .map(a -> new UserSummary(a.id(), a.loginName(), a.displayName(),
                         rolesById.getOrDefault(a.id(), Set.of()), a.active()))
                 .toList();
+    }
+
+    @Override
+    public Map<UUID, String> displayNames(Set<UUID> userIds) {
+        return accounts.displayNames(userIds);
     }
 
     private UserSummary toSummary(UserAccount a) {

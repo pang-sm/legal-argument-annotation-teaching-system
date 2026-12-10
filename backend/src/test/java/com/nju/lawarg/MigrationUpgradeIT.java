@@ -55,6 +55,31 @@ class MigrationUpgradeIT {
     }
 
     @Test
+    void conflictingLegacyActiveGuidesRequireReviewAndKeepBothVersions() throws Exception {
+        String database = "guide_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = DriverManager.getConnection(TestDatabase.url(), "postgres", "");
+             var sql = connection.createStatement()) {
+            sql.execute("create database " + database);
+        }
+        String url = TestDatabase.url().replace("/postgres", "/" + database);
+        var migrations = Flyway.configure().dataSource(url, "postgres", "").target("4").load();
+        migrations.migrate();
+        try (var connection = DriverManager.getConnection(url, "postgres", "");
+             var sql = connection.createStatement()) {
+            sql.execute("""
+                    insert into guide_version(id,version_code,source_hash,state)
+                    select gen_random_uuid(), n::text, repeat('a',64), 'ACTIVE' from generate_series(1,2) n
+                    """);
+            assertThatThrownBy(() -> Flyway.configure().dataSource(url, "postgres", "").target("5").load().migrate())
+                    .hasStackTraceContaining("uq_guide_version_active");
+            try (var rows = sql.executeQuery("select count(*) from guide_version where state='ACTIVE'")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(2);
+            }
+        }
+    }
+
+    @Test
     void ambiguousLegacyValidityStopsUpgradeForExplicitReview() throws Exception {
         String schema = "ambiguous_" + UUID.randomUUID().toString().replace("-", "");
         flyway(schema, "1").migrate();

@@ -6,7 +6,7 @@ import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } f
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingLabelText, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
 
@@ -43,6 +43,14 @@ const filteredCandidates = computed(() => candidates.value.filter(user => `${use
 const selectedCandidateValid = computed(() => filteredCandidates.value.some(user => user.id === addMemberId.value))
 watch(filteredCandidates, () => { if (!selectedCandidateValid.value) addMemberId.value = '' })
 const questionCount = computed(() => Object.values(expected.value).filter(Boolean).length + relationQuestions.value.length)
+function sectionForLabel(code: string) {
+  const key = labelOptions.value.find(label => label.code === code)?.sectionKey
+  return ruleSet.value?.sections.find(section => section.sectionKey === key)
+}
+function guideReferenceText(reference: string) {
+  const section = teachingGuideSection(reference, ruleSet.value?.sections ?? [])
+  return section?.sectionKey === reference ? section.title : reference
+}
 function addRelationQuestion() {
   try {
     const key = canonicalTeachingRelation(relationKind.value, relationArgs.value)
@@ -59,6 +67,8 @@ async function loadAll() {
   error.value = ''
   summaryError.value = ''
   notesError.value = ''
+  answerKey.value = null
+  summary.value = null
   try {
     activity.value = await api.get<ActivityView>(`/activities/${activityId}`)
     ruleSet.value = await api.get<RuleSet>(`/guides/${activity.value.guideVersionId}`)
@@ -72,6 +82,8 @@ async function loadAll() {
       }
       candidates.value = await api.get('/directory/users?role=STUDENT')
     } else {
+      expected.value = {}
+      relationQuestions.value = []
       attempt.value = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
     }
   } catch (e) {
@@ -128,11 +140,16 @@ async function publishAnswerKey() {
   for (const segment of activity.value?.segments ?? []) {
     const code = expected.value[segment.key]
     if (!code) continue
+    const section = sectionForLabel(code)
+    if (!section) {
+      toastWarn(`绑定指南中找不到标签 ${code} 对应的章节，请核对指南。`)
+      return
+    }
     items.push({
       itemKey: segment.key,
       dimension: 'ELEMENT_LABEL',
       expectedValue: { labelCode: code },
-      guideSection: '§4.2',
+      guideSection: section.sectionKey,
       enabled: true
     })
   }
@@ -204,12 +221,12 @@ onMounted(loadAll)
   <div v-else-if="activity" class="teaching-view activity-view">
     <PageHeader
       :title="activity.name || '教学活动'"
-      :subtitle="`${activity.documentTitle || ''} · ${documentTypeLabel(activity.documentType)} · ${activity.answerPublished ? `标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
+      :subtitle="`${activity.documentTitle || ''} · ${documentTypeLabel(activity.documentType)} · ${activity.answerPublished ? `当前标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
       :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动', to: '/activities' }, { label: activity.name || '活动详情' }]"
     >
       <template #actions>
-        <span class="pill pill-role">成员 {{ activity.memberCount }}</span>
-        <span class="pill pill-ok">已提交 {{ activity.submittedCount }}</span>
+        <span class="pill pill-role">当前成员 {{ activity.memberCount }}</span>
+        <span class="pill pill-ok">累计已提交 {{ activity.submittedCount }}</span>
         <router-link v-if="!isTeacher" class="btn btn-primary sm" :to="`/attempt/${activityId}`">
           {{ attempt?.submitted ? '查看我的答案与反馈' : '进入独立试标' }}
         </router-link>
@@ -239,13 +256,13 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>活动成员</h2>
           <span class="spacer"></span>
-          <span class="note">{{ activity.members.length }} 人</span>
+          <span class="note">当前 {{ activity.memberCount }} 人 · 成员资格记录 {{ activity.members.length }} 条</span>
         </div>
         <div class="table-wrap">
           <table class="tbl">
             <thead><tr><th>学生</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
             <tbody>
-              <tr v-for="member in activity.members" :key="member.userId">
+              <tr v-for="(member, index) in activity.members" :key="`${member.userId}-${index}`">
                 <td><b>{{ member.displayName }}</b></td>
                 <td>{{ member.eligibility === 'STUDENT' ? '学生' : '培训标注员' }}</td>
                 <td>
@@ -288,22 +305,35 @@ onMounted(loadAll)
         <LoadError :error="summaryError" :stale="!!summary" :loading="busy" @retry="refreshSummary" />
         <div v-if="!summary" class="empty">加载中…</div>
         <template v-else>
-          <div class="table-wrap">
-            <table class="tbl">
-              <thead><tr><th>学生</th><th>提交状态</th><th class="num">正确项</th><th class="num">可比项</th></tr></thead>
-              <tbody>
-                <tr v-for="row in summary.rows" :key="row.learnerId">
-                  <td><b>{{ row.displayName }}</b></td>
-                  <td>
-                    <span :class="row.state === 'SUBMITTED' ? 'chip chip-ok' : 'chip chip-wait'">
-                      {{ row.state === 'SUBMITTED' ? '已提交' : '未提交' }}
-                    </span>
-                  </td>
-                  <td class="num">{{ row.state === 'SUBMITTED' ? row.correct ?? '—' : '—' }}</td>
-                  <td class="num">{{ row.state === 'SUBMITTED' ? row.comparable ?? '—' : '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <p>当前成员 {{ summary.memberCount }} 人，已提交 {{ summary.submittedCount }} 人。累计已提交 {{ summary.historicalSubmittedCount }} 人。</p>
+          <div v-for="group in [{ title: '当前成员', rows: summary.rows }, { title: '已移除成员的历史提交', rows: summary.formerRows ?? [] }]" :key="group.title">
+            <div v-if="group.rows.length" class="table-wrap">
+              <table class="tbl">
+                <caption>{{ group.title }}</caption>
+                <thead><tr><th>学生</th><th>提交状态</th><th>比对答案版本</th><th class="num">一致项</th><th class="num">可比项</th><th>分项差异</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in group.rows" :key="row.learnerId">
+                    <td><b>{{ row.displayName }}</b></td>
+                    <td><span :class="row.state === 'SUBMITTED' ? 'chip chip-ok' : 'chip chip-wait'">{{ row.state === 'SUBMITTED' ? '已提交' : '未提交' }}</span></td>
+                    <td>{{ row.answerVersion != null ? `v${row.answerVersion}` : '—' }}</td>
+                    <td class="num">{{ row.correct ?? '—' }}</td>
+                    <td class="num">{{ row.comparable ?? '—' }}</td>
+                    <td>
+                      <details v-if="row.differences?.length">
+                        <summary>{{ row.differences.length }} 项差异</summary>
+                        <section v-for="item in row.differences" :key="item.itemKey" class="mt-sm">
+                          <b>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</b>
+                          <p>作答：{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</p>
+                          <p>标准：{{ teachingAnswerText(item.expected, item.dimension, labelOptions) }}</p>
+                          <p>{{ item.difference }}<span v-if="item.guideRef"> · {{ guideReferenceText(item.guideRef) }}</span></p>
+                        </section>
+                      </details>
+                      <span v-else>{{ row.comparable ? '各项一致' : '—' }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
           <p class="note mt">{{ summary.note }}</p>
         </template>
@@ -326,7 +356,7 @@ onMounted(loadAll)
                   <td>{{ item.dimension === 'ELEMENT_LABEL' ? `片段 ${item.itemKey}` : `${item.dimension.startsWith('RELATION') ? '关系题' : '题目'} #${index + 1}` }}</td>
                   <td>{{ teachingDimension(item.dimension) }}</td>
                   <td>{{ teachingAnswerText(item.expectedValue, item.dimension, labelOptions) }}</td>
-                  <td>{{ item.guideSection }}</td>
+                  <td>{{ guideReferenceText(item.guideSection) }}</td>
                   <td>{{ item.enabled ? '参与比对' : '已停用' }}</td>
                 </tr>
               </tbody>
@@ -362,7 +392,7 @@ onMounted(loadAll)
           <div v-if="relationQuestions.length" class="question-list">
             <div v-for="(question, index) in relationQuestions" :key="question.key" class="adj-line"><strong>{{ readableTeachingRelation(question.key) }}</strong><span class="note">指南 {{ question.guideSection }}</span><button type="button" class="btn-mini btn-mini-danger" :aria-label="`移除关系题 ${index + 1}`" :disabled="busy" @click="relationQuestions.splice(index, 1)">移除题目</button></div>
           </div>
-          <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · 共 {{ questionCount }} 道题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 §4.2</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
+          <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · 共 {{ questionCount }} 道题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 {{ sectionForLabel(code)?.title ?? '未登记对应章节' }}</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
           <details v-if="relationQuestions.length" class="answer-technical"><summary>高级详情：关系规范键</summary><p v-for="question in relationQuestions" :key="question.key" class="mono">{{ question.key }}</p></details>
           <button type="button" class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
             生成并发布新答案版本
@@ -413,9 +443,13 @@ onMounted(loadAll)
           <dl class="kv">
             <dt>当前状态</dt>
             <dd>{{ attempt.submitted ? '已提交（快照已保存）' : '草稿未提交' }}</dd>
+            <template v-if="attempt.submitted">
+              <dt>本次答案版本</dt>
+              <dd>{{ attempt.answerVersion != null ? `v${attempt.answerVersion}` : '提交时无绑定答案版本' }}</dd>
+            </template>
             <dt>可比项</dt>
             <dd>{{ attempt.submitted ? attempt.comparable ?? '—' : '—' }}</dd>
-            <dt>正确项</dt>
+            <dt>一致项</dt>
             <dd>{{ attempt.submitted ? attempt.correct ?? '—' : '—' }}</dd>
           </dl>
           <div class="row mt">

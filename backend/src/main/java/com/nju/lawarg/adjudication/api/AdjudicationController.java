@@ -26,7 +26,7 @@ public class AdjudicationController {
     public record RevokeRequest(String reason, Long expectedRevision) {
     }
 
-    public record GraphConfirmRequest(String reason) {
+    public record GraphConfirmRequest(String reason, Long expectedRevision, UUID expectedSegVersionId) {
     }
 
     public record ReviewRequest(JsonNode objectRef, String question) {
@@ -73,7 +73,7 @@ public class AdjudicationController {
     @PostMapping("/tasks/{taskId}/graph-confirmation")
     public AdjudicationDraftView confirmGraph(@PathVariable UUID taskId,
                                               @RequestBody GraphConfirmRequest request) {
-        return adjudication.confirmGraph(taskId, request.reason());
+        return adjudication.confirmGraph(taskId, request.reason(), request.expectedRevision(), request.expectedSegVersionId());
     }
 
     @PostMapping("/tasks/{taskId}/review-issues")

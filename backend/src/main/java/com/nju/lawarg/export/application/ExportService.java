@@ -1,5 +1,7 @@
 package com.nju.lawarg.export.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.annotation.application.AnnotationService;
@@ -95,18 +97,7 @@ public class ExportService {
     public ResultBundle result(UUID taskId, UUID snapshotId) {
         CurrentUser user = CurrentUserHolder.require();
         TaskContext ctx = taskContext.context(taskId);
-        boolean publicDemo = "DEMO".equals(ctx.kind()) && "PUBLISHED".equals(ctx.demoState());
-        SnapshotReadPort.SnapshotView snapshot;
-        if (publicDemo) {
-            // 已发布的 DEMO 示范是对所有登录用户开放的教学材料，但只暴露最终版，不暴露个人草稿
-            snapshot = snapshots.load(taskId, snapshotId);
-            if (!"FINAL".equals(snapshot.sourceKind())) {
-                throw ApiException.notFound("示范任务只公开最终结果");
-            }
-        } else {
-            auth.requireTaskRead(taskId);
-            snapshot = annotations.getAuthorized(taskId, snapshotId);
-        }
+        SnapshotReadPort.SnapshotView snapshot = authorizedSnapshot(taskId, snapshotId, ctx);
         GuideRuleSet guide = guides.ruleSet(snapshot.guideVersionId());
 
         Map<String, String> labels = new LinkedHashMap<>();
@@ -132,7 +123,7 @@ public class ExportService {
                 "snapshotId", snapshot.snapshotId().toString(),
                 "guideVersionId", snapshot.guideVersionId().toString(),
                 "contentHash", snapshot.contentHash()));
-        boolean valid = snapshot.valid() && !"STALE".equals(currentValidity(taskId, snapshot));
+        boolean valid = validation.ok() && snapshot.valid() && !"STALE".equals(currentValidity(taskId, snapshot));
         return new ResultBundle(json, svg, graph, valid, validation.warnings());
     }
 
@@ -147,7 +138,7 @@ public class ExportService {
         }
         ResultBundle bundle = result(taskId, snapshotId);
         if (!bundle.valid()) {
-            throw ApiException.conflict("STALE_RESULT", "该结果已失效（切割版本已更换），不能作为当前成果导出");
+            throw ApiException.conflict(ErrorCodes.STALE_RESULT, "该结果已失效（切割版本已更换），不能作为当前成果导出");
         }
         byte[] bytes;
         String contentType;
@@ -163,7 +154,7 @@ public class ExportService {
             extension = "json";
         } else {
             if (bundle.svg() == null || bundle.svg().isBlank()) {
-                throw ApiException.unprocessable("NO_GRAPH", "当前结果没有关系结构，无法导出 SVG");
+                throw ApiException.unprocessable(ErrorCodes.NO_GRAPH, "当前结果没有关系结构，无法导出 SVG");
             }
             bytes = bundle.svg().getBytes(StandardCharsets.UTF_8);
             contentType = "image/svg+xml";
@@ -186,7 +177,8 @@ public class ExportService {
         if (!"SUCCESS".equals(record.state())) {
             throw ApiException.notFound("文件不存在");
         }
-        auth.requireTaskRead(record.taskId());
+        // Download must enforce the same snapshot-level policy as the result endpoint.
+        authorizedSnapshot(record.taskId(), record.snapshotId(), taskContext.context(record.taskId()));
         return files.meta(fileId);
     }
 
@@ -199,6 +191,14 @@ public class ExportService {
         auth.requireTaskRead(taskId);
         List<ExportRecordView> out = new ArrayList<>();
         for (var r : exports.listForTask(taskId)) {
+            try {
+                annotations.getAuthorized(taskId, r.snapshotId());
+            } catch (ApiException ex) {
+                if (ex.status().value() == 404 || ex.status().value() == 403) {
+                    continue;
+                }
+                throw ex;
+            }
             out.add(new ExportRecordView(r.id().toString(), r.format(), r.state(),
                     r.snapshotId().toString(), String.valueOf(r.fileId()), r.contentHash(),
                     r.errorCode(), ""));
@@ -207,6 +207,18 @@ public class ExportService {
     }
 
     // ------------------------------------------------------------ 组装
+
+    private SnapshotReadPort.SnapshotView authorizedSnapshot(UUID taskId, UUID snapshotId, TaskContext ctx) {
+        auth.requireAuthenticated();
+        if ("DEMO".equals(ctx.kind()) && "PUBLISHED".equals(ctx.demoState())
+                && snapshotId.equals(ctx.currentFinalId())) {
+            var snapshot = snapshots.load(taskId, snapshotId);
+            if ("FINAL".equals(snapshot.sourceKind()) && snapshot.valid()) {
+                return snapshot;
+            }
+        }
+        return annotations.getAuthorized(taskId, snapshotId);
+    }
 
     private ArgumentPayload toPayload(SnapshotReadPort.SnapshotView snapshot) {
         List<ArgumentPayload.ElementInput> elements = new ArrayList<>();

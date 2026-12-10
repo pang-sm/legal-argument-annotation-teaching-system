@@ -1,135 +1,94 @@
-﻿# 启动系统。
-#
-#   .\scripts\start.ps1                 # 自动选择：Docker 可用则一键启动，否则本地模式
-#   .\scripts\start.ps1 -Mode docker    # 强制 Docker Compose
-#   .\scripts\start.ps1 -Mode local     # 本机 PostgreSQL + 本地后端与前端开发服务器
-#
-param(
-    [ValidateSet('auto', 'docker', 'local')]
-    [string]$Mode = 'auto'
-)
-
+﻿# 从项目 .env 启动；失败返回非零，后台日志保存在 .tools/logs。
+param([ValidateSet('auto', 'docker', 'local')][string]$Mode = 'auto', [int]$HealthTimeout = 90)
 . "$PSScriptRoot\common.ps1"
-
 Ensure-DotEnv
-
-# 读取 .env 到当前进程环境
-$envFile = Join-Path $Root '.env'
-if (Test-Path $envFile) {
-    Get-Content $envFile | ForEach-Object {
-        $line = $_.Trim()
-        if ($line -and -not $line.StartsWith('#') -and $line.Contains('=')) {
-            $parts = $line.Split('=', 2)
-            [Environment]::SetEnvironmentVariable($parts[0].Trim(), $parts[1].Trim(), 'Process')
-        }
-    }
-}
-
+Import-LawargEnvironment
+if ($Mode -eq 'auto') { $Mode = if (Assert-Docker) { 'docker' } else { 'local' } }
 $webPort = if ($env:LAWARG_WEB_PORT) { $env:LAWARG_WEB_PORT } else { '8080' }
-
-if ($Mode -eq 'auto') {
-    $dockerReady = Assert-Docker
-    $Mode = if ($dockerReady) { 'docker' } else { 'local' }
-    Write-Ok "启动模式：$Mode"
-}
-
-function Wait-Health([string]$Url, [int]$Seconds = 90) {
-    for ($i = 0; $i -lt $Seconds; $i++) {
-        try {
-            $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
-            if ($response.StatusCode -eq 200) { return $true }
-        } catch { }
-        Start-Sleep -Seconds 1
-    }
-    return $false
-}
-
+$backendPort = if ($env:LAWARG_PORT) { $env:LAWARG_PORT } else { '8080' }
+$frontendPort = if ($env:LAWARG_FRONTEND_PORT) { $env:LAWARG_FRONTEND_PORT } else { '5173' }
 if ($Mode -eq 'docker') {
-    if (-not (Assert-Docker)) {
-        Write-Err 'Docker 守护进程不可用。请启动 Docker Desktop，或使用 -Mode local。'
-        exit 1
-    }
-    Write-Step '构建并启动容器（首次构建需要下载依赖，可能数分钟）'
-    & docker compose up -d --build
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err 'docker compose 启动失败，请查看上方日志。'
-        exit 1
-    }
-    Write-Step '等待后端健康检查'
-    if (Wait-Health 'http://localhost:8081/api/v1/health') {
-        Write-Ok '后端已就绪'
-    } else {
-        Write-Warn2 '后端健康检查超时，请运行 docker compose logs backend 查看原因'
-    }
-    Write-Step '系统已启动'
-    Write-Host "    访问地址： http://localhost:$webPort" -ForegroundColor Green
-    Write-Host "    演示账号： admin / creator / annotator_a / annotator_b / adjudicator / student_a / student_b"
-    $seedPassword = if ($env:LAWARG_SEED_PASSWORD) { $env:LAWARG_SEED_PASSWORD } else { 'demo1234' }
-    Write-Host "    演示口令： $seedPassword（仅本地演示）"
-    Write-Host "    停止服务： .\scripts\stop.ps1"
+    if (-not (Assert-Docker)) { throw 'Docker 不可用。请启动 Docker Desktop，或配置 PostgreSQL 后使用 -Mode local。' }
+    Push-Location $Root
+    try {
+        & docker compose up -d --build
+        if ($LASTEXITCODE -ne 0) { throw 'Docker Compose 构建或启动失败，请检查上方日志。' }
+        $debugPort = if ($env:LAWARG_BACKEND_DEBUG_PORT) { $env:LAWARG_BACKEND_DEBUG_PORT } else { '8081' }
+        if (-not (Wait-LawargHealth "http://localhost:$debugPort/api/v1/health" $HealthTimeout)) {
+            throw '后端或数据库健康检查超时。请运行 docker compose logs backend db；容器保留以便排障。'
+        }
+        if (-not (Wait-LawargHealth "http://localhost:$webPort/api/v1/health" $HealthTimeout)) {
+            throw '前端代理健康检查超时。请运行 docker compose logs frontend。'
+        }
+    } finally { Pop-Location }
+    Write-Ok "系统已启动：http://localhost:$webPort"
     exit 0
 }
-
-# ---------------------------------------------------------------- 本地模式
 Assert-Java21
 Assert-Node
-$mvn = Ensure-Maven
-
-$dbHost = 'localhost'
-if ($env:LAWARG_DB_URL -match '//([^:/]+)') { $dbHost = $Matches[1] }
-Write-Step "检查数据库 $dbHost"
-
-$dockerAvailable = Assert-Docker
-$dbRunning = $false
-try {
-    $tcp = New-Object System.Net.Sockets.TcpClient
-    $dbPort = if ($env:LAWARG_DB_PORT) { [int]$env:LAWARG_DB_PORT } else { 5432 }
-    $tcp.Connect($dbHost, $dbPort)
-    $dbRunning = $tcp.Connected
-    $tcp.Close()
-} catch { $dbRunning = $false }
-
-if (-not $dbRunning) {
-    if ($dockerAvailable) {
-        Write-Step '仅启动 PostgreSQL 容器'
-        & docker compose up -d db
-        if ($LASTEXITCODE -ne 0) { Write-Err '数据库启动失败'; exit 1 }
-        Start-Sleep -Seconds 5
-    } else {
-        Write-Err "无法连接数据库 $dbHost。请先安装 PostgreSQL 16 并创建数据库，或启动 Docker Desktop。"
-        exit 1
-    }
-} else {
-    Write-Ok '数据库端口可连接'
+Assert-Npm
+$manifestPath = Join-Path $ToolsDir 'processes.json'
+if (Test-Path -LiteralPath $manifestPath) {
+    $running = @(Read-LawargProcessRecords $manifestPath | Where-Object { Test-LawargOwnedProcess $_ })
+    if ($running.Count) { throw '本项目已有登记的本地进程；请先运行 stop.ps1 -Mode local。' }
 }
-
+foreach ($port in @($backendPort, $frontendPort)) {
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, [int]$port)
+    try { $listener.Start() } catch { throw "端口 $port 已被占用，请修改 .env 或先停止对应服务。" }
+    finally { $listener.Stop() }
+}
+if ($backendPort -eq $frontendPort) { throw '后端和前端端口必须不同。' }
+$dbUrl = if ($env:LAWARG_DB_URL) { $env:LAWARG_DB_URL } else {
+    $dbName = if ($env:LAWARG_DB_NAME) { $env:LAWARG_DB_NAME } else { 'lawarg' }
+    $dbPort = if ($env:LAWARG_DB_PORT) { $env:LAWARG_DB_PORT } else { '5432' }
+    "jdbc:postgresql://localhost:$dbPort/$dbName"
+}
+try { $dbUri = [Uri]($dbUrl -replace '^jdbc:', '') } catch { throw 'LAWARG_DB_URL 不是有效的 PostgreSQL JDBC URL。' }
+$connectPort = if ($dbUri.Port -gt 0) { $dbUri.Port } else { 5432 }
+$tcp = New-Object Net.Sockets.TcpClient
+try {
+    $connect = $tcp.ConnectAsync($dbUri.Host, $connectPort)
+    if (-not $connect.Wait(3000) -or -not $tcp.Connected) { throw 'unavailable' }
+} catch {
+    throw "无法连接 PostgreSQL $($dbUri.Host):$connectPort。请先创建数据库与账号；Docker 模式可自动初始化数据库。"
+} finally { $tcp.Dispose() }
+$env:LAWARG_DB_URL = $dbUrl
+$env:LAWARG_BACKEND_URL = "http://localhost:$backendPort"
+$storageDir = if ($env:LAWARG_STORAGE_DIR) { $env:LAWARG_STORAGE_DIR } else { './data/storage' }
+if (-not [IO.Path]::IsPathRooted($storageDir)) { $storageDir = Join-Path $BackendDir $storageDir }
+$env:LAWARG_STORAGE_DIR = [IO.Path]::GetFullPath($storageDir)
+$mvn = Ensure-Maven
 Write-Step '构建后端'
 Push-Location $BackendDir
 try {
-    if ($mvn -eq 'mvn') { & mvn -B -q -DskipTests package }
-    else { & $mvn -B -q -DskipTests package }
-    if ($LASTEXITCODE -ne 0) { Write-Err '后端构建失败'; exit 1 }
+    & $mvn -B -q -DskipTests package
+    if ($LASTEXITCODE -ne 0) { throw '后端构建失败，未启动服务。' }
 } finally { Pop-Location }
-
-Write-Step '启动后端（新窗口）'
-$jar = Get-ChildItem (Join-Path $BackendDir 'target\law-argument-annotation-*.jar') | Select-Object -First 1
-if (-not $jar) { Write-Err '未找到后端 jar'; exit 1 }
-$backendArgs = @(
-    '-jar', $jar.FullName
-)
-$backend = Start-Process -FilePath 'java' -ArgumentList $backendArgs -WorkingDirectory $BackendDir -PassThru -WindowStyle Minimized
-Write-Ok "后端进程 PID $($backend.Id)"
-
-if (-not (Wait-Health 'http://localhost:8080/api/v1/health')) {
-    Write-Warn2 '后端健康检查超时，请查看后端窗口日志'
+if (-not (Test-Path -LiteralPath (Join-Path $FrontendDir 'node_modules'))) {
+    Push-Location $FrontendDir
+    try {
+        & npm ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw '前端 npm ci 失败，未启动服务。' }
+    } finally { Pop-Location }
 }
-
-Write-Step '启动前端开发服务器（新窗口）'
-$frontend = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'npm run dev' -WorkingDirectory $FrontendDir -PassThru
-Write-Ok "前端进程 PID $($frontend.Id)"
-
-Write-Step '系统已启动'
-$frontendPort = if ($env:LAWARG_FRONTEND_PORT) { $env:LAWARG_FRONTEND_PORT } else { '5173' }
-Write-Host "    前端地址： http://localhost:$frontendPort" -ForegroundColor Green
-Write-Host "    后端地址： http://localhost:8080/api/v1/health"
-Write-Host "    停止服务： .\scripts\stop.ps1"
+$logDir = Join-Path $ToolsDir 'logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+try {
+    $jar = Get-ChildItem -LiteralPath (Join-Path $BackendDir 'target') -Filter 'law-argument-annotation-*.jar' | Select-Object -First 1
+    if (-not $jar) { throw '未找到后端 JAR。' }
+    $backend = Start-Process -FilePath 'java' -ArgumentList @('-jar', ('"' + $jar.FullName + '"')) -WorkingDirectory $BackendDir -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir 'backend.out.log') -RedirectStandardError (Join-Path $logDir 'backend.err.log')
+    Save-LawargProcess $backend 'backend'
+    if (-not (Wait-LawargHealth "http://localhost:$backendPort/api/v1/health" $HealthTimeout)) {
+        throw "后端健康检查失败。请查看 $logDir\backend.*.log（检查数据库认证与 Flyway）。"
+    }
+    $frontend = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /s /c "npm.cmd run dev -- --host 127.0.0.1 --strictPort"' -WorkingDirectory $FrontendDir -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir 'frontend.out.log') -RedirectStandardError (Join-Path $logDir 'frontend.err.log')
+    Save-LawargProcess $frontend 'frontend'
+    if (-not (Wait-LawargHealth "http://localhost:$frontendPort/api/v1/health" $HealthTimeout)) {
+        throw "前端及代理健康检查失败。请查看 $logDir\frontend.*.log。"
+    }
+} catch {
+    Stop-LawargLocalProcesses
+    throw
+}
+Write-Ok "系统已启动，前端：http://localhost:$frontendPort，后端：http://localhost:$backendPort"
+Write-Ok "停止命令：.\scripts\stop.ps1 -Mode local；日志：$logDir"

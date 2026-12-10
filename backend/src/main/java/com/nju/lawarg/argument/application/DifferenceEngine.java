@@ -66,8 +66,9 @@ public class DifferenceEngine {
         List<BoundaryDiff> boundaryDiffs = sameSeg || endsA == null || endsB == null
                 ? List.of() : compareBoundaries(endsA, endsB);
 
-        List<ElementDiff> elementDiffs = compareElements(a, b);
-        List<RelationDiff> relationDiffs = compareRelations(a, b);
+        // 不同切割的片段 ID 不可对齐；只能先比较边界，不能制造标签/关系缺失。
+        List<ElementDiff> elementDiffs = sameSeg ? compareElements(a, b) : List.of();
+        List<RelationDiff> relationDiffs = sameSeg ? compareRelations(a, b) : List.of();
         int total = boundaryDiffs.size() + elementDiffs.size() + relationDiffs.size();
         return new Report(sameSeg, String.valueOf(a.segVersionId()), String.valueOf(b.segVersionId()),
                 boundaryDiffs, elementDiffs, relationDiffs, total);
@@ -112,11 +113,11 @@ public class DifferenceEngine {
         Map<String, String> keysA = canonicalKeys(nodesA);
         Map<String, String> keysB = canonicalKeys(nodesB);
 
-        Map<String, String> byKeyA = new HashMap<>();
+        Map<String, String> byKeyA = new LinkedHashMap<>();
         for (var e : keysA.entrySet()) {
             byKeyA.putIfAbsent(e.getValue(), e.getKey());
         }
-        Map<String, String> byKeyB = new HashMap<>();
+        Map<String, String> byKeyB = new LinkedHashMap<>();
         for (var e : keysB.entrySet()) {
             byKeyB.putIfAbsent(e.getValue(), e.getKey());
         }
@@ -135,6 +136,7 @@ public class DifferenceEngine {
             String keyA = entry.getKey();
             String nodeA = entry.getValue();
             Optional<String> directionMatch = byKeyB.keySet().stream()
+                    .filter(k -> !matchedKeys.contains(k))
                     .filter(k -> sameKindUnordered(k, keyA))
                     .findFirst();
             if (directionMatch.isPresent()) {
@@ -143,6 +145,7 @@ public class DifferenceEngine {
                         keyA, directionMatch.get(), "关系方向相反或有序参数不同"));
             } else {
                 Optional<String> memberMatch = byKeyB.keySet().stream()
+                        .filter(k -> !matchedKeys.contains(k))
                         .filter(k -> sameKind(k, keyA))
                         .findFirst();
                 if (memberMatch.isPresent()) {

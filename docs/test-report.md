@@ -67,7 +67,8 @@ npm test
 | --- | --- |
 | IT-09 备份恢复演练 | 本版未提供备份/恢复脚本（见 known-gaps B-11） |
 | IT-10 规模矩阵与 P95 | 正式性能指标待确认（TBD-04） |
-| Docker Compose 全链路 | 验证机器上 Docker 守护进程未运行；Compose 配置已编写并通过静态检查，但未实际启动 |
+
+Docker Compose 全链路已在验证机器上实际启动并通过，见 §5.4。
 
 ## 4. 前端测试结果
 
@@ -109,7 +110,35 @@ npm test
 
 **结果：全部通过。** 唯一一次 4xx 为教师页面在尚未配置答案时探测 `answer-keys/current`，已改为仅在存在答案指针时请求。
 
-### 5.3 截图
+### 5.3 Docker Compose 部署验证
+
+在 Windows 11 + Docker Desktop（Docker 29.9.3）上实际执行：
+
+```powershell
+Copy-Item .env.example .env
+docker compose up -d --build
+```
+
+结果：
+
+| 服务 | 状态 |
+| --- | --- |
+| `lawarg-db`（postgres:16-alpine） | Up，healthcheck 通过 |
+| `lawarg-backend`（多阶段构建，JDK 21） | Up（healthy），Flyway 迁移成功 |
+| `lawarg-frontend`（Nginx 静态资源 + `/api` 反向代理） | Up |
+
+验证内容：
+
+- `http://localhost:8081/api/v1/health` → 200，`database: UP`；
+- `http://localhost:8080/` → 200，登录页正常渲染；
+- 通过 Nginx 代理访问 `/api/v1/health` → 200；
+- 管理员登录成功，用户列表 8 条；
+- 标注员登录后可见 2 个种子任务（T-FORMAL / T-DEMO），说明迁移与种子数据在容器内正确执行；
+- 浏览器控制台无异常，无未预期的 4xx/5xx 响应。
+
+验证中发现并修复：Compose 从全中文目录名推导项目名会失败（`project name must not be empty`），已在 `docker-compose.yml` 顶层显式声明 `name: lawarg`。
+
+### 5.4 截图
 
 端到端验证截图保存在验证机器的临时目录（未纳入交付）：登录页、标注工作台、裁定工作台、成果导出、DEMO 学习、学生反馈、教师汇总。
 
@@ -117,6 +146,7 @@ npm test
 
 - 后端 89 项、前端 17 项自动化测试全部通过；
 - 两条主业务流程在真实数据库与真实浏览器中走通；
-- 未验证项已明确列出：Docker Compose 实际启动、备份恢复、性能指标、打包脚本的完整执行（脚本已通过 PowerShell 语法解析）。
+- Docker Compose 三服务构建与健康检查已实际验证通过；
+- 未验证项：备份恢复演练、性能指标、打包脚本的完整执行（脚本已通过 PowerShell 语法解析）。
 
 后续修订建议见 [known-gaps.md](known-gaps.md)。

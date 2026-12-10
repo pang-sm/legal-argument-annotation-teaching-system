@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import org.springframework.stereotype.Component;
@@ -32,7 +34,7 @@ public class TxtDocumentParser implements DocumentParser {
                 text = decodeStrict(bytes, Charset.forName("GB18030"));
                 note = "TXT / GB18030（UTF-8 解码失败后回退）";
             } catch (CharacterCodingException e2) {
-                throw ApiException.unprocessable("DECODE_FAILED", "文本文件编码无法识别");
+                throw ApiException.unprocessable(ErrorCodes.DECODE_FAILED, "文本文件编码无法识别");
             }
         }
         if (text.startsWith("﻿")) {
@@ -40,7 +42,7 @@ public class TxtDocumentParser implements DocumentParser {
         }
         text = CodePoints.normalizeNewlines(text);
         if (text.isBlank()) {
-            throw ApiException.unprocessable("EMPTY_DOCUMENT", "文书正文为空");
+            throw ApiException.unprocessable(ErrorCodes.EMPTY_DOCUMENT, "文书正文为空");
         }
         return new ParsedText(text, note, List.of());
     }

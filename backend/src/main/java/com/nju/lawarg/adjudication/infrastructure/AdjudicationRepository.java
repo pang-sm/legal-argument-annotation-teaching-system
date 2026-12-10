@@ -70,7 +70,7 @@ public class AdjudicationRepository {
     }
 
     public List<AdjudicationDecision> decisions(UUID taskId) {
-        return jdbc.query("select * from adjudication_decision where task_id = ? order by created_at, id",
+        return jdbc.query("select * from adjudication_decision where task_id = ? order by decision_order",
                 DECISION_MAPPER, taskId);
     }
 

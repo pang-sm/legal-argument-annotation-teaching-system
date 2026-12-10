@@ -1,6 +1,7 @@
 package com.nju.lawarg.bootstrap;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,7 +21,7 @@ public class HealthController {
     }
 
     @GetMapping
-    public Map<String, Object> health() {
+    public ResponseEntity<Map<String, Object>> health() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", "UP");
         body.put("time", Instant.now().toString());
@@ -30,7 +31,8 @@ public class HealthController {
         } catch (RuntimeException e) {
             body.put("status", "DEGRADED");
             body.put("database", "DOWN");
+            return ResponseEntity.status(503).body(body);
         }
-        return body;
+        return ResponseEntity.ok(body);
     }
 }

@@ -63,22 +63,21 @@ public class TestFixtures {
                 .findFirst()
                 .map(GuideVersion::id)
                 .orElseGet(() -> {
-                    GuideVersion version = guides.register(adminId, "v1.2-test", "test-source",
-                            List.of(new GuideService.SectionInput("scope", "标注范围",
-                                            "裁判理由部分", null),
-                                    new GuideService.SectionInput("granularity", "颗粒度",
-                                            "以句号、分号为单位", null),
-                                    new GuideService.SectionInput("proposition", "命题类型",
-                                            "SF/GF/SM/GM", null),
-                                    new GuideService.SectionInput("relations", "关系",
-                                            "S/A/J/M/I", null)),
-                            List.of(new GuideService.LabelInput("SF", "SF", true, "proposition", "个别事实判断"),
-                                    new GuideService.LabelInput("GF", "GF", true, "proposition", "一般事实判断"),
-                                    new GuideService.LabelInput("SM", "SM", true, "proposition", "个别规范判断"),
-                                    new GuideService.LabelInput("SM-C", "SM", true, "proposition", "合同"),
-                                    new GuideService.LabelInput("GM-L", "GM", true, "proposition", "法律条文"),
-                                    new GuideService.LabelInput("GM-I", "GM", true, "proposition", "法律解释"),
-                                    new GuideService.LabelInput("IS", "IS", false, "scope", "争议焦点")));
+                    com.fasterxml.jackson.databind.JsonNode seed;
+                    try {
+                        seed = com.nju.lawarg.common.Json.readTree(new org.springframework.core.io.ClassPathResource(
+                                "seed/guide-v1.2.json").getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException("无法读取测试指南字典", e);
+                    }
+                    List<GuideService.SectionInput> sections = new java.util.ArrayList<>();
+                    seed.path("sections").forEach(s -> sections.add(new GuideService.SectionInput(
+                            s.path("sectionKey").asText(), s.path("title").asText(), s.path("body").asText(), null)));
+                    List<GuideService.LabelInput> labels = new java.util.ArrayList<>();
+                    seed.path("labels").forEach(l -> labels.add(new GuideService.LabelInput(
+                            l.path("code").asText(), l.path("baseType").asText(), l.path("proposition").asBoolean(),
+                            l.path("sectionKey").asText(), l.path("definition").asText())));
+                    GuideVersion version = guides.register(adminId, "v1.2-test", "test-source", sections, labels);
                     return guides.activate(adminId, version.id()).id();
                 });
     }

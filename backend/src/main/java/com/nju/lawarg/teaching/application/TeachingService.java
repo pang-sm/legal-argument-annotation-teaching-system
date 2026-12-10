@@ -1,8 +1,11 @@
 package com.nju.lawarg.teaching.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.argument.application.RelationValidator;
 import com.nju.lawarg.argument.application.ValidationResult;
+import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
@@ -82,10 +85,11 @@ public class TeachingService {
     private final TeachingRepository repository;
     private final RelationValidator validator;
     private final AnswerComparator comparator;
+    private final ReceiptRepository receipts;
 
     public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users,
                            ScopeReadPort scopes, GuideService guides, TeachingRepository repository,
-                           RelationValidator validator, AnswerComparator comparator) {
+                           RelationValidator validator, AnswerComparator comparator, ReceiptRepository receipts) {
         this.auth = auth;
         this.users = users;
         this.scopes = scopes;
@@ -93,6 +97,7 @@ public class TeachingService {
         this.repository = repository;
         this.validator = validator;
         this.comparator = comparator;
+        this.receipts = receipts;
     }
 
     // ------------------------------------------------------------ 活动
@@ -102,9 +107,9 @@ public class TeachingService {
                                List<UUID> memberIds) {
         CurrentUser teacher = auth.requireRole(com.nju.lawarg.identity.domain.RoleCode.TEACHER);
         if (name == null || name.isBlank()) {
-            throw ApiException.invalid("INVALID_ACTIVITY_NAME", "活动名称不能为空");
+            throw ApiException.invalid(ErrorCodes.INVALID_ACTIVITY_NAME, "活动名称不能为空");
         }
-        ScopeReadPort.ScopeView scope = scopes.scope(scopeId);
+        ScopeReadPort.ScopeView scope = scopes.teachingSource(scopeId, teacher.userId());
         GuideRuleSet guide = guides.ruleSet(guideVersionId);
         int length = CodePoints.length(scope.reasonText());
         List<PlanSegment> segments = validatePlan(plan, scope, length);
@@ -129,7 +134,7 @@ public class TeachingService {
             repository.activitiesByTeacher(user.userId()).forEach(a -> ids.add(a.id()));
         }
         repository.activitiesForLearner(user.userId()).forEach(a -> {
-            if (!ids.contains(a.id())) {
+            if (hasLearningEligibility(a.id(), user) && !ids.contains(a.id())) {
                 ids.add(a.id());
             }
         });
@@ -140,8 +145,8 @@ public class TeachingService {
         CurrentUser user = auth.requireAuthenticated();
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        boolean isTeacher = activity.teacherId().equals(user.userId());
-        boolean isMember = repository.activeMember(activityId, user.userId()).isPresent();
+        boolean isTeacher = activity.teacherId().equals(user.userId()) && user.roles().contains("TEACHER");
+        boolean isMember = hasLearningEligibility(activityId, user);
         if (!isTeacher && !isMember) {
             throw ApiException.notFound("教学活动不存在");
         }
@@ -192,9 +197,9 @@ public class TeachingService {
 
     private void addMemberInternal(UUID activityId, UUID userId) {
         UserDirectoryPort.UserSummary user = users.find(userId)
-                .orElseThrow(() -> ApiException.unprocessable("UNKNOWN_USER", "账号不存在"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.UNKNOWN_USER, "账号不存在"));
         if (!user.active()) {
-            throw ApiException.unprocessable("INACTIVE_USER", "账号已停用");
+            throw ApiException.unprocessable(ErrorCodes.INACTIVE_USER, "账号已停用");
         }
         String eligibility;
         if (user.roles().contains("STUDENT")) {
@@ -203,7 +208,7 @@ public class TeachingService {
             // 标注员参加试标需要显式的培训资格，由教师添加即为授予
             eligibility = "TRAINED_ANNOTATOR";
         } else {
-            throw ApiException.unprocessable("INELIGIBLE_LEARNER",
+            throw ApiException.unprocessable(ErrorCodes.INELIGIBLE_LEARNER,
                     user.displayName() + " 不具备学生身份或培训资格");
         }
         if (repository.activeMember(activityId, userId).isPresent()) {
@@ -223,7 +228,7 @@ public class TeachingService {
         CurrentUser teacher = CurrentUserHolder.require();
         TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
         if (items == null || items.isEmpty()) {
-            throw ApiException.unprocessable("EMPTY_ANSWER_KEY", "答案版本至少需要一个题目项");
+            throw ApiException.unprocessable(ErrorCodes.EMPTY_ANSWER_KEY, "答案版本至少需要一个题目项");
         }
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
         Set<String> keys = new java.util.LinkedHashSet<>();
@@ -237,14 +242,14 @@ public class TeachingService {
         java.util.Set<String> seen = new java.util.LinkedHashSet<>();
         for (AnswerItemInput item : items) {
             if (item.itemKey() == null || !seen.add(item.itemKey())) {
-                throw ApiException.unprocessable("DUPLICATE_ITEM", "题目键重复或为空");
+                throw ApiException.unprocessable(ErrorCodes.DUPLICATE_ITEM, "题目键重复或为空");
             }
             if (!List.of("ELEMENT_LABEL", "RELATION_KEY", "RELATION_DIRECTION", "RELATION_MEMBER",
                     "BOUNDARY").contains(item.dimension())) {
-                throw ApiException.unprocessable("INVALID_DIMENSION", "未知比较维度: " + item.dimension());
+                throw ApiException.unprocessable(ErrorCodes.INVALID_DIMENSION, "未知比较维度: " + item.dimension());
             }
             if ("ELEMENT_LABEL".equals(item.dimension()) && !keys.contains(item.itemKey())) {
-                throw ApiException.unprocessable("UNKNOWN_ITEM", "题目引用了不存在的片段键: " + item.itemKey());
+                throw ApiException.unprocessable(ErrorCodes.UNKNOWN_ITEM, "题目引用了不存在的片段键: " + item.itemKey());
             }
             repository.insertAnswerItem(new TeachingRepository.AnswerItemRow(UUID.randomUUID(), keyId,
                     item.itemKey(), item.dimension(), Json.write(item.expectedValue()),
@@ -262,7 +267,7 @@ public class TeachingService {
         var key = repository.findAnswerKey(answerKeyId)
                 .orElseThrow(() -> ApiException.notFound("答案版本不存在"));
         if (!key.activityId().equals(activityId)) {
-            throw ApiException.unprocessable("CROSS_ACTIVITY", "答案版本不属于本活动");
+            throw ApiException.unprocessable(ErrorCodes.CROSS_ACTIVITY, "答案版本不属于本活动");
         }
         repository.publishAnswerKey(answerKeyId);
         repository.setAnswerKey(activityId, answerKeyId);
@@ -320,6 +325,7 @@ public class TeachingService {
 
     @Transactional
     public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision) {
+        repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
@@ -329,10 +335,10 @@ public class TeachingService {
         var attempt = repository.lockAttempt(activityId, user.userId()).orElse(null);
         long currentRevision = attempt == null ? 0 : attempt.revision();
         if (expectedRevision != currentRevision) {
-            throw ApiException.stale("STALE_REVISION", "试标草稿已在其他终端更新", currentRevision);
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "试标草稿已在其他终端更新", currentRevision);
         }
         if (attempt != null && "SUBMITTED".equals(attempt.state())) {
-            throw ApiException.conflict("ATTEMPT_SUBMITTED", "已提交的试标不可再修改");
+            throw ApiException.conflict(ErrorCodes.ATTEMPT_SUBMITTED, "已提交的试标不可再修改");
         }
         String json = Json.write(payload);
         if (attempt == null) {
@@ -345,16 +351,29 @@ public class TeachingService {
 
     @Transactional
     public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId) {
+        repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         var attempt = repository.lockAttempt(activityId, user.userId())
-                .orElseThrow(() -> ApiException.unprocessable("NO_ATTEMPT", "尚未保存试标草稿"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ATTEMPT, "尚未保存试标草稿"));
+        if (operationId == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "提交必须携带 operationId");
+        }
+        String requestHash = Hashes.sha256("TEACHING_SUBMIT:" + revision);
+        var existing = receipts.find(user.userId(), "TEACHING", activityId, operationId);
+        if (!existing.isEmpty()) {
+            var receipt = existing.get(0);
+            if (!requestHash.equals(receipt.requestHash())) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的试标提交请求");
+            }
+            return Json.read(receipt.responseBody(), Map.class);
+        }
         if (attempt.revision() != revision) {
-            throw ApiException.stale("STALE_REVISION", "试标草稿已更新", attempt.revision());
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "试标草稿已更新", attempt.revision());
         }
         if ("SUBMITTED".equals(attempt.state())) {
-            return Map.of("attemptId", attempt.id().toString(), "state", "SUBMITTED");
+            throw ApiException.conflict(ErrorCodes.ATTEMPT_SUBMITTED, "已提交的试标不能使用新操作编号重复提交");
         }
         TeachingAttemptPayload payload = Json.read(attempt.payload(), TeachingAttemptPayload.class);
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
@@ -384,7 +403,10 @@ public class TeachingService {
                         item.guideRef());
             }
         }
-        return Map.of("snapshotId", snapshotId.toString(), "state", "SUBMITTED", "contentHash", hash);
+        Map<String, Object> result = Map.of("snapshotId", snapshotId.toString(), "state", "SUBMITTED", "contentHash", hash);
+        receipts.insert(user.userId(), "TEACHING", activityId, operationId, requestHash, snapshotId,
+                "TRAINING_SNAPSHOT", Json.write(result));
+        return result;
     }
 
     // ------------------------------------------------------------ 反馈与汇总
@@ -401,6 +423,11 @@ public class TeachingService {
         boolean teacher = activity.teacherId().equals(user.userId());
         if (!owner && !teacher) {
             throw ApiException.notFound("试标提交不存在");
+        }
+        if (teacher) {
+            requireTeacherOwns(activity.id());
+        } else {
+            requireLearner(activity.id());
         }
         Map<UUID, String> itemKeys = new HashMap<>();
         if (snapshot.answerKeyId() != null) {
@@ -460,10 +487,10 @@ public class TeachingService {
         CurrentUser teacher = CurrentUserHolder.require();
         requireTeacherOwns(activityId);
         if (!List.of("DIFFICULT_ITEM", "CALIBRATION_SUGGESTION").contains(kind)) {
-            throw ApiException.invalid("INVALID_NOTE_KIND", "笔记类型只能为疑难题目或校准建议");
+            throw ApiException.invalid(ErrorCodes.INVALID_NOTE_KIND, "笔记类型只能为疑难题目或校准建议");
         }
         if (content == null || content.isBlank()) {
-            throw ApiException.invalid("EMPTY_NOTE", "内容不能为空");
+            throw ApiException.invalid(ErrorCodes.EMPTY_NOTE, "内容不能为空");
         }
         UUID id = UUID.randomUUID();
         repository.insertNote(id, activityId, Json.write(sourceFeedbackIds == null ? List.of()
@@ -492,7 +519,7 @@ public class TeachingService {
     private void validateAttempt(TeachingRepository.ActivityRow activity, TeachingAttemptPayload payload,
                                  List<PlanSegment> plan) {
         if (payload == null) {
-            throw ApiException.invalid("EMPTY_ATTEMPT", "试标载荷不能为空");
+            throw ApiException.invalid(ErrorCodes.EMPTY_ATTEMPT, "试标载荷不能为空");
         }
         GuideRuleSet guide = guides.ruleSet(activity.guideVersionId());
         Set<String> keys = new java.util.LinkedHashSet<>();
@@ -502,11 +529,11 @@ public class TeachingService {
         Map<String, String> labels = new LinkedHashMap<>();
         for (TeachingAttemptPayload.ElementAnswer e : safe(payload.elements())) {
             if (e.segmentKey() == null || !keys.contains(e.segmentKey())) {
-                throw ApiException.unprocessable("UNKNOWN_SEGMENT", "试标引用了不存在的片段键");
+                throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "试标引用了不存在的片段键");
             }
             if (e.labelCode() != null && !e.labelCode().isBlank()) {
                 if (!guide.hasLabel(e.labelCode())) {
-                    throw ApiException.unprocessable("UNKNOWN_LABEL", "未知标签: " + e.labelCode());
+                    throw ApiException.unprocessable(ErrorCodes.UNKNOWN_LABEL, "未知标签: " + e.labelCode());
                 }
                 labels.put(e.segmentKey(), e.labelCode());
             }
@@ -514,14 +541,14 @@ public class TeachingService {
         var argumentPayload = comparator.toArgumentPayload(payload);
         ValidationResult result = validator.validate(argumentPayload, guide, labels, true, true);
         if (!result.ok()) {
-            throw ApiException.unprocessable("RELATION_INVALID", "试标关系结构校验未通过",
+            throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "试标关系结构校验未通过",
                     result.errors().stream().map(ValidationResult.Issue::toDetails).toList());
         }
     }
 
     private List<PlanSegment> validatePlan(List<PlanInput> plan, ScopeReadPort.ScopeView scope, int length) {
         if (plan == null || plan.isEmpty()) {
-            throw ApiException.unprocessable("EMPTY_SEGMENT_PLAN", "教学活动需要固定的片段计划");
+            throw ApiException.unprocessable(ErrorCodes.EMPTY_SEGMENT_PLAN, "教学活动需要固定的片段计划");
         }
         List<PlanInput> sorted = new ArrayList<>(plan);
         sorted.sort(java.util.Comparator.comparingInt(PlanInput::startCp));
@@ -530,17 +557,17 @@ public class TeachingService {
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         for (PlanInput s : sorted) {
             if (s.key() == null || !keys.add(s.key())) {
-                throw ApiException.unprocessable("DUPLICATE_SEGMENT_KEY", "片段键重复或为空");
+                throw ApiException.unprocessable(ErrorCodes.DUPLICATE_SEGMENT_KEY, "片段键重复或为空");
             }
             if (s.startCp() != expected || s.endCp() <= s.startCp()) {
-                throw ApiException.unprocessable("SEGMENTATION_GAP", "片段计划必须连续覆盖裁判理由文本");
+                throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_GAP, "片段计划必须连续覆盖裁判理由文本");
             }
             expected = s.endCp();
             segments.add(new PlanSegment(s.key(), s.startCp(), s.endCp(),
                     CodePoints.substring(scope.reasonText(), s.startCp(), s.endCp())));
         }
         if (expected != length) {
-            throw ApiException.unprocessable("SEGMENTATION_INCOMPLETE", "片段计划未完整覆盖裁判理由文本");
+            throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE, "片段计划未完整覆盖裁判理由文本");
         }
         return segments;
     }
@@ -549,18 +576,26 @@ public class TeachingService {
         CurrentUser user = auth.requireAuthenticated();
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        if (activity.teacherId().equals(user.userId())) {
+        if (activity.teacherId().equals(user.userId()) && user.roles().contains("TEACHER")) {
             return user;
         }
-        if (repository.activeMember(activityId, user.userId()).isEmpty()) {
-            throw ApiException.forbidden("不是该教学活动的成员");
+        if (!hasLearningEligibility(activityId, user)) {
+            throw ApiException.forbidden("当前账号已不具备该活动所需学习角色");
         }
         return user;
     }
 
+    private boolean hasLearningEligibility(UUID activityId, CurrentUser user) {
+        return repository.activeMember(activityId, user.userId()).map(member ->
+                ("STUDENT".equals(member.eligibility()) && user.roles().contains("STUDENT"))
+                        || ("TRAINED_ANNOTATOR".equals(member.eligibility()) && user.roles().contains("ANNOTATOR")))
+                .orElse(false);
+    }
+
     private TeachingRepository.ActivityRow requireTeacherOwns(UUID activityId) {
-        CurrentUser user = CurrentUserHolder.require();
-        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
+        CurrentUser user = auth.requireRole(com.nju.lawarg.identity.domain.RoleCode.TEACHER);
+        TeachingRepository.ActivityRow activity = (org.springframework.transaction.support.TransactionSynchronizationManager
+                .isActualTransactionActive() ? repository.lockActivity(activityId) : repository.findActivity(activityId))
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         if (!activity.teacherId().equals(user.userId())) {
             throw ApiException.forbidden("只能管理本人负责的教学活动");

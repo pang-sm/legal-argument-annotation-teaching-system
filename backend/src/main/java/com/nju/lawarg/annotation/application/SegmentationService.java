@@ -1,5 +1,7 @@
 package com.nju.lawarg.annotation.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.annotation.domain.MetricDefinition;
 import com.nju.lawarg.annotation.domain.MetricRecord;
 import com.nju.lawarg.annotation.domain.Segment;
@@ -119,11 +121,11 @@ public class SegmentationService {
 
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId()).orElse(null);
         if (proposal != null && "SUBMITTED".equals(proposal.state())) {
-            throw ApiException.conflict("PROPOSAL_SUBMITTED", "已提交的切割提案不可再修改");
+            throw ApiException.conflict(ErrorCodes.PROPOSAL_SUBMITTED, "已提交的切割提案不可再修改");
         }
         long currentRevision = proposal == null ? 0 : proposal.revision();
         if (expectedRevision != currentRevision) {
-            throw ApiException.stale("STALE_REVISION", "切割提案已在其他终端更新，请重新加载", currentRevision);
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "切割提案已在其他终端更新，请重新加载", currentRevision);
         }
         String hash = hashSpans(reason, spans);
         UUID versionId = proposal == null
@@ -158,18 +160,18 @@ public class SegmentationService {
         taskLocks.lockTask(taskId);
         taskContext.context(taskId);
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId())
-                .orElseThrow(() -> ApiException.unprocessable("NO_PROPOSAL", "尚未保存切割提案"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_PROPOSAL, "尚未保存切割提案"));
         String requestHash = Hashes.sha256("submit-proposal:" + proposal.id() + ":" + revision);
         var existing = receipts.find(user.userId(), "TASK", taskId, operationId);
         if (!existing.isEmpty()) {
             if (!existing.get(0).requestHash().equals(requestHash)) {
-                throw ApiException.conflict("IDEMPOTENCY_CONFLICT", "同一操作键用于了不同载荷");
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
             }
             return Map.of("proposalId", existing.get(0).resultId().toString(), "state",
                     segmentation.find(proposal.id()).map(SegmentationVersion::state).orElse("SUBMITTED"));
         }
         if (proposal.revision() != revision) {
-            throw ApiException.stale("STALE_REVISION", "切割提案已更新，请重新加载", proposal.revision());
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "切割提案已更新，请重新加载", proposal.revision());
         }
         TaskContext ctx = taskContext.context(taskId);
         validateCoverage(segmentation.segments(proposal.id()).stream()
@@ -226,18 +228,18 @@ public class SegmentationService {
         MetricDefinition definition = metrics.findDefinition(definitionId)
                 .orElseThrow(() -> ApiException.notFound("指标口径不存在"));
         if (!definition.confirmed()) {
-            throw ApiException.conflict("METRIC_NOT_READY",
+            throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY,
                     "指标口径尚未确认，不能用于正式统一确认（可先保存提案与比对内容）");
         }
         if (proposalIds == null || new LinkedHashSet<>(proposalIds).size() < 2) {
-            throw ApiException.unprocessable("INSUFFICIENT_INPUT", "一致性指标至少需要两份独立提案");
+            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_INPUT, "一致性指标至少需要两份独立提案");
         }
         List<UUID> ids = List.copyOf(new LinkedHashSet<>(proposalIds));
         for (UUID id : ids) {
             SegmentationVersion p = segmentation.find(id)
-                    .orElseThrow(() -> ApiException.unprocessable("STALE_INPUT", "提案不存在: " + id));
+                    .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.STALE_INPUT, "提案不存在: " + id));
             if (!p.taskId().equals(taskId) || !"SUBMITTED".equals(p.state())) {
-                throw ApiException.conflict("STALE_INPUT", "提案未提交或不属于本任务");
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或不属于本任务");
             }
         }
         List<List<Integer>> boundaries = new ArrayList<>();
@@ -251,12 +253,12 @@ public class SegmentationService {
             boundaries.add(ends);
         }
         if (owners.size() < 2) {
-            throw ApiException.unprocessable("INSUFFICIENT_INPUT", "至少需要两名不同账号的独立提案");
+            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_INPUT, "至少需要两名不同账号的独立提案");
         }
         BigDecimal computed = boundaryAgreement(boundaries);
         if (claimedValue != null
                 && claimedValue.setScale(6, RoundingMode.HALF_UP).compareTo(computed) != 0) {
-            throw ApiException.unprocessable("METRIC_MISMATCH",
+            throw ApiException.unprocessable(ErrorCodes.METRIC_MISMATCH,
                     "登记值与服务端按已确认口径重算的结果不一致");
         }
         BigDecimal numerator = null;
@@ -328,21 +330,35 @@ public class SegmentationService {
         auth.requireTaskAdjudicator(taskId);
         CurrentUser actor = CurrentUserHolder.require();
         taskLocks.lockTask(taskId);
+        if (operationId == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "统一切割确认必须携带 operationId");
+        }
+        // Hash only request content, never mutable task state. Record fields have stable ordering.
+        record UnifiedRequest(List<UUID> proposalIds, List<SpanInput> spans, UUID metricId, String reason) { }
+        String requestHash = Hashes.sha256(Json.write(new UnifiedRequest(proposalIds, spans, metricId, reason)));
+        var previous = receipts.find(actor.userId(), "UNIFIED", taskId, operationId);
+        if (!previous.isEmpty()) {
+            var receipt = previous.get(0);
+            if (!receipt.requestHash().equals(requestHash)) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的统一切割请求");
+            }
+            return Json.read(receipt.responseBody(), UnifiedResult.class);
+        }
         TaskContext ctx = taskContext.context(taskId);
         String reasonText = ctx.reasonText();
         int length = CodePoints.length(reasonText);
         validateCoverage(spans, length);
 
         if (proposalIds == null || proposalIds.isEmpty()) {
-            throw ApiException.unprocessable("MISSING_SOURCE", "统一切割必须引用真实独立提案");
+            throw ApiException.unprocessable(ErrorCodes.MISSING_SOURCE, "统一切割必须引用真实独立提案");
         }
         List<UUID> ids = List.copyOf(new LinkedHashSet<>(proposalIds));
         Set<UUID> owners = new LinkedHashSet<>();
         for (UUID id : ids) {
             SegmentationVersion p = segmentation.find(id)
-                    .orElseThrow(() -> ApiException.conflict("STALE_INPUT", "提案不存在: " + id));
+                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.STALE_INPUT, "提案不存在: " + id));
             if (!p.taskId().equals(taskId) || !"SUBMITTED".equals(p.state())) {
-                throw ApiException.conflict("STALE_INPUT", "提案未提交或不属于本任务");
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或不属于本任务");
             }
             owners.add(p.ownerId());
         }
@@ -350,33 +366,33 @@ public class SegmentationService {
         if ("FORMAL".equals(ctx.kind())) {
             List<UUID> annotators = taskMembers.activeAnnotatorIds(taskId);
             if (annotators.size() < 2) {
-                throw ApiException.conflict("INSUFFICIENT_ANNOTATORS",
+                throw ApiException.conflict(ErrorCodes.INSUFFICIENT_ANNOTATORS,
                         "正式任务需要至少两名不同账号的独立标注员");
             }
             if (owners.size() < 2) {
-                throw ApiException.conflict("INSUFFICIENT_INDEPENDENT_PROPOSALS",
+                throw ApiException.conflict(ErrorCodes.INSUFFICIENT_INDEPENDENT_PROPOSALS,
                         "统一切割必须基于两名不同账号的真实已提交提案");
             }
             if (metricId == null) {
-                throw ApiException.conflict("METRIC_NOT_READY", "正式统一确认需要已确认的一致性指标记录");
+                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "正式统一确认需要已确认的一致性指标记录");
             }
             MetricRecord record = metrics.findRecord(metricId)
-                    .orElseThrow(() -> ApiException.conflict("METRIC_NOT_READY", "一致性指标记录不存在"));
+                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "一致性指标记录不存在"));
             MetricDefinition definition = metrics.findDefinition(record.definitionId())
-                    .orElseThrow(() -> ApiException.conflict("METRIC_NOT_READY", "指标口径不存在"));
+                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径不存在"));
             if (!definition.confirmed() || !record.confirmed()) {
-                throw ApiException.conflict("METRIC_NOT_READY", "指标口径尚未确认");
+                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径尚未确认");
             }
             if (!record.taskId().equals(taskId)) {
-                throw ApiException.conflict("STALE_INPUT", "指标记录不属于本任务");
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "指标记录不属于本任务");
             }
             Set<String> recordInputs = new java.util.LinkedHashSet<>(record.inputIds());
             Set<String> requested = new java.util.LinkedHashSet<>(ids.stream().map(UUID::toString).toList());
             if (!recordInputs.equals(requested)) {
-                throw ApiException.conflict("STALE_INPUT", "指标记录未绑定本次实际提案");
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "指标记录未绑定本次实际提案");
             }
             if (record.value() == null || record.value().compareTo(new BigDecimal("0.80")) <= 0) {
-                throw ApiException.stale("BELOW_THRESHOLD",
+                throw ApiException.stale(ErrorCodes.BELOW_THRESHOLD,
                         "切割一致性必须严格大于 80% 才能确认统一切割", ctx.revision());
             }
         }
@@ -396,31 +412,34 @@ public class SegmentationService {
         taskPointers.setActiveSegmentation(taskId, unifiedId);
         auditLog.record(actor.userId(), "UNIFIED_SEGMENTATION_CONFIRMED", "SEGMENTATION_VERSION",
                 unifiedId, operationId, java.util.Map.of("segments", spans.size(), "staleObjects", stale));
-        return new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash);
+        var result = new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash);
+        receipts.insert(actor.userId(), "UNIFIED", taskId, operationId, requestHash, unifiedId,
+                "UNIFIED_SEGMENTATION", Json.write(result));
+        return result;
     }
 
     // ------------------------------------------------------------ 校验
 
     public static void validateCoverage(List<SpanInput> spans, int length) {
         if (spans == null || spans.isEmpty()) {
-            throw ApiException.unprocessable("SEGMENTATION_INCOMPLETE", "切割片段不能为空");
+            throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE, "切割片段不能为空");
         }
         List<SpanInput> sorted = new ArrayList<>(spans);
         sorted.sort(java.util.Comparator.comparingInt(SpanInput::startCp));
         int expected = 0;
         for (SpanInput span : sorted) {
             if (span.endCp() <= span.startCp()) {
-                throw ApiException.unprocessable("SEGMENT_EMPTY", "片段结束位置必须大于开始位置");
+                throw ApiException.unprocessable(ErrorCodes.SEGMENT_EMPTY, "片段结束位置必须大于开始位置");
             }
             if (span.startCp() != expected) {
                 String kind = span.startCp() < expected ? "重叠" : "空隙";
-                throw ApiException.unprocessable("SEGMENTATION_GAP",
+                throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_GAP,
                         "切割片段存在" + kind + "：期望起始于 " + expected + "，实际为 " + span.startCp());
             }
             expected = span.endCp();
         }
         if (expected != length) {
-            throw ApiException.unprocessable("SEGMENTATION_INCOMPLETE",
+            throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE,
                     "切割必须完整覆盖裁判理由文本：结束于 " + expected + "，正文长度 " + length);
         }
     }

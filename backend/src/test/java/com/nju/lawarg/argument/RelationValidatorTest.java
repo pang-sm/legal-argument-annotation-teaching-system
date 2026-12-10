@@ -17,6 +17,29 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RelationValidatorTest {
+    @Test
+    void sharedDagCannotExpandPastTheExpressionResourceBudget() {
+        String p1 = id(), p2 = id();
+        var nodes = new java.util.ArrayList<ArgumentPayload.RelationNodeInput>();
+        nodes.add(new ArgumentPayload.RelationNodeInput(id(), "S", List.of(seg(p1), seg(p2))));
+        nodes.add(new ArgumentPayload.RelationNodeInput(id(), "A", List.of(seg(p1), seg(p2))));
+        for (int i = 2; i < 24; i++) {
+            nodes.add(new ArgumentPayload.RelationNodeInput(id(), "S",
+                    List.of(rel(nodes.get(i-1).id()), rel(nodes.get(i-2).id()))));
+        }
+        var result = validate(new ArgumentPayload("1.0", List.of(), nodes,
+                List.of(nodes.get(nodes.size()-1).id())), Map.of(p1,"SF",p2,"SM"));
+        assertThat(result.errors()).extracting(ValidationResult.Issue::code).contains("RELATION_TOO_LARGE");
+    }
+    @Test
+    void rejectsTwoEquivalentEffectiveRelations() {
+        String p1 = id(), p2 = id(), first = id(), duplicate = id();
+        var payload = new ArgumentPayload("1.0", List.of(), List.of(
+                new ArgumentPayload.RelationNodeInput(first, "S", List.of(seg(p1), seg(p2))),
+                new ArgumentPayload.RelationNodeInput(duplicate, "S", List.of(seg(p1), seg(p2)))), List.of(first, duplicate));
+        assertThat(validate(payload, Map.of(p1, "SF", p2, "SM")).errors())
+                .extracting(ValidationResult.Issue::code).contains("DUPLICATE_CANONICAL");
+    }
 
     private final RelationValidator validator = new RelationValidator(500, 30);
     private final GuideRuleSet guide = guide();
@@ -56,6 +79,13 @@ class RelationValidatorTest {
 
     private ValidationResult validate(ArgumentPayload payload, Map<String, String> labels) {
         return validator.validate(payload, guide, labels, true, true);
+    }
+
+    @Test
+    void nullNodeProducesValidationErrorRatherThanServerFailure() {
+        var payload = new ArgumentPayload("1.0", List.of(), java.util.Arrays.asList((ArgumentPayload.RelationNodeInput) null), List.of());
+        assertThat(validate(payload, Map.of()).errors()).extracting(ValidationResult.Issue::code)
+                .contains("MISSING_NODE_ID");
     }
 
     @Test
@@ -143,13 +173,15 @@ class RelationValidatorTest {
         String j1 = id();
         String j2 = id();
         var joint = new ArgumentPayload("1.0", List.of(), List.of(
-                new ArgumentPayload.RelationNodeInput(j1, "J", List.of(seg(p1), seg(p2))),
-                new ArgumentPayload.RelationNodeInput(j2, "J", List.of(seg(p2), seg(p1)))),
-                List.of(j1, j2));
+                new ArgumentPayload.RelationNodeInput(j1, "J", List.of(seg(p1), seg(p2)))), List.of(j1));
+        var reversedJoint = new ArgumentPayload("1.0", List.of(), List.of(
+                new ArgumentPayload.RelationNodeInput(j2, "J", List.of(seg(p2), seg(p1)))), List.of(j2));
         var jointResult = validate(joint, Map.of(p1, "SF", p2, "SM"));
+        var reversedJointResult = validate(reversedJoint, Map.of(p1, "SF", p2, "SM"));
         assertThat(jointResult.ok()).isTrue();
+        assertThat(reversedJointResult.ok()).isTrue();
         assertThat(jointResult.normalized().canonicalByNode().get(j1))
-                .isEqualTo(jointResult.normalized().canonicalByNode().get(j2));
+                .isEqualTo(reversedJointResult.normalized().canonicalByNode().get(j2));
 
         String a1 = id();
         String a2 = id();

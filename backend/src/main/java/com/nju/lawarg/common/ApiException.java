@@ -53,7 +53,7 @@ public class ApiException extends RuntimeException {
     // ------------------------------------------------------------ 常用构造
 
     public static ApiException badRequest(String message) {
-        return new ApiException(HttpStatus.BAD_REQUEST, "BAD_REQUEST", message);
+        return new ApiException(HttpStatus.BAD_REQUEST, ErrorCodes.BAD_REQUEST, message);
     }
 
     public static ApiException invalid(String code, String message) {
@@ -61,16 +61,16 @@ public class ApiException extends RuntimeException {
     }
 
     public static ApiException unauthorized(String message) {
-        return new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", message);
+        return new ApiException(HttpStatus.UNAUTHORIZED, ErrorCodes.UNAUTHENTICATED, message);
     }
 
     public static ApiException forbidden(String message) {
-        return new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", message);
+        return new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.FORBIDDEN, message);
     }
 
     /** 受限资源统一以 404 隐藏，避免通过错误差异探测他人数据。 */
     public static ApiException notFound(String message) {
-        return new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", message);
+        return new ApiException(HttpStatus.NOT_FOUND, ErrorCodes.NOT_FOUND, message);
     }
 
     public static ApiException conflict(String code, String message) {
@@ -90,10 +90,10 @@ public class ApiException extends RuntimeException {
     }
 
     public static ApiException unsupportedMedia(String message) {
-        return new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_FORMAT", message);
+        return new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, ErrorCodes.UNSUPPORTED_FORMAT, message);
     }
 
     public static ApiException tooLarge(String message) {
-        return new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE", message);
+        return new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, ErrorCodes.PAYLOAD_TOO_LARGE, message);
     }
 }

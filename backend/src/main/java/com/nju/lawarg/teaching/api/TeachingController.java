@@ -1,5 +1,7 @@
 package com.nju.lawarg.teaching.api;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.teaching.application.TeachingService;
 import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
@@ -111,7 +113,7 @@ public class TeachingController {
     public Map<String, Object> submitAttempt(@PathVariable UUID id,
                                              @RequestBody SubmitAttemptRequest request) {
         if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid("MISSING_OPERATION_ID",
+            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
                     "提交必须携带 operationId");
         }
         return teaching.submitAttempt(id, request.revision() == null ? 0 : request.revision(),

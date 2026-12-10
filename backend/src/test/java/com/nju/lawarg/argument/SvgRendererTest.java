@@ -3,6 +3,8 @@ package com.nju.lawarg.argument;
 import com.nju.lawarg.argument.graph.GraphView;
 import com.nju.lawarg.argument.graph.SvgRenderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -12,6 +14,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SvgRendererTest {
 
     private final SvgRenderer renderer = new SvgRenderer();
+
+    @ParameterizedTest
+    @CsvSource({"200,100,139.00,100.00,186.00,100.00",
+            "0,100,61.00,100.00,14.00,100.00",
+            "100,0,100.00,79.00,100.00,14.00",
+            "200,200,121.00,121.00,190.10,190.10"})
+    void edgesMeetNodeBoundariesInEveryDirection(double targetX, double targetY,
+                                                String x1, String y1, String x2, String y2) {
+        var graph = new GraphView(320, 320, true, List.of(
+                new GraphView.VisualNode("p", "PROP", null, "P1", 100, 100, 78, 42, List.of(), List.of("p")),
+                new GraphView.VisualNode("r", "REL", "S", null, targetX, targetY, 32, 32, List.of(), List.of())),
+                List.of(new GraphView.VisualEdge("p", "r", true, false, List.of())));
+        assertThat(renderer.render(graph, Map.of())).contains("<line x1=\"" + x1 + "\" y1=\"" + y1
+                + "\" x2=\"" + x2 + "\" y2=\"" + y2 + "\"");
+    }
 
     private static GraphView graphWithLabel(String label) {
         return new GraphView(320, 200, true,

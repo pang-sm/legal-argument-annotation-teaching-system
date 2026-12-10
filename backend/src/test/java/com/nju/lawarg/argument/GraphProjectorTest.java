@@ -20,6 +20,33 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GraphProjectorTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"M_J,1", "S_M,2", "J_M,3", "A_S,2"})
+    void revisedGuideNestedExamplesPreserveGraphAndSvg(String example, int relationCount) throws Exception {
+        String inner = UUID.randomUUID().toString(), outer = UUID.randomUUID().toString(), other = UUID.randomUUID().toString();
+        List<ArgumentPayload.RelationNodeInput> input = switch (example) {
+            case "M_J" -> List.of(new ArgumentPayload.RelationNodeInput(inner, "J", List.of(seg(P1), seg(P2))),
+                    new ArgumentPayload.RelationNodeInput(outer, "M", List.of(rel(inner), seg(P3))));
+            case "S_M" -> List.of(new ArgumentPayload.RelationNodeInput(inner, "M", List.of(seg(P1), seg(P3))),
+                    new ArgumentPayload.RelationNodeInput(outer, "S", List.of(rel(inner), seg(P5))));
+            case "J_M" -> List.of(new ArgumentPayload.RelationNodeInput(inner, "M", List.of(seg(P1), seg(P3))),
+                    new ArgumentPayload.RelationNodeInput(other, "M", List.of(seg(P2), seg(P4))),
+                    new ArgumentPayload.RelationNodeInput(outer, "J", List.of(rel(inner), rel(other))));
+            case "A_S" -> List.of(new ArgumentPayload.RelationNodeInput(inner, "S", List.of(seg(P1), seg(P2))),
+                    new ArgumentPayload.RelationNodeInput(outer, "A", List.of(seg(P5), rel(inner))));
+            default -> throw new AssertionError(example);
+        };
+        var graph = project(input, outer);
+        assertThat(graph.nodes().stream().filter(n -> n.kind().equals("REL"))).hasSize(relationCount);
+        String svg = new com.nju.lawarg.argument.graph.SvgRenderer().render(graph, Map.of("example", example));
+        var xml = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(new java.io.ByteArrayInputStream(svg.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(xml.getElementsByTagName("line").getLength()).isEqualTo(graph.edges().size());
+        for (var node : graph.nodes()) { assertThat(svg).contains("data-node=\"" + node.id() + "\""); }
+        for (var edge : graph.edges()) {
+            assertThat(graph.nodes()).extracting(GraphView.VisualNode::id).contains(edge.from(), edge.to());
+        }
+    }
 
     private static final String P1 = UUID.randomUUID().toString();
     private static final String P2 = UUID.randomUUID().toString();
@@ -31,6 +58,38 @@ class GraphProjectorTest {
     private final GraphProjector projector = new GraphProjector();
     private final GuideRuleSet guide = guide();
     private final Map<String, String> labels = Map.of(P1, "SF", P2, "SM", P3, "GM-L", P4, "GM-L", P5, "SM");
+
+    @Test
+    void identityDisplaysMembersInOneRectangleAndUsesLargestOrdinalAsRepresentative() {
+        String identity = UUID.randomUUID().toString(), support = UUID.randomUUID().toString();
+        GraphView graph = project(List.of(
+                new ArgumentPayload.RelationNodeInput(identity, "I", List.of(seg(P1), seg(P2))),
+                new ArgumentPayload.RelationNodeInput(support, "S", List.of(seg(P2), seg(P5)))), support);
+        var group = graph.nodes().stream().filter(n -> n.segmentIds().contains(P1)).findFirst().orElseThrow();
+        assertThat(group.kind()).isEqualTo("PROP");
+        assertThat(group.label()).isEqualTo("P1/P2");
+        assertThat(group.id()).isEqualTo(P2);
+        assertThat(group.segmentIds()).containsExactly(P1, P2);
+        assertThat(graph.nodes()).extracting(GraphView.VisualNode::id).doesNotContain(identity, P1);
+        assertThat(edge(graph, P2, support).arrow()).isFalse();
+    }
+
+    @Test
+    void collectionOfMergedMatchesHasNoEdgesToMissingVisualNodes() {
+        String j1 = UUID.randomUUID().toString(), m1 = UUID.randomUUID().toString();
+        String m2 = UUID.randomUUID().toString(), outer = UUID.randomUUID().toString();
+        var graph = project(List.of(
+                new ArgumentPayload.RelationNodeInput(j1, "J", List.of(seg(P1), seg(P2))),
+                new ArgumentPayload.RelationNodeInput(m1, "M", List.of(rel(j1), seg(P3))),
+                new ArgumentPayload.RelationNodeInput(m2, "M", List.of(seg(P5), seg(P4))),
+                new ArgumentPayload.RelationNodeInput(outer, "J", List.of(rel(m1), rel(m2)))), outer);
+        assertThat(edge(graph, j1, outer).arrow()).isFalse();
+        var ids = graph.nodes().stream().map(GraphView.VisualNode::id).toList();
+        assertThat(graph.edges()).allSatisfy(e -> {
+            assertThat(ids).contains(e.from());
+            assertThat(ids).contains(e.to());
+        });
+    }
 
     private static GuideRuleSet guide() {
         UUID versionId = UUID.randomUUID();

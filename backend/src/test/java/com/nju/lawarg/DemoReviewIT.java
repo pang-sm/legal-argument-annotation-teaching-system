@@ -73,7 +73,7 @@ class DemoReviewIT extends SupportFlows {
                     "reason", "审核采纳示范标注"));
         }
         api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/graph-confirmation",
-                Map.of("reason", "审核示范图"), Map.class);
+                Map.of("reason", "审核示范图", "expectedRevision", revision(adjudicationDraft(reviewerSession, taskId)), "expectedSegVersionId", segVersionId), Map.class);
         Map<String, Object> adjudication = adjudicationDraft(reviewerSession, taskId);
         ResponseEntity<Map> finalized = finalizeTask(reviewerSession, taskId,
                 ((Number) adjudication.get("revision")).longValue(), true);
@@ -101,6 +101,12 @@ class DemoReviewIT extends SupportFlows {
         List<Map<String, Object>> after = api().get(login(annotator), "/api/v1/demo-samples",
                 List.class).getBody();
         assertThat(after).extracting(m -> m.get("id")).contains(taskId.toString());
+        String learner = uniqueLogin("demo-unassigned-student");
+        fixtures.user(learner, "STUDENT");
+        List<Map<String, Object>> publicSamples = api().get(login(learner), "/api/v1/demo-samples", List.class).getBody();
+        assertThat(publicSamples).extracting(m -> m.get("id")).contains(taskId.toString());
+        assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
+                + finalized.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(200);
     }
 
     @Test

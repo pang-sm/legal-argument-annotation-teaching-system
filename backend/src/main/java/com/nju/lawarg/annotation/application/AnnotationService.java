@@ -1,5 +1,7 @@
 package com.nju.lawarg.annotation.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.annotation.domain.AnnotationDraft;
 import com.nju.lawarg.annotation.infrastructure.DraftRepository;
 import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
@@ -113,7 +115,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         CurrentUser user = CurrentUserHolder.require();
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
-            throw ApiException.conflict("NO_UNIFIED_SEGMENTATION",
+            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION,
                     "任务尚未确认统一切割，不能进入要素与关系标注");
         }
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
@@ -155,7 +157,13 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         taskLocks.lockTask(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
-            throw ApiException.conflict("NO_UNIFIED_SEGMENTATION", "任务尚未确认统一切割");
+            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
+        }
+        if (request.segVersionId() != null && !ctx.activeSegId().toString().equals(request.segVersionId())) {
+            throw ApiException.stale(ErrorCodes.STALE_SEGMENTATION, "统一切割已更新，请核对依据后重新保存", ctx.revision());
+        }
+        if (request.guideVersionId() != null && !ctx.guideVersionId().toString().equals(request.guideVersionId())) {
+            throw ApiException.stale(ErrorCodes.STALE_GUIDE, "草稿指南版本与任务不一致", ctx.revision());
         }
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         List<com.nju.lawarg.annotation.domain.Segment> segments = segmentation.segments(ctx.activeSegId());
@@ -172,11 +180,11 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                     continue;
                 }
                 if (!known.contains(e.segmentId())) {
-                    throw ApiException.unprocessable("UNKNOWN_SEGMENT", "要素引用了不属于当前统一切割的片段");
+                    throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "要素引用了不属于当前统一切割的片段");
                 }
                 if (e.labelCode() != null && !e.labelCode().isBlank()) {
                     if (!guide.hasLabel(e.labelCode())) {
-                        throw ApiException.unprocessable("UNKNOWN_LABEL", "未知标签: " + e.labelCode());
+                        throw ApiException.unprocessable(ErrorCodes.UNKNOWN_LABEL, "未知标签: " + e.labelCode());
                     }
                     labels.put(e.segmentId(), e.labelCode());
                 } else {
@@ -187,7 +195,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         }
         if (elements.size() != new LinkedHashSet<>(elements.stream()
                 .map(ArgumentPayload.ElementInput::segmentId).toList()).size()) {
-            throw ApiException.unprocessable("DUPLICATE_ELEMENT", "同一片段只能有一个要素标注");
+            throw ApiException.unprocessable(ErrorCodes.DUPLICATE_ELEMENT, "同一片段只能有一个要素标注");
         }
 
         ArgumentPayload payload = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), elements,
@@ -195,7 +203,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                 request.roots() == null ? List.of() : request.roots());
         ValidationResult result = validator.validate(payload, guide, labels, true, false);
         if (!result.ok()) {
-            throw ApiException.unprocessable("RELATION_INVALID", "关系结构校验未通过",
+            throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "关系结构校验未通过",
                     result.errors().stream().map(ValidationResult.Issue::toDetails).toList());
         }
 
@@ -203,9 +211,12 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         String hash = Hashes.sha256(json);
         AnnotationDraft existing = drafts.find(taskId, user.userId()).orElse(null);
         if (existing != null && existing.revision() != expectedRevision) {
-            throw ApiException.stale("STALE_REVISION", "草稿已在其他终端更新，请重新加载", existing.revision());
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "草稿已在其他终端更新，请重新加载", existing.revision());
         }
         if (existing == null) {
+            if (expectedRevision != 0) {
+                throw ApiException.stale(ErrorCodes.STALE_REVISION, "尚无草稿，首次保存必须使用修订号 0", 0);
+            }
             drafts.insert(UUID.randomUUID(), taskId, user.userId(), ctx.activeSegId(),
                     ctx.guideVersionId(), json, hash);
         } else {
@@ -224,17 +235,17 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         taskLocks.lockTask(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
-            throw ApiException.conflict("NO_UNIFIED_SEGMENTATION", "任务尚未确认统一切割");
+            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
         }
         if (segVersionId != null && !segVersionId.equals(ctx.activeSegId())) {
-            throw ApiException.stale("STALE_SEGMENTATION", "统一切割已更新，请核对引用后重新提交",
+            throw ApiException.stale(ErrorCodes.STALE_SEGMENTATION, "统一切割已更新，请核对引用后重新提交",
                     ctx.revision());
         }
         String requestHash = Hashes.sha256("submit:" + taskId + ":" + draftRevision + ":" + ctx.activeSegId());
         var receipt = receipts.find(user.userId(), "TASK", taskId, operationId);
         if (!receipt.isEmpty()) {
             if (!receipt.get(0).requestHash().equals(requestHash)) {
-                throw ApiException.conflict("IDEMPOTENCY_CONFLICT", "同一操作键用于了不同载荷");
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
             }
             return Map.of("snapshotId", receipt.get(0).resultId().toString(), "contentHash",
                     snapshots.find(taskId, receipt.get(0).resultId())
@@ -242,12 +253,12 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         }
 
         AnnotationDraft draft = drafts.find(taskId, user.userId())
-                .orElseThrow(() -> ApiException.unprocessable("NO_DRAFT", "尚未保存标注草稿"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_DRAFT, "尚未保存标注草稿"));
         if (draft.revision() != draftRevision) {
-            throw ApiException.stale("STALE_REVISION", "草稿已更新，请重新加载", draft.revision());
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "草稿已更新，请重新加载", draft.revision());
         }
         if (!draft.segVersionId().equals(ctx.activeSegId())) {
-            throw ApiException.stale("STALE_SEGMENTATION", "草稿基于旧切割版本，不能提交", ctx.revision());
+            throw ApiException.stale(ErrorCodes.STALE_SEGMENTATION, "草稿基于旧切割版本，不能提交", ctx.revision());
         }
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         List<com.nju.lawarg.annotation.domain.Segment> segments = segmentation.segments(ctx.activeSegId());
@@ -267,12 +278,12 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
             }
         }
         if (!unlabeled.isEmpty()) {
-            throw ApiException.unprocessable("INCOMPLETE_ANNOTATION",
+            throw ApiException.unprocessable(ErrorCodes.INCOMPLETE_ANNOTATION,
                     "提交前必须完成全部片段的要素标注，未标注: " + String.join("、", unlabeled));
         }
         ValidationResult result = validator.validate(payload, guide, labels, true, true);
         if (!result.ok()) {
-            throw ApiException.unprocessable("RELATION_INVALID", "关系结构校验未通过",
+            throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "关系结构校验未通过",
                     result.errors().stream().map(ValidationResult.Issue::toDetails).toList());
         }
 

@@ -54,7 +54,9 @@ public class TaskViewService {
 
     public List<TaskView> listMine() {
         var user = CurrentUserHolder.require();
-        return tasks.tasksVisibleTo(user.userId()).stream().map(t -> build(t.id())).toList();
+        return tasks.tasksVisibleTo(user.userId()).stream()
+                .filter(t -> auth.currentTaskAccess(t.id()).canReadTask())
+                .map(t -> build(t.id())).toList();
     }
 
     /** 已发布的 DEMO 示范对所有登录用户可见；不要求任务成员资格。 */
@@ -67,7 +69,9 @@ public class TaskViewService {
         var user = CurrentUserHolder.require();
         List<TaskView> views = new ArrayList<>();
         for (AnnotationTask task : tasks.tasksVisibleTo(user.userId())) {
-            views.add(build(task.id()));
+            if (auth.currentTaskAccess(task.id()).canReadTask()) {
+                views.add(build(task.id()));
+            }
         }
         return views;
     }
@@ -88,10 +92,9 @@ public class TaskViewService {
             guideCode = "未知版本";
         }
 
-        var viewer = CurrentUserHolder.require();
         TaskAccess access = publicSample
                 ? new TaskAccess(taskId, true, false, false, false, false, false)
-                : contextService.taskAccess(taskId, viewer.userId());
+                : auth.requireTaskRead(taskId);
         List<TaskMember> members = tasks.members(taskId);
         Map<UUID, UserDirectoryPort.UserSummary> userMap = users.findAll().stream()
                 .collect(Collectors.toMap(UserDirectoryPort.UserSummary::id, Function.identity()));

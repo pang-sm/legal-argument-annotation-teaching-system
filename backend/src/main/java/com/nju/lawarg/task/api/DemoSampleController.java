@@ -28,8 +28,6 @@ public class DemoSampleController {
     @GetMapping
     public List<TaskView> list() {
         auth.requireAuthenticated();
-        return views.listAllReadable().stream()
-                .filter(v -> "DEMO".equals(v.kind()) && "PUBLISHED".equals(v.demoState()))
-                .toList();
+        return views.publishedDemoSamples();
     }
 }

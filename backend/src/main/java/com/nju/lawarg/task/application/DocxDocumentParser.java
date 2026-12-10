@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import org.apache.poi.xwpf.usermodel.IBodyElement;
@@ -50,13 +52,13 @@ public class DocxDocumentParser implements DocumentParser {
             }
             String text = CodePoints.normalizeNewlines(String.join("\n", lines)).strip();
             if (text.isBlank()) {
-                throw ApiException.unprocessable("EMPTY_DOCUMENT", "DOCX 未抽取到正文文本");
+                throw ApiException.unprocessable(ErrorCodes.EMPTY_DOCUMENT, "DOCX 未抽取到正文文本");
             }
             return new ParsedText(text, "DOCX / Apache POI 正文抽取", warnings);
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
-            throw ApiException.unprocessable("PARSE_FAILED", "DOCX 解析失败：" + e.getMessage());
+            throw ApiException.unprocessable(ErrorCodes.PARSE_FAILED, "DOCX 解析失败：" + e.getMessage());
         }
     }
 }

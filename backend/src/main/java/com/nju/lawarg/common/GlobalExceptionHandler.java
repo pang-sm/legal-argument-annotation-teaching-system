@@ -35,21 +35,21 @@ public class GlobalExceptionHandler {
                         f.getDefaultMessage() == null ? "字段非法" : f.getDefaultMessage()))
                 .toList();
         return ResponseEntity.badRequest()
-                .body(body("VALIDATION_FAILED", "请求字段校验未通过", requestId(request), details, null));
+                .body(body(ErrorCodes.VALIDATION_FAILED, "请求字段校验未通过", requestId(request), details, null));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> handleUnreadable(HttpMessageNotReadableException ex,
                                                                 HttpServletRequest request) {
         return ResponseEntity.badRequest()
-                .body(body("MALFORMED_BODY", "请求体格式非法", requestId(request), List.of(), null));
+                .body(body(ErrorCodes.MALFORMED_BODY, "请求体格式非法", requestId(request), List.of(), null));
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<Map<String, Object>> handleMissing(MissingServletRequestParameterException ex,
                                                              HttpServletRequest request) {
         return ResponseEntity.badRequest()
-                .body(body("MISSING_PARAMETER", "缺少参数: " + ex.getParameterName(),
+                .body(body(ErrorCodes.MISSING_PARAMETER, "缺少参数: " + ex.getParameterName(),
                         requestId(request), List.of(), null));
     }
 
@@ -57,22 +57,30 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleTooLarge(MaxUploadSizeExceededException ex,
                                                               HttpServletRequest request) {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
-                .body(body("PAYLOAD_TOO_LARGE", "上传文件超过大小上限", requestId(request), List.of(), null));
+                .body(body(ErrorCodes.PAYLOAD_TOO_LARGE, "上传文件超过大小上限", requestId(request), List.of(), null));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegal(IllegalArgumentException ex,
                                                              HttpServletRequest request) {
         return ResponseEntity.badRequest()
-                .body(body("INVALID_ARGUMENT", ex.getMessage(), requestId(request), List.of(), null));
+                .body(body(ErrorCodes.INVALID_ARGUMENT, ex.getMessage(), requestId(request), List.of(), null));
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception ex, HttpServletRequest request) {
         String requestId = requestId(request);
+        if (ex instanceof org.springframework.web.method.annotation.MethodArgumentTypeMismatchException) {
+            return ResponseEntity.badRequest().body(body(ErrorCodes.INVALID_ARGUMENT, "请求参数格式非法", requestId, List.of(), null));
+        }
+        if (ex instanceof org.springframework.dao.DataIntegrityViolationException) {
+            log.warn("数据库约束冲突 requestId={}", requestId);
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(body(ErrorCodes.DATABASE_CONFLICT, "请求与当前数据约束冲突，请重新加载后核对", requestId, List.of(), null));
+        }
         log.error("未处理异常 requestId={}", requestId, ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(body("INTERNAL_ERROR", "服务器内部错误", requestId, List.of(), null));
+                .body(body(ErrorCodes.INTERNAL_ERROR, "服务器内部错误", requestId, List.of(), null));
     }
 
     private static String requestId(HttpServletRequest request) {

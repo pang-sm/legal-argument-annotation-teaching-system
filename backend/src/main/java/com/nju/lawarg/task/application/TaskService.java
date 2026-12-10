@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.application;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.port.UserDirectoryPort;
 import com.nju.lawarg.guide.application.GuideService;
@@ -57,38 +59,45 @@ public class TaskService {
             throw ApiException.forbidden("需要任务创建者角色");
         }
         if (name == null || name.isBlank()) {
-            throw ApiException.invalid("INVALID_TASK_NAME", "任务名称不能为空");
+            throw ApiException.invalid(ErrorCodes.INVALID_TASK_NAME, "任务名称不能为空");
         }
         if (!"FORMAL".equals(kind) && !"DEMO".equals(kind)) {
-            throw ApiException.invalid("INVALID_TASK_KIND", "任务性质只能为 FORMAL 或 DEMO");
+            throw ApiException.invalid(ErrorCodes.INVALID_TASK_KIND, "任务性质只能为 FORMAL 或 DEMO");
         }
         DocumentRepository.ScopeContext scope = documents.scopeContext(scopeId)
-                .orElseThrow(() -> ApiException.unprocessable("INVALID_SCOPE", "理由范围不存在"));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.INVALID_SCOPE, "理由范围不存在"));
+        if (!scope.document().createdBy().equals(creator.userId())) {
+            throw ApiException.notFound("理由范围不存在");
+        }
         // 确认指南版本真实存在；不存在时拒绝，不回退为“当前最新”
-        guides.ruleSet(guideVersionId);
+        if ("FORMAL".equals(kind)) {
+            guides.requireActiveRuleSet(guideVersionId);
+        } else {
+            guides.ruleSet(guideVersionId);
+        }
 
         Set<UUID> annotators = new LinkedHashSet<>(annotatorIds == null ? List.of() : annotatorIds);
         if (annotators.contains(null)) {
-            throw ApiException.invalid("INVALID_MEMBER", "标注员账号不能为空");
+            throw ApiException.invalid(ErrorCodes.INVALID_MEMBER, "标注员账号不能为空");
         }
         if (adjudicatorId == null) {
-            throw ApiException.invalid("MISSING_ADJUDICATOR", "必须指定一名裁定者");
+            throw ApiException.invalid(ErrorCodes.MISSING_ADJUDICATOR, "必须指定一名裁定者");
         }
         if ("FORMAL".equals(kind)) {
             if (scope.document().answerPublic()) {
-                throw ApiException.unprocessable("ANSWER_PUBLIC_FORMAL",
+                throw ApiException.unprocessable(ErrorCodes.ANSWER_PUBLIC_FORMAL,
                         "该案例已公开完整标准答案，不能建立正式盲标任务，请使用 DEMO 示范任务");
             }
             if (annotators.size() < 2) {
-                throw ApiException.unprocessable("INSUFFICIENT_ANNOTATORS",
+                throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_ANNOTATORS,
                         "正式任务至少需要两名不同账号的独立标注员");
             }
             if (annotators.contains(adjudicatorId)) {
-                throw ApiException.unprocessable("ROLE_CONFLICT",
+                throw ApiException.unprocessable(ErrorCodes.ROLE_CONFLICT,
                         "正式任务中裁定者不得兼任被比较的独立标注员");
             }
         } else if (annotators.isEmpty()) {
-            throw ApiException.unprocessable("INSUFFICIENT_ANNOTATORS", "示范任务至少需要一名准备人");
+            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_ANNOTATORS, "示范任务至少需要一名准备人");
         }
 
         for (UUID annotator : annotators) {
@@ -124,17 +133,17 @@ public class TaskService {
         }
         if ("FORMAL".equals(task.kind())) {
             if (wanted.size() < 2) {
-                throw ApiException.unprocessable("INSUFFICIENT_ANNOTATORS",
+                throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_ANNOTATORS,
                         "正式任务至少需要两名不同账号的独立标注员");
             }
             UUID finalAdjudicator = adjudicatorId != null
                     ? adjudicatorId
                     : tasks.adjudicatorId(taskId).orElse(null);
             if (finalAdjudicator == null) {
-                throw ApiException.unprocessable("MISSING_ADJUDICATOR", "正式任务必须保留一名指定裁定者");
+                throw ApiException.unprocessable(ErrorCodes.MISSING_ADJUDICATOR, "正式任务必须保留一名指定裁定者");
             }
             if (wanted.contains(finalAdjudicator)) {
-                throw ApiException.unprocessable("ROLE_CONFLICT",
+                throw ApiException.unprocessable(ErrorCodes.ROLE_CONFLICT,
                         "正式任务中裁定者不得兼任被比较的独立标注员");
             }
         }
@@ -170,10 +179,10 @@ public class TaskService {
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
         if (!task.demo()) {
-            throw ApiException.unprocessable("NOT_DEMO_TASK", "只有 DEMO 示范任务需要发布审核");
+            throw ApiException.unprocessable(ErrorCodes.NOT_DEMO_TASK, "只有 DEMO 示范任务需要发布审核");
         }
         if (!("PREPARING".equals(task.demoState()) || "REJECTED".equals(task.demoState()))) {
-            throw ApiException.conflict("INVALID_DEMO_STATE", "当前状态不能提交审核");
+            throw ApiException.conflict(ErrorCodes.INVALID_DEMO_STATE, "当前状态不能提交审核");
         }
         tasks.setDemoState(taskId, "IN_REVIEW");
         tasks.bumpRevision(taskId);
@@ -187,13 +196,13 @@ public class TaskService {
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
         if (!task.demo()) {
-            throw ApiException.unprocessable("NOT_DEMO_TASK", "只有 DEMO 示范任务需要发布审核");
+            throw ApiException.unprocessable(ErrorCodes.NOT_DEMO_TASK, "只有 DEMO 示范任务需要发布审核");
         }
         if (!"IN_REVIEW".equals(task.demoState())) {
-            throw ApiException.conflict("INVALID_DEMO_STATE", "任务不在待审核状态");
+            throw ApiException.conflict(ErrorCodes.INVALID_DEMO_STATE, "任务不在待审核状态");
         }
         if (approve && !reviewProgress.finalExists(taskId)) {
-            throw ApiException.conflict("NO_FINAL_RESULT", "发布前必须存在已确认的最终示范结果");
+            throw ApiException.conflict(ErrorCodes.NO_FINAL_RESULT, "发布前必须存在已确认的最终示范结果");
         }
         tasks.setDemoState(taskId, approve ? "PUBLISHED" : "REJECTED");
         tasks.bumpRevision(taskId);
@@ -204,12 +213,12 @@ public class TaskService {
 
     private void requireUserWithRole(UUID userId, String role, String label) {
         UserDirectoryPort.UserSummary user = users.find(userId)
-                .orElseThrow(() -> ApiException.unprocessable("UNKNOWN_USER", "账号不存在: " + userId));
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.UNKNOWN_USER, "账号不存在: " + userId));
         if (!user.active()) {
-            throw ApiException.unprocessable("INACTIVE_USER", "账号已停用: " + user.displayName());
+            throw ApiException.unprocessable(ErrorCodes.INACTIVE_USER, "账号已停用: " + user.displayName());
         }
         if (!user.roles().contains(role)) {
-            throw ApiException.unprocessable("MISSING_ROLE",
+            throw ApiException.unprocessable(ErrorCodes.MISSING_ROLE,
                     user.displayName() + " 不具备" + label + "角色");
         }
     }

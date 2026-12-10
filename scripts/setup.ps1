@@ -3,7 +3,8 @@
 #   powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 #
 param(
-    [switch]$SkipInstall
+    [switch]$SkipInstall,
+    [ValidateSet('auto', 'docker', 'local')][string]$Mode = 'auto'
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -11,11 +12,20 @@ param(
 Write-Host "法律论证标注与教学支持系统 —— 环境准备" -ForegroundColor White
 Write-Host "项目目录：$Root"
 
+$dockerReady = Assert-Docker
+if ($Mode -eq 'docker' -or ($Mode -eq 'auto' -and $dockerReady)) {
+    if (-not $dockerReady) { throw 'Docker Desktop 未运行，无法准备 Docker 模式。' }
+    & docker compose version
+    if ($LASTEXITCODE -ne 0) { throw '需要 Docker Compose v2。' }
+    Ensure-DotEnv
+    Write-Ok 'Docker 模式已就绪；宿主机无需安装 JDK、Node.js 或 Maven。运行 start.ps1 -Mode docker。'
+    exit 0
+}
+
 Write-Step '检查运行时'
 Assert-Java21
 Assert-Node
 Assert-Npm
-$dockerReady = Assert-Docker
 
 Write-Step '准备 Maven'
 $mvn = Ensure-Maven
@@ -30,24 +40,18 @@ if (-not $SkipInstall) {
     Write-Step '安装前端依赖（npm ci）'
     Push-Location $FrontendDir
     try {
-        if (-not (Test-Path 'node_modules')) {
-            & npm ci --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warn2 'npm ci 失败，尝试 npm install'
-                & npm install --no-audit --no-fund
-            }
-        } else {
-            Write-Ok 'node_modules 已存在，跳过安装'
-        }
+        & npm ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'npm ci 失败；请检查锁文件与网络连接。未完成环境准备。' }
     } finally {
         Pop-Location
     }
 
-    Write-Step '预取后端依赖（Maven）'
+    Write-Step '准备后端编译与测试依赖（Maven test-compile，不运行测试）'
     Push-Location $BackendDir
     try {
-        if ($mvn -eq 'mvn') { & mvn -B -q -DskipTests dependency:go-offline }
-        else { & $mvn -B -q -DskipTests dependency:go-offline }
+        if ($mvn -eq 'mvn') { & mvn -B -DskipTests test-compile }
+        else { & $mvn -B -DskipTests test-compile }
+        if ($LASTEXITCODE -ne 0) { throw 'Maven 依赖下载失败；请检查网络、镜像配置与上方日志。未完成环境准备。' }
         Write-Ok '后端依赖已就绪'
     } finally {
         Pop-Location

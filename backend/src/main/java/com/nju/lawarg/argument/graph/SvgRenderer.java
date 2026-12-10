@@ -48,12 +48,10 @@ public class SvgRenderer {
             if (a == null || b == null) {
                 continue;
             }
-            double ax = a.x();
-            double ay = a.y() - ("PROP".equals(a.kind()) ? a.height() / 2 - 2 : a.height() / 2 - 2);
-            double bx = b.x();
-            double by = b.y() + ("PROP".equals(b.kind()) ? b.height() / 2 - 2 : b.height() / 2 - 2);
-            sb.append("    <line x1=\"").append(fmt(ax)).append("\" y1=\"").append(fmt(ay))
-                    .append("\" x2=\"").append(fmt(bx)).append("\" y2=\"").append(fmt(by))
+            double[] start = boundary(a, b.x(), b.y());
+            double[] end = boundary(b, a.x(), a.y());
+            sb.append("    <line x1=\"").append(fmt(start[0])).append("\" y1=\"").append(fmt(start[1]))
+                    .append("\" x2=\"").append(fmt(end[0])).append("\" y2=\"").append(fmt(end[1]))
                     .append("\" stroke=\"#3a4160\" stroke-width=\"1.7\"")
                     .append(e.arrow() ? " marker-end=\"url(#arrow)\"" : "")
                     .append(" data-relations=\"").append(escapeAttr(String.join(",", e.relationIds())))
@@ -105,6 +103,22 @@ public class SvgRenderer {
 
     private static String fmt(double v) {
         return String.format(java.util.Locale.ROOT, "%.2f", v);
+    }
+
+    /** Same centre-line/outline intersection used by the interactive graph. */
+    private static double[] boundary(GraphView.VisualNode node, double towardX, double towardY) {
+        double dx = towardX - node.x(), dy = towardY - node.y();
+        if (dx == 0 && dy == 0) {
+            return new double[]{node.x(), node.y()};
+        }
+        double scale;
+        if ("PROP".equals(node.kind()) || "I".equals(node.relation())) {
+            scale = Math.min(dx == 0 ? Double.POSITIVE_INFINITY : node.width() / 2 / Math.abs(dx),
+                    dy == 0 ? Double.POSITIVE_INFINITY : node.height() / 2 / Math.abs(dy));
+        } else {
+            scale = 14 / Math.hypot(dx, dy);
+        }
+        return new double[]{node.x() + dx * scale, node.y() + dy * scale};
     }
 
     static String escape(String s) {

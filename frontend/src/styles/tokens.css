@@ -1,0 +1,111 @@
+/* =========================================================================
+ * 设计令牌系统 (Design Tokens)
+ * 视觉定位：专业法律研究与法律论证分析平台
+ * 关键词：Academic · Professional · Minimal · Precise · Structured
+ * ========================================================================= */
+
+:root {
+  /* 基础中性色：暖白底色 + 纯白内容面 + 石墨灰墨色 */
+  --bg: #f5f5f2;
+  --surface: #ffffff;
+  --surface-2: #f9f9f7;
+  --surface-3: #efefe9;
+  --line: #e2e5ea;
+  --line-2: #c7ced8;
+  --line-strong: #a7b1c2;
+
+  /* 文字层级（WCAG AA+ 对比度） */
+  --ink: #172033;
+  --ink-2: #3d485c;
+  --ink-3: #647084;
+
+  /* 权威主强调色：深法学蓝 / 藏青 */
+  --accent: #1e3a5f;
+  --accent-2: #2a4f80;
+  --accent-deep: #142843;
+  --accent-bg: #eef3f9;
+  --accent-bg-strong: #dfeaf6;
+  --accent-line: #c4d5ea;
+
+  /* 语义状态色（低饱和度、清晰可辨） */
+  --ok: #196449;
+  --ok-bg: #e7f4ee;
+  --ok-line: #b2dbc9;
+
+  --warn: #8a5308;
+  --warn-bg: #fbf3e3;
+  --warn-line: #e8cfa1;
+
+  --err: #9c2829;
+  --err-bg: #fceeee;
+  --err-line: #e8bdbe;
+
+  --info: #1e4b7a;
+  --info-bg: #edf4fb;
+  --info-line: #c0d7ee;
+
+  /* 要素标签色标体系 */
+  --sf: #1a606e;
+  --sf-bg: #e5f2f4;
+  --sf-line: #b5d9df;
+
+  --gf: #22664a;
+  --gf-bg: #e6f3ec;
+  --gf-line: #b6dcc8;
+
+  --sm: #3b428a;
+  --sm-bg: #eceef9;
+  --sm-line: #c4c9e8;
+
+  --gm: #224880;
+  --gm-bg: #e8eff9;
+  --gm-line: #bdd0eb;
+
+  --np: #505868;
+  --np-bg: #eef0f3;
+  --np-line: #cdd3dc;
+
+  /* 五种论证关系视觉编码 */
+  --rel-s: #1e3a5f;
+  --rel-s-bg: #edf3f9;
+  --rel-a: #9c2829;
+  --rel-a-bg: #fceeee;
+  --rel-j: #1a606e;
+  --rel-j-bg: #e5f2f4;
+  --rel-m: #8a5308;
+  --rel-m-bg: #fbf3e3;
+  --rel-i: #4b4278;
+  --rel-i-bg: #efedf8;
+
+  /* 间距尺度 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 圆角与阴影（克制、锐利、无装饰性模糊） */
+  --radius: 8px;
+  --radius-sm: 5px;
+  --radius-xs: 3px;
+  --shadow-sm: 0 1px 2px rgba(23, 32, 51, 0.04);
+  --shadow: 0 1px 2px rgba(23, 32, 51, 0.05), 0 4px 12px rgba(23, 32, 51, 0.04);
+  --shadow-lg: 0 12px 32px rgba(23, 32, 51, 0.16);
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px rgba(30, 58, 95, 0.42);
+
+  /* 字体与字号 */
+  --font: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', 'Source Han Sans SC',
+    'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Songti SC', 'Noto Serif CJK SC', 'SimSun', Georgia, serif;
+  --mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace;
+
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 21px;
+  --text-2xl: 25px;
+}

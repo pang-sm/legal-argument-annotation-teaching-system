@@ -27,6 +27,9 @@ public class ExportFailureRecorder {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(UUID taskId, UUID snapshotId, String format, ApiException error) {
+        if (error.status().value() == 401 || error.status().value() == 403 || error.status().value() == 404) {
+            return;
+        }
         String fmt = format == null ? "" : format.toUpperCase();
         if (!"JSON".equals(fmt) && !"SVG".equals(fmt)) {
             return;

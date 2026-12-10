@@ -26,14 +26,14 @@ public class ValidityRepository {
 
     public String current(String objectKind, UUID objectId) {
         List<String> states = jdbc.queryForList("select state from version_validity "
-                        + "where object_kind = ? and object_id = ? order by created_at desc limit 1",
+                        + "where object_kind = ? and object_id = ? order by event_order desc limit 1",
                 String.class, objectKind, objectId);
         return states.isEmpty() ? "VALID" : states.get(0);
     }
 
     public List<String> history(String objectKind, UUID objectId) {
         return jdbc.queryForList("select state from version_validity where object_kind = ? "
-                + "and object_id = ? order by created_at", String.class, objectKind, objectId);
+                + "and object_id = ? order by event_order", String.class, objectKind, objectId);
     }
 
     /**

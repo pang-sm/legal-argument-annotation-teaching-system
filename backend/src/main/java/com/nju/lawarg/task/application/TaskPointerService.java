@@ -25,12 +25,12 @@ public class TaskPointerService implements TaskPointerPort, TaskLockPort {
     @Override
     public void setActiveSegmentation(UUID taskId, UUID unifiedSegVersionId) {
         tasks.find(taskId).orElseThrow(() -> ApiException.notFound("任务不存在"));
-        tasks.updatePointers(taskId, unifiedSegVersionId, null);
+        tasks.setActiveSegmentation(taskId, unifiedSegVersionId);
     }
 
     @Override
     public void setFinalSnapshot(UUID taskId, UUID finalSnapshotId) {
         tasks.find(taskId).orElseThrow(() -> ApiException.notFound("任务不存在"));
-        tasks.updatePointers(taskId, null, finalSnapshotId);
+        tasks.setFinalSnapshot(taskId, finalSnapshotId);
     }
 }

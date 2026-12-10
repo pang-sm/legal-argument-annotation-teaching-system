@@ -71,11 +71,17 @@ public class TaskRepository {
                 .stream().findFirst();
     }
 
-    public void updatePointers(UUID taskId, UUID activeSegId, UUID currentFinalId) {
-        jdbc.update("update annotation_task set active_seg_id = coalesce(?, active_seg_id), "
-                        + "current_final_id = coalesce(?, current_final_id), revision = revision + 1, "
-                        + "updated_at = now() where id = ?",
-                activeSegId, currentFinalId, taskId);
+    public void setActiveSegmentation(UUID taskId, UUID activeSegId) {
+        jdbc.update("update annotation_task set active_seg_id = ?, current_final_id = null, "
+                        + "demo_state = case when demo_state = 'PUBLISHED' then 'PREPARING' else demo_state end, "
+                        + "revision = revision + 1, updated_at = now() where id = ?", activeSegId, taskId);
+    }
+
+    public void setFinalSnapshot(UUID taskId, UUID currentFinalId) {
+        jdbc.update("update annotation_task set current_final_id = ?, "
+                        + "demo_state = case when ?::uuid is null and demo_state = 'PUBLISHED' then 'PREPARING' else demo_state end, "
+                        + "revision = revision + 1, updated_at = now() where id = ?",
+                currentFinalId, currentFinalId, taskId);
     }
 
     public void setDemoState(UUID taskId, String state) {

@@ -1,5 +1,7 @@
 package com.nju.lawarg.export.api;
 
+import com.nju.lawarg.common.ErrorCodes;
+
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.export.application.ExportFailureRecorder;
@@ -53,7 +55,7 @@ public class ResultController {
     public ResponseEntity<String> resultSvg(@PathVariable UUID taskId, @PathVariable UUID snapshotId) {
         ExportService.ResultBundle bundle = exports.result(taskId, snapshotId);
         if (bundle.svg() == null || bundle.svg().isBlank()) {
-            throw ApiException.unprocessable("NO_GRAPH", "当前结果没有关系结构，无法生成图示");
+            throw ApiException.unprocessable(ErrorCodes.NO_GRAPH, "当前结果没有关系结构，无法生成图示");
         }
         return ResponseEntity.ok()
                 .header("Content-Type", "image/svg+xml;charset=UTF-8")
@@ -64,7 +66,7 @@ public class ResultController {
     public ResponseEntity<ExportService.ExportResult> export(@PathVariable UUID taskId,
                                                              @RequestBody ExportRequest request) {
         if (request.snapshotId() == null) {
-            throw ApiException.invalid("MISSING_SNAPSHOT", "必须指定要导出的快照");
+            throw ApiException.invalid(ErrorCodes.MISSING_SNAPSHOT, "必须指定要导出的快照");
         }
         try {
             return ResponseEntity.status(201).body(exports.export(taskId, request.snapshotId(),

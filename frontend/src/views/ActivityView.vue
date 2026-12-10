@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingLabelText, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
+import { documentTypeLabel } from '@/utils/presentation'
 
 const route = useRoute()
 const activityId = String(route.params.id)
@@ -25,7 +27,10 @@ const notesError = ref('')
 const notesLoading = ref(false)
 
 const expected = ref<Record<string, string>>({})
-const relationKeys = ref('')
+const relationKind = ref<TeachingRelationKind>('S')
+const relationArgs = ref(['', ''])
+const relationQuestions = ref<{ key: string; guideSection: string }[]>([])
+const memberSearch = ref('')
 const guideSection = ref('§5.1')
 const noteKind = ref<'DIFFICULT_ITEM' | 'CALIBRATION_SUGGESTION'>('DIFFICULT_ITEM')
 const noteContent = ref('')
@@ -33,7 +38,21 @@ const addMemberId = ref('')
 const candidates = ref<{ id: string; displayName: string; loginName: string; roles: string[] }[]>([])
 
 const isTeacher = computed(() => activity.value?.myRole === 'TEACHER')
-const labelCodes = computed(() => (ruleSet.value?.labels ?? []).map((label) => label.code))
+const labelOptions = computed(() => ruleSet.value?.labels ?? [])
+const filteredCandidates = computed(() => candidates.value.filter(user => `${user.displayName} ${user.loginName}`.toLocaleLowerCase().includes(memberSearch.value.trim().toLocaleLowerCase()) && !activity.value?.members.some(member => member.userId === user.id && member.active)))
+const selectedCandidateValid = computed(() => filteredCandidates.value.some(user => user.id === addMemberId.value))
+watch(filteredCandidates, () => { if (!selectedCandidateValid.value) addMemberId.value = '' })
+const questionCount = computed(() => Object.values(expected.value).filter(Boolean).length + relationQuestions.value.length)
+function addRelationQuestion() {
+  try {
+    const key = canonicalTeachingRelation(relationKind.value, relationArgs.value)
+    if (!relationArgs.value.every(arg => activity.value?.segments.some(segment => segment.key === arg))) throw new Error('请选择当前活动的固定片段。')
+    if (relationQuestions.value.some(question => question.key === key)) throw new Error('该关系题已在清单中。')
+    relationQuestions.value.push({ key, guideSection: guideSection.value || '§5.1' })
+    relationArgs.value = ['', '']
+  } catch (e) { toastWarn(errorMessage(e)) }
+}
+function changeRelationKind() { relationArgs.value = ['', ''] }
 
 async function loadAll() {
   loading.value = true
@@ -77,7 +96,7 @@ async function refreshSummary() {
 }
 
 async function addMember() {
-  if (!addMemberId.value) return
+  if (busy.value || !isTeacher.value || !selectedCandidateValid.value) return
   busy.value = true
   try {
     await api.patch(`/activities/${activityId}/members`, { add: [addMemberId.value], remove: [] })
@@ -117,14 +136,13 @@ async function publishAnswerKey() {
       enabled: true
     })
   }
-  for (const line of relationKeys.value.split('\n')) {
-    const key = line.trim()
-    if (!key) continue
+  for (const question of relationQuestions.value) {
+    const key = question.key
     items.push({
       itemKey: key,
       dimension: 'RELATION_KEY',
       expectedValue: { canonicalKey: key },
-      guideSection: guideSection.value || '§5.1',
+      guideSection: question.guideSection,
       enabled: true
     })
   }
@@ -183,10 +201,10 @@ onMounted(loadAll)
 <template>
   <div v-if="loading" class="empty">加载活动详情…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
-  <template v-else-if="activity">
+  <div v-else-if="activity" class="teaching-view activity-view">
     <PageHeader
       :title="activity.name || '教学活动'"
-      :subtitle="`${activity.documentTitle || ''} · ${activity.documentType || ''} · ${activity.answerPublished ? `标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
+      :subtitle="`${activity.documentTitle || ''} · ${documentTypeLabel(activity.documentType)} · ${activity.answerPublished ? `标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
       :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动', to: '/activities' }, { label: activity.name || '活动详情' }]"
     >
       <template #actions>
@@ -243,14 +261,17 @@ onMounted(loadAll)
           </table>
         </div>
 
-        <div v-if="isTeacher" class="row mt">
+        <div v-if="isTeacher" class="member-add mt">
+          <label class="fld">搜索可加入学生<input v-model="memberSearch" aria-label="搜索可加入学生姓名或账号" placeholder="输入姓名或账号" /></label>
+          <div class="row">
           <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学生账号">
             <option value="">选择学生账号…</option>
-            <option v-for="user in candidates" :key="user.id" :value="user.id">
+            <option v-for="user in filteredCandidates" :key="user.id" :value="user.id">
               {{ user.displayName }}（{{ user.loginName }}）
             </option>
           </select>
-          <button type="button" class="btn btn-ghost sm" :disabled="busy || !addMemberId" @click="addMember">加入活动</button>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || !selectedCandidateValid" @click="addMember">加入活动</button>
+          </div>
         </div>
         <p class="note mt">移除成员只停止后续访问，历史试标记录永久保留。</p>
       </section>
@@ -278,8 +299,8 @@ onMounted(loadAll)
                       {{ row.state === 'SUBMITTED' ? '已提交' : '未提交' }}
                     </span>
                   </td>
-                  <td class="num">{{ row.correct ?? '—' }}</td>
-                  <td class="num">{{ row.comparable ?? '—' }}</td>
+                  <td class="num">{{ row.state === 'SUBMITTED' ? row.correct ?? '—' : '—' }}</td>
+                  <td class="num">{{ row.state === 'SUBMITTED' ? row.comparable ?? '—' : '—' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -292,25 +313,26 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>标准答案配置</h2>
           <span class="spacer"></span>
-          <span v-if="answerKey" class="pill pill-ok">v{{ answerKey.versionNo }} · {{ answerKey.state }}</span>
+          <span v-if="answerKey" class="pill pill-ok">v{{ answerKey.versionNo }} · {{ answerKey.state === 'PUBLISHED' ? '已发布' : '草稿' }}</span>
           <span v-else class="pill pill-demo">尚未发布</span>
         </div>
 
         <div v-if="answerKey" class="mb-sm">
           <div class="table-wrap">
-            <table class="tbl">
-              <thead><tr><th>题目</th><th>维度</th><th>期望值</th><th>指南依据</th><th>启用</th></tr></thead>
+            <table class="tbl answer-table">
+              <thead><tr><th>题号 / 对象</th><th>考查题型</th><th>标准答案</th><th>指南依据</th><th>状态</th></tr></thead>
               <tbody>
-                <tr v-for="item in answerKey.items" :key="item.id">
-                  <td class="mono small">{{ item.itemKey }}</td>
-                  <td>{{ item.dimension }}</td>
-                  <td class="mono small">{{ item.expectedValue }}</td>
+                <tr v-for="(item, index) in answerKey.items" :key="item.id">
+                  <td>{{ item.dimension === 'ELEMENT_LABEL' ? `片段 ${item.itemKey}` : `${item.dimension.startsWith('RELATION') ? '关系题' : '题目'} #${index + 1}` }}</td>
+                  <td>{{ teachingDimension(item.dimension) }}</td>
+                  <td>{{ teachingAnswerText(item.expectedValue, item.dimension, labelOptions) }}</td>
                   <td>{{ item.guideSection }}</td>
-                  <td>{{ item.enabled ? '是' : '否' }}</td>
+                  <td>{{ item.enabled ? '参与比对' : '已停用' }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <details class="answer-technical"><summary>高级详情：已发布题目原始数据</summary><pre>{{ JSON.stringify(answerKey.items, null, 2) }}</pre></details>
           <p class="note mt-sm">标准答案仅在服务端用于比对，学生在提交试标前不会收到任何期望值。</p>
         </div>
 
@@ -318,21 +340,30 @@ onMounted(loadAll)
           <h4>按片段配置要素标准标签（生成新版本）</h4>
           <div v-for="segment in activity.segments" :key="segment.key" class="adj-line">
             <b>{{ segment.key }}</b>
-            <span class="small" style="flex: 1">{{ segment.quote.slice(0, 36) }}{{ segment.quote.length > 36 ? '…' : '' }}</span>
-            <select v-model="expected[segment.key]" class="btn-mini">
+            <span class="small" style="flex: 1">{{ segment.quote }}</span>
+            <select v-model="expected[segment.key]" class="btn-mini" :aria-label="`${segment.key} 标准要素类型`" :disabled="busy">
               <option value="">不参与评分</option>
-              <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
+              <option v-for="label in labelOptions" :key="label.code" :value="label.code">{{ teachingLabelText(label.code, labelOptions) }}</option>
             </select>
           </div>
 
-          <label class="fld mt">
-            额外关系题（每行一个规范键，例如 S(P:S1,P:S2)）
-            <textarea v-model="relationKeys" rows="3" placeholder="S(P:S1,P:S2)"></textarea>
-          </label>
-          <label class="fld">
-            指南依据
-            <input v-model="guideSection" placeholder="§5.1.1" />
-          </label>
+          <h4 class="mt">平面论证关系题</h4>
+          <p class="note">与学生作答能力一致：仅引用固定片段，不配置嵌套关系。支持、反对、匹配保留参数方向；组合、同一不区分顺序。</p>
+          <div class="relation-question-builder">
+            <label class="fld">关系类型<select v-model="relationKind" aria-label="关系题类型" :disabled="busy" @change="changeRelationKind"><option v-for="(name, kind) in teachingRelationNames" :key="kind" :value="kind">{{ kind }} · {{ name }}关系</option></select></label>
+            <label v-for="(_, index) in relationArgs" :key="index" class="fld">{{ ['S', 'A', 'M'].includes(relationKind) ? (index === 0 ? '参数 1 · 起点' : '参数 2 · 目标') : `成员 ${index + 1}` }}<select v-model="relationArgs[index]" :aria-label="`关系题参数 ${index + 1}`" :disabled="busy"><option value="">请选择片段</option><option v-for="segment in activity.segments" :key="segment.key" :value="segment.key" :disabled="relationArgs.includes(segment.key) && relationArgs[index] !== segment.key">{{ segment.key }} · {{ segment.quote }}</option></select></label>
+            <label class="fld">指南依据<input v-model="guideSection" :disabled="busy" placeholder="§5.1" /></label>
+          </div>
+          <div class="row">
+            <button v-if="['J', 'I'].includes(relationKind)" type="button" class="btn btn-ghost sm" :disabled="busy || relationArgs.length >= activity.segments.length" @click="relationArgs.push('')">增加成员槽位</button>
+            <button v-if="relationArgs.length > 2" type="button" class="btn btn-ghost sm" :disabled="busy" @click="relationArgs.pop()">减少成员槽位</button>
+            <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="addRelationQuestion">加入题目清单</button>
+          </div>
+          <div v-if="relationQuestions.length" class="question-list">
+            <div v-for="(question, index) in relationQuestions" :key="question.key" class="adj-line"><strong>{{ readableTeachingRelation(question.key) }}</strong><span class="note">指南 {{ question.guideSection }}</span><button type="button" class="btn-mini btn-mini-danger" :aria-label="`移除关系题 ${index + 1}`" :disabled="busy" @click="relationQuestions.splice(index, 1)">移除题目</button></div>
+          </div>
+          <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · 共 {{ questionCount }} 道题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 §4.2</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
+          <details v-if="relationQuestions.length" class="answer-technical"><summary>高级详情：关系规范键</summary><p v-for="question in relationQuestions" :key="question.key" class="mono">{{ question.key }}</p></details>
           <button type="button" class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
             生成并发布新答案版本
           </button>
@@ -349,7 +380,7 @@ onMounted(loadAll)
             <option value="DIFFICULT_ITEM">疑难题</option>
             <option value="CALIBRATION_SUGGESTION">指南校准建议</option>
           </select>
-          <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" placeholder="记录教学中的典型分歧与处理建议" />
+          <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" aria-label="教学笔记内容" placeholder="记录教学中的典型分歧与处理建议" />
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
         </div>
         <LoadError :error="notesError" stale :loading="notesLoading" @retry="refreshNotes" />
@@ -383,9 +414,9 @@ onMounted(loadAll)
             <dt>当前状态</dt>
             <dd>{{ attempt.submitted ? '已提交（快照已保存）' : '草稿未提交' }}</dd>
             <dt>可比项</dt>
-            <dd>{{ attempt.comparable ?? '—' }}</dd>
+            <dd>{{ attempt.submitted ? attempt.comparable ?? '—' : '—' }}</dd>
             <dt>正确项</dt>
-            <dd>{{ attempt.correct ?? '—' }}</dd>
+            <dd>{{ attempt.submitted ? attempt.correct ?? '—' : '—' }}</dd>
           </dl>
           <div class="row mt">
             <router-link class="btn btn-primary sm" :to="`/attempt/${activityId}`">
@@ -403,5 +434,7 @@ onMounted(loadAll)
       <router-link class="btn btn-ghost sm" to="/activities">返回活动列表</router-link>
       <router-link class="btn btn-ghost sm" to="/demo">DEMO 示范学习</router-link>
     </div>
-  </template>
+  </div>
 </template>
+
+<style scoped src="../styles/teaching.css"></style>

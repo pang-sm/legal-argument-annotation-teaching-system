@@ -14,6 +14,8 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   const selectedSegmentId = ref<string | null>(null)
   const highlightRelation = ref<string | null>(null)
   const draftDirty = ref(false)
+  const saveError = ref('')
+  const saveConflict = ref(false)
   const builderKind = ref<'S' | 'A' | 'J' | 'M' | 'I'>('S')
   const builderMembers = ref<Member[]>([])
 
@@ -221,6 +223,8 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
         JSON.parse(sentPayload),
         draft.value.revision
       )
+      saveError.value = ''
+      saveConflict.value = false
       if (JSON.stringify({ elements: elements.value, relationNodes: relations.value, roots: roots.value }) === sentPayload) {
         installDraft(result)
       } else {
@@ -234,7 +238,9 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
         toastOk(`草稿已保存（修订号 ${result.revision}）`)
       }
     } catch (e) {
-      toastError(errorMessage(e))
+      saveError.value = errorMessage(e)
+      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && e.status === 409)
+      toastError(saveError.value)
     } finally {
       busy.value = false
     }
@@ -289,7 +295,7 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   }
 
 
-  return { draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
+  return { saveError, saveConflict, draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
     propositionLabels, nonPropositionLabels, segments, selectedSegment, selectedLabel, currentKindDef, builderHint, memberRequirement,
     labelHelp, validityBanner, canEdit, loadDraft, setLabel, clearLabel, setPropositionText, addMember, removeMember, memberLabel,
     addRelation, removeRelation, toggleRoot, relationExpression, saveDraft, submitAnnotation, restartDraft, selectSegment }

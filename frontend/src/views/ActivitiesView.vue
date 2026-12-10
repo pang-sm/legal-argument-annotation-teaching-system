@@ -20,6 +20,9 @@ const router = useRouter()
 const activities = ref<ActivityView[]>([])
 const samples = ref<TaskView[]>([])
 const students = ref<DirectoryUser[]>([])
+const studentSearch = ref('')
+const filteredStudents = computed(() => students.value.filter(student => `${student.displayName} ${student.loginName}`.toLocaleLowerCase().includes(studentSearch.value.trim().toLocaleLowerCase())))
+function selectVisibleStudents() { form.value.memberIds = [...new Set([...form.value.memberIds, ...filteredStudents.value.map(student => student.id)])] }
 const loading = ref(true)
 const error = ref('')
 const loaded = ref(false)
@@ -131,9 +134,10 @@ onMounted(load)
 </script>
 
 <template>
+  <div class="teaching-view activities-view">
   <PageHeader
     title="教学活动"
-    subtitle="教学活动使用固定片段计划，学生在提交试标前不会看到标准答案。教学试标与正式标注数据完全隔离，未提交学生不产生成绩。"
+    subtitle="选择活动，基于固定片段完成独立试标与课后反馈。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动' }]"
   >
     <template #actions>
@@ -158,10 +162,10 @@ onMounted(load)
           <b>{{ activity.name }}</b>
           <em>{{ activity.documentTitle }}</em>
           <div class="row tight mt-sm">
-            <span class="pill pill-off">成员 {{ activity.memberCount }}</span>
-            <span class="pill pill-ok">已提交 {{ activity.submittedCount }}</span>
+            <span class="pill pill-off">当前成员 {{ activity.memberCount }} 人</span>
+            <span class="pill pill-ok">累计已提交 {{ activity.submittedCount }} 人</span>
             <span :class="activity.answerPublished ? 'pill pill-formal' : 'pill pill-demo'">
-              {{ activity.answerPublished ? '已配置标准答案' : '未配置标准答案' }}
+              {{ activity.answerPublished ? `标准答案已发布${activity.answerVersion == null ? '' : ` v${activity.answerVersion}`}` : '待配置标准答案' }}
             </span>
           </div>
         </router-link>
@@ -208,8 +212,11 @@ onMounted(load)
       <h4 class="mt">学生成员</h4>
       <p class="note">当前列表仅展示具有学生身份的账号；教师可随时在活动详情页增减成员。</p>
       <div v-if="students.length === 0" class="note">暂无可选学生账号。</div>
-      <div v-else class="member-list">
-        <label v-for="student in students" :key="student.id" class="member-row" style="cursor: pointer">
+      <template v-else>
+      <label class="fld mt">搜索学生<input v-model="studentSearch" aria-label="搜索学生姓名或账号" placeholder="输入姓名或账号" /></label>
+      <div class="row member-selection-actions"><button type="button" class="btn btn-ghost sm" :disabled="!filteredStudents.length" @click="selectVisibleStudents">全选当前结果</button><button type="button" class="btn btn-ghost sm" :disabled="!form.memberIds.length" @click="form.memberIds = []">清空选择</button><span class="note">当前显示 {{ filteredStudents.length }} / {{ students.length }} 人</span></div>
+      <div class="member-list">
+        <label v-for="student in filteredStudents" :key="student.id" class="member-row" style="cursor: pointer">
           <input
             type="checkbox"
             :checked="form.memberIds.includes(student.id)"
@@ -217,10 +224,10 @@ onMounted(load)
           />
           <b>{{ student.displayName }}</b>
           <span class="mono">{{ student.loginName }}</span>
-          <span class="spacer"></span>
-          <span class="note">{{ student.roles.join(' / ') }}</span>
         </label>
       </div>
+      <p v-if="!filteredStudents.length" class="empty">没有匹配的学生账号。</p>
+      </template>
 
       <div class="row mt">
         <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error || planLoading || !!planError || !plan.length" @click="createActivity">创建活动</button>
@@ -228,4 +235,7 @@ onMounted(load)
       </div>
     </section>
   </template>
+  </div>
 </template>
+
+<style scoped src="../styles/teaching.css"></style>

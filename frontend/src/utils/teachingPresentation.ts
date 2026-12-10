@@ -1,0 +1,56 @@
+type Label = { code: string; definition?: string }
+export type TeachingRelationKind = 'S' | 'A' | 'J' | 'M' | 'I'
+export const teachingRelationNames: Record<string, string> = { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }
+
+/** Names are taken from the activity's bound guide, including all leaf subtypes. */
+export function teachingLabelText(code: string | null | undefined, labels: Label[] = []) {
+  if (!code) return '未标注'
+  const definition = labels.find(label => label.code === code)?.definition
+  const name = definition?.split(/[：:。\n]/)[0]?.trim()
+  return name ? `${code} · ${name}` : code
+}
+
+/** Mirrors AnswerComparator: S/A/M preserve order, J/I use a Java TreeSet. */
+export function canonicalTeachingRelation(kind: TeachingRelationKind, members: string[]) {
+  if (members.length < 2 || (['S', 'A', 'M'].includes(kind) && members.length !== 2)) {
+    throw new Error('支持、反对、匹配关系需要两个参数；组合、同一关系至少需要两个成员。')
+  }
+  if (members.some(member => !member || /[(),:\s]/.test(member)) || new Set(members).size !== members.length) {
+    throw new Error('请选择不同的固定片段；本练习仅支持平面关系。')
+  }
+  const parts = members.map(member => `P:${member}`)
+  if (kind === 'J' || kind === 'I') parts.sort()
+  return `${kind}(${parts.join(',')})`
+}
+
+export function teachingDimension(dimension: string) {
+  return ({ ELEMENT_LABEL: '要素类型', RELATION_KEY: '论证关系', RELATION_DIRECTION: '关系方向', RELATION_MEMBER: '关系成员', BOUNDARY: '切割边界' } as Record<string, string>)[dimension] ?? '其他题目'
+}
+
+export function readableTeachingRelation(key: string) {
+  // Also display existing nested read-only records without exposing P: storage syntax.
+  return key.replace(/P:([^,()]+)/g, '$1').replace(/([SAJMI])\(([^()]*)\)/g, (_, kind: string, body: string) => {
+    const separator = ['S', 'A', 'M'].includes(kind) ? ' → ' : '、'
+    return `${teachingRelationNames[kind]}关系（${body.split(',').join(separator)}）`
+  })
+}
+
+export function teachingAnswerText(value: string | null | undefined, dimension: string, labels: Label[] = []) {
+  if (!value) return '（未填）'
+  let text = value
+  try {
+    const parsed = JSON.parse(value)
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.labelCode === 'string') text = parsed.labelCode
+      else if (typeof parsed.canonicalKey === 'string') text = parsed.canonicalKey
+      else if (typeof parsed.members === 'string') text = `${teachingRelationNames[parsed.kind] ?? ''}关系成员：${parsed.members}`
+      else return '该答案请在高级详情中核查'
+    }
+  } catch { /* Feedback API also returns plain codes and expressions. */ }
+  return dimension === 'ELEMENT_LABEL' ? teachingLabelText(text, labels) : readableTeachingRelation(text)
+}
+
+export function teachingQuestionTitle(dimension: string, itemKey: string) {
+  if (dimension === 'ELEMENT_LABEL') return `要素类型题 · 片段 ${itemKey}`
+  return `${teachingDimension(dimension)}题 · ${readableTeachingRelation(itemKey)}`
+}

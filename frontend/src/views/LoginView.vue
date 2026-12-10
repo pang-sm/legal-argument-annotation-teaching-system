@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { accountRoleLabel } from '@/utils/presentation'
 import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '@/stores/session'
 import { errorMessage } from '@/api/client'
@@ -7,6 +8,8 @@ import { toastError, toastOk } from '@/stores/toast'
 
 const router = useRouter()
 const route = useRoute()
+
+const showDemoAccounts = import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true'
 
 const mode = ref<'login' | 'register'>('login')
 const loginName = ref('')
@@ -68,21 +71,11 @@ async function submit() {
       </div>
 
       <h1>以结构化方法分析裁判说理</h1>
-      <p class="auth-sub">
-        面向中文裁判文书说理部分的人工标注、双人独立盲标、人工裁定与法律论证教学平台。
-        支持四阶段标注工作台（文本切割、要素类型、关系标注、论证图示）、版本化快照追踪、JSON/SVG 同源导出及教学独立试标。
-      </p>
-      <p class="auth-sub">
-        正式标注与教学辅助共享指南与工具，但权限归属与业务数据严格隔离：所有权限均由服务端依据账号角色与归属实时校验。
-      </p>
+      <p class="auth-sub">阅读裁判理由，标注论证结构，开展独立试标与教学反馈。</p>
 
-      <div class="card mt">
-        <div class="card-head">
-          <h3>本地演示账号</h3>
-          <span class="spacer"></span>
-          <span class="note">口令均为 <code class="mono">demo1234</code></span>
-        </div>
-        <p class="note">点击下方任一账号可快速填入登录表单；仅限课程本地演示使用。</p>
+      <details v-if="showDemoAccounts" class="ref-box mt demo-accounts">
+        <summary>本地课程演示账号（点击展开）</summary>
+        <p class="note">仅限演示环境，口令 demo1234。</p>
         <div class="demo-users">
           <button
             v-for="demo in demos"
@@ -93,33 +86,29 @@ async function submit() {
           >
             <div class="row tight" style="justify-content: space-between">
               <b>{{ demo.name }}</b>
-              <span class="pill pill-off" style="font-size: 10px; padding: 1px 6px">{{ demo.role }}</span>
+              <span class="pill pill-off" >{{ demo.role.split(' + ').map(accountRoleLabel).join(' · ') }}</span>
             </div>
-            <em>{{ demo.login }}</em>
-            <span>{{ demo.note }}</span>
           </button>
         </div>
-      </div>
+      </details>
     </section>
 
     <section class="card auth-card">
-      <div class="tabs" role="tablist">
+      <div class="tabs">
         <button
           type="button"
-          role="tab"
           class="tab"
           :class="{ on: mode === 'login' }"
-          :aria-selected="mode === 'login'"
+          :aria-pressed="mode === 'login'"
           @click="mode = 'login'"
         >
           账号登录
         </button>
         <button
           type="button"
-          role="tab"
           class="tab"
           :class="{ on: mode === 'register' }"
-          :aria-selected="mode === 'register'"
+          :aria-pressed="mode === 'register'"
           @click="mode = 'register'"
         >
           注册普通账号
@@ -153,9 +142,9 @@ async function submit() {
         </button>
       </form>
 
-      <div class="rule-inline mt">
+      <div v-if="mode === 'register'" class="rule-inline mt">
         <p>
-          注册仅创建无业务角色的普通账号。学生与标注员可在登录后自助申请并由管理员审批；教师、任务创建者、裁定者与管理员由系统管理员授予。
+          注册后可申请学生或标注员角色，由管理员审批。
         </p>
       </div>
     </section>

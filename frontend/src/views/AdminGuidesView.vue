@@ -2,7 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { GuideVersion, RuleSet } from '@/api/types'
-import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import PageHeader from '@/components/PageHeader.vue'
+import { toastError, toastOk } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
 const versions = ref<GuideVersion[]>([])
@@ -95,24 +96,27 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>指南版本</h1>
-    <p>
-      启用新版本只影响后续选择；已开始任务继续绑定原版本。导入失败或规则不完整时，上一有效版本保持不变。
-    </p>
-  </div>
+  <PageHeader
+    title="指南版本"
+    subtitle="启用新版本只影响后续选择；已开始任务继续绑定原版本。导入失败或规则不完整时，上一有效版本保持不变。"
+    :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '指南版本' }]"
+  >
+    <template #actions>
+      <button type="button" class="btn btn-primary sm" :disabled="!current" @click="startClone">基于当前版本登记新版本</button>
+    </template>
+  </PageHeader>
 
   <div v-if="loading" class="empty">加载中…</div>
   <template v-else>
-    <div class="card">
+    <section class="card">
       <div class="card-head">
         <h2>已登记版本</h2>
         <span class="spacer"></span>
-        <button class="btn btn-ghost sm" :disabled="!current" @click="startClone">基于当前版本登记新版本</button>
+        <span class="note">共 {{ versions.length }} 个版本</span>
       </div>
-      <div class="card-body">
+      <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>版次</th><th>状态</th><th>生效时间</th><th>来源哈希</th><th style="width: 90px">操作</th></tr></thead>
+          <thead><tr><th>版次</th><th>状态</th><th>生效时间</th><th>来源哈希</th><th style="width: 100px">操作</th></tr></thead>
           <tbody>
             <tr v-for="version in versions" :key="version.id">
               <td><b>{{ version.versionCode }}</b></td>
@@ -122,7 +126,7 @@ onMounted(load)
               <td class="note">{{ formatDate(version.effectiveAt) }}</td>
               <td class="mono small">{{ version.sourceHash.slice(0, 16) }}…</td>
               <td>
-                <button v-if="version.state !== 'ACTIVE'" class="btn-mini" :disabled="busy" @click="activate(version)">
+                <button v-if="version.state !== 'ACTIVE'" type="button" class="btn-mini" :disabled="busy" @click="activate(version)">
                   启用
                 </button>
                 <span v-else class="note">当前生效</span>
@@ -131,34 +135,36 @@ onMounted(load)
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
 
-    <div v-if="showEditor" class="card">
-      <div class="card-head"><h2>登记新版本</h2></div>
-      <div class="card-body">
-        <label class="fld">
-          版次编号
-          <input v-model="versionCode" />
-        </label>
-        <label class="fld">
-          章节与标签字典（JSON）
-          <textarea v-model="payloadText" rows="14" class="mono"></textarea>
-        </label>
-        <div class="row">
-          <button class="btn btn-primary sm" :disabled="busy || !versionCode" @click="register">登记并启用</button>
-          <button class="btn btn-ghost sm" @click="showEditor = false">取消</button>
-        </div>
-        <p class="note mt">
-          新标签必须进入新指南版本；启用后旧任务仍按原版本解释。不得直接改写已提交快照引用的规则。
-        </p>
+    <section v-if="showEditor" class="card">
+      <div class="card-head"><h2>登记新版本（JSON 结构）</h2></div>
+      <label class="fld">
+        版次编号
+        <input v-model="versionCode" />
+      </label>
+      <label class="fld">
+        章节与标签字典（JSON）
+        <textarea v-model="payloadText" rows="14" class="mono"></textarea>
+      </label>
+      <div class="row">
+        <button type="button" class="btn btn-primary sm" :disabled="busy || !versionCode" @click="register">登记并启用</button>
+        <button type="button" class="btn btn-ghost sm" @click="showEditor = false">取消</button>
       </div>
-    </div>
+      <p class="note mt">
+        新标签必须进入新指南版本；启用后旧任务仍按原版本解释。不得直接改写已提交快照引用的规则。
+      </p>
+    </section>
 
-    <div v-if="current" class="card">
-      <div class="card-head"><h2>当前生效：{{ current.versionCode }}</h2></div>
-      <div class="card-body">
+    <section v-if="current" class="card">
+      <div class="card-head">
+        <h2>当前生效章节：{{ current.versionCode }}</h2>
+        <span class="spacer"></span>
+        <span class="note">{{ current.sections.length }} 节 · {{ current.labels.length }} 个叶标签</span>
+      </div>
+      <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>章节</th><th>标题</th><th>正文长度</th></tr></thead>
+          <thead><tr><th>章节</th><th>标题</th><th class="num">正文长度</th></tr></thead>
           <tbody>
             <tr v-for="section in current.sections" :key="section.sectionKey">
               <td class="mono">{{ section.sectionKey }}</td>
@@ -168,6 +174,6 @@ onMounted(load)
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   </template>
 </template>

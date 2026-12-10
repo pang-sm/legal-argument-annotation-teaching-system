@@ -5,6 +5,7 @@ import { api, errorMessage } from '@/api/client'
 import type { ExportResult, GraphView, ResultBundle, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
 
@@ -42,16 +43,16 @@ const loading = ref(true)
 const error = ref('')
 const resultLoading = ref(false)
 const resultError = ref('')
+const activeSegmentId = ref<string | null>(null)
+const highlightRelation = ref<string | null>(null)
 
 const selectedSnapshot = computed(() => snapshots.value.find((s) => s.snapshotId === selected.value) ?? null)
-
 const result = computed<Record<string, any> | null>(() => (bundle.value?.result as Record<string, any>) ?? null)
 
 const segments = computed<any[]>(() => result.value?.segmentation?.segments ?? [])
 const elements = computed<any[]>(() => result.value?.elements ?? [])
 const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
-
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
 
 const labelBySegment = computed(() => {
@@ -105,6 +106,8 @@ async function loadAll() {
 async function loadResult(snapshotId: string) {
   bundle.value = null
   resultError.value = ''
+  activeSegmentId.value = null
+  highlightRelation.value = null
   resultLoading.value = true
   try {
     const data = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
@@ -130,13 +133,13 @@ async function exportAs(format: 'JSON' | 'SVG') {
   if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
   busy.value = true
   try {
-    const result = await api.post<ExportResult>(`/tasks/${taskId}/exports`, {
+    const res = await api.post<ExportResult>(`/tasks/${taskId}/exports`, {
       snapshotId: selected.value,
       format,
       operationId: crypto.randomUUID()
     })
     toastOk(`${format} 已生成`)
-    window.open(`/api/v1/files/${result.fileId}/download`, '_blank')
+    window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
     exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
   } catch (e) {
     toastError(errorMessage(e))
@@ -159,78 +162,78 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="error" class="alert alert-error">{{ error }}</div>
+  <div v-if="loading" class="empty">加载成果与导出…</div>
+  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
   <template v-else-if="task">
-    <div class="page-head">
-      <h1>成果与导出</h1>
-      <p>
-        {{ task.name }} · {{ taskKindLabel(task.kind) }} · 指南 {{ task.guideVersionCode }}。
-        结果页与导出使用同一份快照与同一投影规则生成，失效版本不能作为当前成果导出。
-      </p>
-    </div>
+    <PageHeader
+      title="成果与导出"
+      :subtitle="`${task.name} · ${taskKindLabel(task.kind)} · 指南 ${task.guideVersionCode}。页面展示与 JSON/SVG 导出均源自服务端同一快照与投影规则，已失效版本不可作为当前成果导出。`"
+      :breadcrumbs="[{ label: '首页', to: '/' }, { label: '我的任务', to: '/tasks' }, { label: '成果与导出' }]"
+    >
+      <template #actions>
+        <router-link v-if="task.canAnnotate" class="btn btn-ghost sm" :to="`/tasks/${taskId}/workbench`">标注工作台</router-link>
+        <router-link v-if="task.canAdjudicate" class="btn btn-ghost sm" :to="`/tasks/${taskId}/adjudication`">裁定工作台</router-link>
+      </template>
+    </PageHeader>
 
     <div class="grid-2">
-      <div class="card">
+      <section class="card">
         <div class="card-head">
-          <h2>可选版本</h2>
+          <h2>可选快照版本</h2>
           <span class="spacer"></span>
-          <span class="note">{{ snapshots.length }} 个快照</span>
+          <span class="note">共 {{ snapshots.length }} 个快照</span>
         </div>
-        <div class="card-body">
-          <div v-if="snapshots.length === 0" class="empty">尚无提交或最终结果。</div>
-          <div v-else class="seg-list" style="max-height: 260px">
-            <div
-              v-for="snapshot in snapshots"
-              :key="snapshot.snapshotId"
-              class="seg-item"
-              :class="{ on: selected === snapshot.snapshotId }"
-              @click="choose(snapshot.snapshotId)"
-            >
-              <div class="si-head">
-                <b>{{ snapshot.sourceKind === 'FINAL' ? '最终版' : '个人版' }}</b>
-                <span class="pill" :class="snapshot.valid ? 'pill-ok' : 'pill-off'">
-                  {{ snapshot.valid ? '有效' : '历史失效' }}
-                </span>
-                <span class="len">{{ formatDate(snapshot.submittedAt) }}</span>
-              </div>
-              <p>{{ snapshot.ownerName }} · <code>{{ snapshot.snapshotId.slice(0, 8) }}</code></p>
-              <p class="note mono">{{ snapshot.contentHash.slice(0, 24) }}…</p>
+        <div v-if="snapshots.length === 0" class="empty">尚无提交或最终结果。</div>
+        <div v-else class="seg-list" style="max-height: 270px">
+          <div
+            v-for="snapshot in snapshots"
+            :key="snapshot.snapshotId"
+            class="seg-item"
+            :class="{ on: selected === snapshot.snapshotId }"
+            @click="choose(snapshot.snapshotId)"
+          >
+            <div class="si-head">
+              <b>{{ snapshot.sourceKind === 'FINAL' ? '最终版' : '个人版' }}</b>
+              <span class="pill" :class="snapshot.valid ? 'pill-ok' : 'pill-err'">
+                {{ snapshot.valid ? '有效' : '历史失效' }}
+              </span>
+              <span class="len">{{ formatDate(snapshot.submittedAt) }}</span>
             </div>
+            <p>{{ snapshot.ownerName }} · <code class="mono">{{ snapshot.snapshotId.slice(0, 8) }}</code></p>
+            <p class="note mono">{{ snapshot.contentHash.slice(0, 24) }}…</p>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <div class="card-head">
-          <h2>导出</h2>
+          <h2>成果导出</h2>
           <span class="spacer"></span>
-          <span v-if="bundle" :class="bundle.valid ? 'pill pill-ok' : 'pill pill-off'">
-            {{ bundle.valid ? '当前有效' : '历史失效' }}
+          <span v-if="bundle" :class="bundle.valid ? 'pill pill-ok' : 'pill pill-err'">
+            {{ bundle.valid ? '当前有效 · 允许导出' : '历史失效 · 禁止导出' }}
           </span>
         </div>
-        <div class="card-body">
-          <div class="row">
-            <button class="btn btn-primary" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('JSON')">
-              导出 JSON
-            </button>
-            <button class="btn btn-ghost" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('SVG')">
-              导出 SVG
-            </button>
-            <button class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
-          </div>
-          <p class="note mt">
-            只支持 JSON 与 SVG；Excel / PNG / JPG 未实现。无关系时 JSON 输出空 roots，SVG 返回 NO_GRAPH。
-            失效版本导出会被拒绝并记录失败。
-          </p>
+        <div class="row">
+          <button type="button" class="btn btn-primary" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('JSON')">
+            导出 JSON
+          </button>
+          <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('SVG')">
+            导出 SVG
+          </button>
+          <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
+        </div>
+        <p class="note mt">
+          仅支持 JSON 与 SVG；Excel / PNG / JPG 未实现。无关系时 JSON 输出空 roots，SVG 返回 NO_GRAPH。历史失效版本导出将被服务端拒绝并留痕。
+        </p>
 
-          <h4 class="mt">导出记录</h4>
-          <div v-if="exports.length === 0" class="note">尚无导出记录。</div>
-          <table v-else class="tbl">
+        <h4 class="mt">导出记录</h4>
+        <div v-if="exports.length === 0" class="note">尚无导出记录。</div>
+        <div v-else class="table-wrap">
+          <table class="tbl">
             <thead><tr><th>格式</th><th>状态</th><th>快照</th><th>时间</th></tr></thead>
             <tbody>
               <tr v-for="record in exports" :key="record.id">
-                <td>{{ record.format }}</td>
+                <td><b>{{ record.format }}</b></td>
                 <td>
                   <span :class="record.state === 'SUCCESS' ? 'chip chip-ok' : 'chip chip-bad'">
                     {{ record.state }}{{ record.errorCode ? ' · ' + record.errorCode : '' }}
@@ -242,71 +245,80 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
     </div>
 
     <div v-if="resultLoading" class="empty">正在加载所选成果…</div>
-    <div v-else-if="resultError" class="alert alert-error">{{ resultError }}</div>
+    <div v-else-if="resultError" class="alert alert-error" role="alert">{{ resultError }}</div>
     <template v-if="bundle && result">
-      <div v-if="!bundle.valid" class="alert alert-warn">
-        该快照已因统一切割更换或新的裁定而失效，仍可查看历史内容，但不能作为当前成果导出。
+      <div v-if="!bundle.valid" class="alert alert-warn" role="alert">
+        <b>历史失效快照（只读）</b>
+        该快照已因统一切割更换或新的裁定决定而失效，仅可查阅历史内容，不能作为当前有效成果导出。
       </div>
 
       <div class="grid-2">
-        <div class="card">
-          <div class="card-head"><h2>结构化结果</h2></div>
-          <div class="card-body">
-            <dl class="kv">
-              <dt>文书类型</dt><dd>{{ result.document?.documentType }} · {{ result.document?.title }}</dd>
-              <dt>理由范围</dt>
-              <dd>{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</dd>
-              <dt>片段数</dt><dd>{{ segments.length }}</dd>
-              <dt>要素数</dt><dd>{{ elements.length }}</dd>
-              <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
-              <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
-              <dt>来源</dt><dd>{{ result.provenance?.sourceKind }} · {{ selectedSnapshot?.ownerName }}</dd>
-              <dt>内容哈希</dt><dd class="mono small">{{ result.provenance?.contentHash }}</dd>
-            </dl>
+        <section class="card">
+          <div class="card-head"><h2>结构化结果摘要</h2></div>
+          <dl class="kv">
+            <dt>文书类型</dt><dd>{{ result.document?.documentType }} · {{ result.document?.title }}</dd>
+            <dt>理由范围</dt>
+            <dd>{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</dd>
+            <dt>片段数</dt><dd>{{ segments.length }}</dd>
+            <dt>要素数</dt><dd>{{ elements.length }}</dd>
+            <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
+            <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
+            <dt>来源</dt><dd>{{ result.provenance?.sourceKind }} · {{ selectedSnapshot?.ownerName }}</dd>
+            <dt>内容哈希</dt><dd class="mono small">{{ result.provenance?.contentHash }}</dd>
+          </dl>
 
-            <h4 class="mt">形式化表达式</h4>
-            <div class="expr-panel">
-              <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
-              <div v-if="expressions.length === 0" class="note">无根关系（JSON 输出空 roots）。</div>
-            </div>
+          <h4 class="mt">形式化表达式</h4>
+          <div class="expr-panel">
+            <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
+            <div v-if="expressions.length === 0" class="note">无根关系（JSON 输出空 roots）。</div>
+          </div>
 
-            <div v-if="bundle.warnings.length" class="mt">
-              <div v-for="(warning, index) in bundle.warnings" :key="index" class="alert alert-warn">
-                <b>{{ warning.code }}</b>{{ warning.message }}
-              </div>
+          <div v-if="bundle.warnings.length" class="mt">
+            <div v-for="(warning, index) in bundle.warnings" :key="index" class="alert alert-warn">
+              <b>{{ warning.code }}</b>{{ warning.message }}
             </div>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
+        <section class="card">
           <div class="card-head"><h2>论证图示</h2></div>
-          <div class="card-body">
-            <GraphCanvas :graph="graph" />
-            <div class="legend">
-              <span><b>S</b>实心圆 ● 支持</span>
-              <span><b>A</b>空心圆 ○ 反对</span>
-              <span><b>J</b>带“+”圆 ⊕ 无向</span>
-              <span><b>M</b>带“+”圆 ⊕ 有向</span>
-              <span><b>I</b>矩形内 “/”</span>
-            </div>
+          <GraphCanvas
+            :graph="graph"
+            :highlight="highlightRelation"
+            :selected-segment-id="activeSegmentId"
+            @select-segment="(id) => (activeSegmentId = id)"
+            @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
+          />
+          <div class="legend">
+            <span class="legend-item"><span class="legend-dot sym-S">●</span><b>S</b>支持</span>
+            <span class="legend-item"><span class="legend-dot sym-A">○</span><b>A</b>反对</span>
+            <span class="legend-item"><span class="legend-dot sym-J">+</span><b>J</b>组合</span>
+            <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
+            <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
           </div>
-        </div>
+        </section>
       </div>
 
-      <div class="card">
-        <div class="card-head"><h2>片段与要素</h2></div>
-        <div class="card-body">
+      <section class="card">
+        <div class="card-head"><h2>片段与要素明细</h2></div>
+        <div class="table-wrap">
           <table class="tbl">
             <thead>
               <tr><th style="width: 56px">序号</th><th style="width: 120px">区间（码点）</th><th>原文</th><th style="width: 110px">要素类型</th><th>命题表达</th></tr>
             </thead>
             <tbody>
-              <tr v-for="segment in segments" :key="segment.segmentId">
-                <td><b style="color: var(--accent)">P{{ segment.ordinal }}</b></td>
+              <tr
+                v-for="segment in segments"
+                :key="segment.segmentId"
+                :class="{ 'row-diff': activeSegmentId === segment.segmentId }"
+                style="cursor: pointer"
+                @click="activeSegmentId = segment.segmentId"
+              >
+                <td><b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b></td>
                 <td class="mono small">{{ segment.startCp }}–{{ segment.endCp }}</td>
                 <td>{{ segment.quote }}</td>
                 <td><LabelBadge :code="labelBySegment.get(segment.segmentId)" /></td>
@@ -315,16 +327,16 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
-        <div class="card-head"><h2>关系结构</h2></div>
-        <div class="card-body">
+      <section class="card">
+        <div class="card-head"><h2>关系结构明细</h2></div>
+        <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th style="width: 56px">类型</th><th>表达式</th><th style="width: 90px">根关系</th></tr></thead>
+            <thead><tr><th style="width: 60px">类型</th><th>表达式</th><th style="width: 90px">根关系</th></tr></thead>
             <tbody>
               <tr v-for="node in relationNodes" :key="node.id">
-                <td><span class="rel-badge">{{ node.kind }}</span></td>
+                <td><span class="rel-badge" :class="`rel-${node.kind}`">{{ node.kind }}</span></td>
                 <td><code>{{ exprOf(node) }}</code></td>
                 <td>{{ (result.roots ?? []).includes(node.id) ? '是' : '' }}</td>
               </tr>
@@ -334,7 +346,7 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
     </template>
 
     <div class="row">

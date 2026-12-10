@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { CaseMetadata, GuideVersion, ImportResult, TaskView } from '@/api/types'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { sliceCp } from '@/utils/codepoints'
 
@@ -178,23 +179,53 @@ function toggleAnnotator(id: string) {
   }
 }
 
+function docTypeLabel(type: string): string {
+  switch (type) {
+    case 'ORDINARY':
+      return '普通裁判文书'
+    case 'GUIDING':
+      return '指导性案例'
+    case 'REFERENCE':
+      return '参考案例'
+    default:
+      return type
+  }
+}
+
 onMounted(async () => {
   await Promise.all([loadOptions(), loadDocuments()])
 })
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>文书与任务</h1>
-    <p>
-      支持 TXT、DOCX 与含文本层的 PDF；扫描件 PDF 仅保留文件并提示无法抽取文本，系统不提供 OCR。
-      自动识别只给出裁判理由范围候选，必须由创建者人工确认。
-    </p>
+  <PageHeader
+    title="文书与任务"
+    subtitle="支持单份 TXT、DOCX 与含文本层的 PDF；扫描件 PDF 仅保留文件并提示无法抽取文本，不提供 OCR。自动识别仅给出裁判理由范围候选，须由创建者人工确认。"
+    :breadcrumbs="[{ label: '首页', to: '/' }, { label: '文书与任务' }]"
+  />
+
+  <div class="workflow-steps" aria-label="创建流程进度">
+    <div class="workflow-step" :class="imported ? 'done' : 'active'">
+      <span class="workflow-step-num">1</span>
+      <span>导入文书与案件信息</span>
+    </div>
+    <div class="workflow-step" :class="scopeId ? 'done' : imported ? 'active' : ''">
+      <span class="workflow-step-num">2</span>
+      <span>人工确认裁判理由范围</span>
+    </div>
+    <div class="workflow-step" :class="scopeId ? 'active' : ''">
+      <span class="workflow-step-num">3</span>
+      <span>分配成员并创建任务</span>
+    </div>
   </div>
 
   <div class="grid-2">
     <div class="card">
-      <div class="card-head"><h2>① 导入文书</h2></div>
+      <div class="card-head">
+        <h2>① 导入文书</h2>
+        <span class="spacer"></span>
+        <span class="note">单份导入</span>
+      </div>
       <div class="card-body">
         <div class="form-grid">
           <label class="fld">
@@ -212,20 +243,20 @@ onMounted(async () => {
         </div>
 
         <label class="fld">
-          上传文件
+          上传文件（TXT / DOCX / 文本型 PDF）
           <input type="file" accept=".txt,.docx,.pdf" @change="onFileChange" />
         </label>
         <label class="fld">
-          或粘贴正文
-          <textarea v-model="form.text" rows="6" placeholder="也可以直接粘贴裁判文书正文"></textarea>
+          或直接粘贴正文
+          <textarea v-model="form.text" rows="5" placeholder="也可以直接粘贴裁判文书正文"></textarea>
         </label>
 
         <label class="chk">
           <input v-model="form.answerPublic" type="checkbox" />
-          该案例已公开完整标准答案（只能用于 DEMO 示范与教学试标，不能建立正式盲标任务）
+          该案例已公开完整标准答案（仅可用于 DEMO 示范与教学试标，不能建立正式盲标任务）
         </label>
 
-        <h4 class="mt">案件信息（可选，未填保留为空，不推测补全）</h4>
+        <h4 class="mt">案件元数据（可选，未填保留为空，不推测补全）</h4>
         <div v-if="form.documentType === 'ORDINARY'" class="form-grid">
           <label class="fld">案号<input v-model="metadata.caseNo" /></label>
           <label class="fld">裁判法院<input v-model="metadata.courtName" /></label>
@@ -268,7 +299,7 @@ onMounted(async () => {
           <label class="fld" style="grid-column: 1 / -1">裁判要旨<textarea v-model="metadata.holdingSummary" rows="2"></textarea></label>
         </div>
 
-        <button class="btn btn-primary" :disabled="busy" @click="doImport">导入并识别范围</button>
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="doImport">导入并识别范围</button>
       </div>
     </div>
 
@@ -279,7 +310,7 @@ onMounted(async () => {
         <span v-if="imported" class="pill pill-ok">{{ imported.parseNote }}</span>
       </div>
       <div class="card-body">
-        <div v-if="!imported" class="empty">先导入文书，系统会给出裁判理由范围候选。</div>
+        <div v-if="!imported" class="empty">先导入文书，系统会给出裁判理由范围候选，由人工核验确认。</div>
         <template v-else>
           <div v-if="imported.warnings.length" class="alert alert-warn">
             <b>范围识别提示</b>
@@ -301,11 +332,15 @@ onMounted(async () => {
             </label>
           </div>
 
-          <h4>理由正文预览</h4>
-          <div class="text-frame" style="max-height: 220px">{{ reasonPreview || '（当前范围为空）' }}</div>
+          <div class="row tight mb-sm">
+            <h4 style="margin: 0">理由正文预览</h4>
+            <span class="spacer"></span>
+            <span class="note">当前选区 {{ Math.max(0, scopeEnd - scopeStart) }} 码点</span>
+          </div>
+          <div class="text-frame" style="max-height: 240px">{{ reasonPreview || '（当前范围为空）' }}</div>
 
           <div class="row mt">
-            <button class="btn btn-primary" :disabled="busy || scopeEnd <= scopeStart" @click="confirmScope">
+            <button type="button" class="btn btn-primary" :disabled="busy || scopeEnd <= scopeStart" @click="confirmScope">
               确认该范围
             </button>
             <span v-if="scopeId" class="pill pill-ok">范围已确认</span>
@@ -318,7 +353,12 @@ onMounted(async () => {
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>③ 创建任务</h2></div>
+    <div class="card-head">
+      <h2>③ 创建任务</h2>
+      <span class="spacer"></span>
+      <span v-if="scopeId" class="pill pill-ok">范围已就绪</span>
+      <span v-else class="pill pill-off">等待范围确认</span>
+    </div>
     <div class="card-body">
       <div v-if="!scopeId" class="empty">确认裁判理由范围后即可创建任务。</div>
       <template v-else>
@@ -353,10 +393,9 @@ onMounted(async () => {
           </label>
         </div>
 
-        <h4>标注员</h4>
+        <h4>标注员分配</h4>
         <p class="note">
-          正式任务至少需要两名不同账号的独立标注员，且裁定者不得兼任被比较的标注员。
-          已公开标准答案的案例不能建立正式盲标任务。
+          正式任务至少需要两名不同账号的独立标注员，且裁定者不得兼任被比较的标注员。已公开标准答案的案例不能建立正式盲标任务。
         </p>
         <div class="member-list">
           <label v-for="user in annotators" :key="user.id" class="member-row" style="cursor: pointer">
@@ -368,12 +407,12 @@ onMounted(async () => {
             <b>{{ user.displayName }}</b>
             <span class="mono">{{ user.loginName }}</span>
             <span class="spacer"></span>
-            <span v-if="taskForm.adjudicatorId === user.id" class="pill pill-demo">同时被选为裁定者</span>
+            <span v-if="taskForm.adjudicatorId === user.id" class="pill pill-err">同时被选为裁定者（正式任务禁止兼任）</span>
           </label>
         </div>
 
         <div class="row">
-          <button class="btn btn-primary" :disabled="busy || !canCreate" @click="createTask">创建任务</button>
+          <button type="button" class="btn btn-primary" :disabled="busy || !canCreate" @click="createTask">创建任务</button>
           <span class="note">
             已选标注员 {{ taskForm.annotatorIds.length }} 人
             <template v-if="taskForm.kind === 'FORMAL'">（正式任务至少 2 人）</template>
@@ -384,20 +423,30 @@ onMounted(async () => {
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>我导入的文书</h2></div>
+    <div class="card-head">
+      <h2>我导入的文书</h2>
+      <span class="spacer"></span>
+      <span class="note">共 {{ myDocuments.length }} 份（仅本人可见）</span>
+    </div>
     <div class="card-body">
       <div v-if="myDocuments.length === 0" class="empty">暂无文书。</div>
-      <table v-else class="tbl">
-        <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>文档 ID</th></tr></thead>
-        <tbody>
-          <tr v-for="document in myDocuments" :key="document.id">
-            <td>{{ document.title }}</td>
-            <td>{{ document.documentType }}</td>
-            <td>{{ document.answerPublic ? '是（仅示范/试标）' : '否' }}</td>
-            <td class="mono">{{ document.id }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else class="table-wrap">
+        <table class="tbl">
+          <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>文档 ID</th></tr></thead>
+          <tbody>
+            <tr v-for="document in myDocuments" :key="document.id">
+              <td><b>{{ document.title }}</b></td>
+              <td>{{ docTypeLabel(document.documentType) }}</td>
+              <td>
+                <span :class="document.answerPublic ? 'pill pill-demo' : 'pill pill-off'">
+                  {{ document.answerPublic ? '是（仅示范/试标）' : '否' }}
+                </span>
+              </td>
+              <td class="mono small">{{ document.id }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </template>

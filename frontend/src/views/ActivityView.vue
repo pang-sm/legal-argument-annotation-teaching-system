@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } from '@/api/types'
-import LabelBadge from '@/components/LabelBadge.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
@@ -164,112 +164,124 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="error" class="alert alert-error">{{ error }}</div>
+  <div v-if="loading" class="empty">加载活动详情…</div>
+  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
   <template v-else-if="activity">
-    <div class="page-head">
-      <h1>{{ activity.name }}</h1>
-      <p>
-        {{ activity.documentTitle }} · {{ activity.documentType }} ·
-        {{ activity.answerPublished ? `标准答案 v${activity.answerVersion}` : '尚未配置标准答案' }}
-      </p>
-    </div>
-
-    <div class="row" style="margin-bottom: 14px">
-      <span class="pill pill-role">成员 {{ activity.memberCount }}</span>
-      <span class="pill pill-ok">已提交 {{ activity.submittedCount }}</span>
-      <span class="spacer"></span>
-      <router-link v-if="!isTeacher" class="btn btn-primary sm" :to="`/attempt/${activityId}`">
-        进入独立试标
-      </router-link>
-      <button class="btn btn-ghost sm" @click="loadAll">刷新</button>
-    </div>
+    <PageHeader
+      :title="activity.name || '教学活动'"
+      :subtitle="`${activity.documentTitle || ''} · ${activity.documentType || ''} · ${activity.answerPublished ? `标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
+      :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动', to: '/activities' }, { label: activity.name || '活动详情' }]"
+    >
+      <template #actions>
+        <span class="pill pill-role">成员 {{ activity.memberCount }}</span>
+        <span class="pill pill-ok">已提交 {{ activity.submittedCount }}</span>
+        <router-link v-if="!isTeacher" class="btn btn-primary sm" :to="`/attempt/${activityId}`">
+          {{ attempt?.submitted ? '查看我的答案与反馈' : '进入独立试标' }}
+        </router-link>
+        <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="loadAll">刷新</button>
+      </template>
+    </PageHeader>
 
     <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h2>片段计划</h2></div>
-        <div class="card-body">
-          <div class="seg-list">
-            <div v-for="segment in activity.segments" :key="segment.key" class="seg-item">
-              <div class="si-head">
-                <b>{{ segment.key }}</b>
-                <span class="len">{{ segment.startCp }}–{{ segment.endCp }}</span>
-              </div>
-              <p>{{ segment.quote }}</p>
+      <section class="card">
+        <div class="card-head">
+          <h2>固定片段计划</h2>
+          <span class="spacer"></span>
+          <span class="note">共 {{ activity.segments.length }} 段</span>
+        </div>
+        <div class="seg-list">
+          <div v-for="segment in activity.segments" :key="segment.key" class="seg-item">
+            <div class="si-head">
+              <b>{{ segment.key }}</b>
+              <span class="len">{{ segment.startCp }}–{{ segment.endCp }} 码点</span>
             </div>
+            <p>{{ segment.quote }}</p>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
-        <div class="card-head"><h2>成员</h2></div>
-        <div class="card-body">
+      <section class="card">
+        <div class="card-head">
+          <h2>活动成员</h2>
+          <span class="spacer"></span>
+          <span class="note">{{ activity.members.length }} 人</span>
+        </div>
+        <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th>学生</th><th>资格</th><th>状态</th><th v-if="isTeacher"></th></tr></thead>
+            <thead><tr><th>学生</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
             <tbody>
               <tr v-for="member in activity.members" :key="member.userId">
-                <td>{{ member.displayName }}</td>
+                <td><b>{{ member.displayName }}</b></td>
                 <td>{{ member.eligibility === 'STUDENT' ? '学生' : '培训标注员' }}</td>
-                <td>{{ member.active ? '有效' : '已移除' }}</td>
+                <td>
+                  <span :class="member.active ? 'chip chip-ok' : 'chip chip-wait'">
+                    {{ member.active ? '有效' : '已移除' }}
+                  </span>
+                </td>
                 <td v-if="isTeacher">
-                  <button v-if="member.active" class="btn-mini" :disabled="busy" @click="removeMember(member.userId)">移除</button>
+                  <button v-if="member.active" type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="removeMember(member.userId)">移除</button>
                 </td>
               </tr>
             </tbody>
           </table>
-
-          <div v-if="isTeacher" class="row mt">
-            <select v-model="addMemberId" class="btn-mini" style="min-width: 180px">
-              <option value="">选择学生账号…</option>
-              <option v-for="user in candidates" :key="user.id" :value="user.id">
-                {{ user.displayName }}（{{ user.loginName }}）
-              </option>
-            </select>
-            <button class="btn btn-ghost sm" :disabled="busy || !addMemberId" @click="addMember">加入活动</button>
-          </div>
-          <p class="note mt">只接纳学生身份；移除成员只停止后续访问，历史试标记录保留。</p>
         </div>
-      </div>
+
+        <div v-if="isTeacher" class="row mt">
+          <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学生账号">
+            <option value="">选择学生账号…</option>
+            <option v-for="user in candidates" :key="user.id" :value="user.id">
+              {{ user.displayName }}（{{ user.loginName }}）
+            </option>
+          </select>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || !addMemberId" @click="addMember">加入活动</button>
+        </div>
+        <p class="note mt">移除成员只停止后续访问，历史试标记录永久保留。</p>
+      </section>
     </div>
 
-    <!-- 教师视图 -->
+    <!-- 教师管理工作区 -->
     <template v-if="isTeacher">
-      <div class="card">
-        <div class="card-head"><h2>教学汇总</h2></div>
-        <div class="card-body">
-          <div v-if="!summary" class="empty">加载中…</div>
-          <template v-else>
+      <section class="card">
+        <div class="card-head">
+          <h2>学生试标汇总</h2>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="refreshSummary">刷新汇总</button>
+        </div>
+        <div v-if="!summary" class="empty">加载中…</div>
+        <template v-else>
+          <div class="table-wrap">
             <table class="tbl">
-              <thead><tr><th>学生</th><th>状态</th><th>正确项</th><th>可比项</th></tr></thead>
+              <thead><tr><th>学生</th><th>提交状态</th><th class="num">正确项</th><th class="num">可比项</th></tr></thead>
               <tbody>
                 <tr v-for="row in summary.rows" :key="row.learnerId">
-                  <td>{{ row.displayName }}</td>
+                  <td><b>{{ row.displayName }}</b></td>
                   <td>
                     <span :class="row.state === 'SUBMITTED' ? 'chip chip-ok' : 'chip chip-wait'">
                       {{ row.state === 'SUBMITTED' ? '已提交' : '未提交' }}
                     </span>
                   </td>
-                  <td>{{ row.correct ?? '—' }}</td>
-                  <td>{{ row.comparable ?? '—' }}</td>
+                  <td class="num">{{ row.correct ?? '—' }}</td>
+                  <td class="num">{{ row.comparable ?? '—' }}</td>
                 </tr>
               </tbody>
             </table>
-            <p class="note mt">{{ summary.note }}</p>
-            <button class="btn btn-ghost sm" :disabled="busy" @click="refreshSummary">刷新汇总</button>
-          </template>
-        </div>
-      </div>
+          </div>
+          <p class="note mt">{{ summary.note }}</p>
+        </template>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <div class="card-head">
-          <h2>标准答案</h2>
+          <h2>标准答案配置</h2>
           <span class="spacer"></span>
           <span v-if="answerKey" class="pill pill-ok">v{{ answerKey.versionNo }} · {{ answerKey.state }}</span>
+          <span v-else class="pill pill-demo">尚未发布</span>
         </div>
-        <div class="card-body">
-          <div v-if="answerKey">
+
+        <div v-if="answerKey" class="mb-sm">
+          <div class="table-wrap">
             <table class="tbl">
-              <thead><tr><th>题目</th><th>维度</th><th>期望值</th><th>指南</th><th>启用</th></tr></thead>
+              <thead><tr><th>题目</th><th>维度</th><th>期望值</th><th>指南依据</th><th>启用</th></tr></thead>
               <tbody>
                 <tr v-for="item in answerKey.items" :key="item.id">
                   <td class="mono small">{{ item.itemKey }}</td>
@@ -280,89 +292,91 @@ onMounted(loadAll)
                 </tr>
               </tbody>
             </table>
-            <p class="note mt">标准答案只供服务端比较，学生提交前不会收到任何期望值。</p>
           </div>
-
-          <div class="mt">
-            <h4>按片段设置标准标签</h4>
-            <div v-for="segment in activity.segments" :key="segment.key" class="adj-line">
-              <b>{{ segment.key }}</b>
-              <span class="small" style="flex: 1">{{ segment.quote.slice(0, 30) }}…</span>
-              <select v-model="expected[segment.key]" class="btn-mini">
-                <option value="">不参与评分</option>
-                <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
-              </select>
-            </div>
-
-            <label class="fld mt">
-              额外关系题（每行一个规范键，例如 S(P:S1,P:S2)）
-              <textarea v-model="relationKeys" rows="3" placeholder="S(P:S1,P:S2)"></textarea>
-            </label>
-            <label class="fld">
-              指南依据
-              <input v-model="guideSection" placeholder="§5.1.1" />
-            </label>
-            <button class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
-              生成并发布新答案版本
-            </button>
-            <p class="note mt">
-              已用于比较的答案版本不可原地修改；修改需生成新版本，历史反馈继续绑定原版本。
-            </p>
-          </div>
+          <p class="note mt-sm">标准答案仅在服务端用于比对，学生在提交试标前不会收到任何期望值。</p>
         </div>
-      </div>
 
-      <div class="card">
-        <div class="card-head"><h2>疑难题与校准建议</h2></div>
-        <div class="card-body">
-          <div class="row">
-            <select v-model="noteKind" class="btn-mini">
-              <option value="DIFFICULT_ITEM">疑难题</option>
-              <option value="CALIBRATION_SUGGESTION">指南校准建议</option>
+        <div class="mt">
+          <h4>按片段配置要素标准标签（生成新版本）</h4>
+          <div v-for="segment in activity.segments" :key="segment.key" class="adj-line">
+            <b>{{ segment.key }}</b>
+            <span class="small" style="flex: 1">{{ segment.quote.slice(0, 36) }}{{ segment.quote.length > 36 ? '…' : '' }}</span>
+            <select v-model="expected[segment.key]" class="btn-mini">
+              <option value="">不参与评分</option>
+              <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
             </select>
-            <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" placeholder="记录实际分歧与处理建议" />
-            <button class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
           </div>
-          <div v-if="notes.length" class="mt">
-            <div v-for="note in notes" :key="note.id" class="adj-line">
-              <span class="pill pill-off">{{ note.note_kind === 'DIFFICULT_ITEM' ? '疑难题' : '校准建议' }}</span>
-              <span style="flex: 1">{{ note.content }}</span>
-              <span class="note">{{ formatDate(note.created_at) }}</span>
-            </div>
-          </div>
-          <p class="note mt">记录只作为建议，不会直接修改正式任务引用的指南版本。</p>
+
+          <label class="fld mt">
+            额外关系题（每行一个规范键，例如 S(P:S1,P:S2)）
+            <textarea v-model="relationKeys" rows="3" placeholder="S(P:S1,P:S2)"></textarea>
+          </label>
+          <label class="fld">
+            指南依据
+            <input v-model="guideSection" placeholder="§5.1.1" />
+          </label>
+          <button type="button" class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
+            生成并发布新答案版本
+          </button>
+          <p class="note mt">
+            已用于比较的答案版本不可原地修改；修改将生成新版本，历史反馈继续绑定原版本。
+          </p>
         </div>
-      </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>疑难题与指南校准建议</h2></div>
+        <div class="row">
+          <select v-model="noteKind" class="btn-mini" aria-label="记录类型">
+            <option value="DIFFICULT_ITEM">疑难题</option>
+            <option value="CALIBRATION_SUGGESTION">指南校准建议</option>
+          </select>
+          <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" placeholder="记录教学中的典型分歧与处理建议" />
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
+        </div>
+        <div v-if="notes.length" class="mt">
+          <div v-for="note in notes" :key="note.id" class="adj-line">
+            <span :class="note.note_kind === 'DIFFICULT_ITEM' ? 'pill pill-demo' : 'pill pill-formal'">
+              {{ note.note_kind === 'DIFFICULT_ITEM' ? '疑难题' : '校准建议' }}
+            </span>
+            <span style="flex: 1">{{ note.content }}</span>
+            <span class="note">{{ formatDate(note.created_at) }}</span>
+          </div>
+        </div>
+        <p class="note mt">教学笔记仅作为校准参考建议，不会直接修改正式任务引用的指南版本。</p>
+      </section>
     </template>
 
     <!-- 学生视图 -->
     <template v-else>
-      <div class="card">
-        <div class="card-head"><h2>我的试标状态</h2></div>
-        <div class="card-body">
-          <div v-if="!attempt" class="empty">加载中…</div>
-          <template v-else>
-            <dl class="kv">
-              <dt>状态</dt>
-              <dd>{{ attempt.submitted ? '已提交' : '草稿' }}</dd>
-              <dt>提交时间</dt>
-              <dd>{{ attempt.submitted ? '已保存快照' : '尚未提交' }}</dd>
-              <dt>可比项</dt>
-              <dd>{{ attempt.comparable ?? '—' }}</dd>
-              <dt>正确项</dt>
-              <dd>{{ attempt.correct ?? '—' }}</dd>
-            </dl>
-            <div class="row mt">
-              <router-link class="btn btn-primary sm" :to="`/attempt/${activityId}`">
-                {{ attempt.submitted ? '查看我的答案与反馈' : '继续独立试标' }}
-              </router-link>
-            </div>
-            <p class="note mt">
-              提交前系统不会返回标准答案。未配置题目时只显示提交状态，不生成虚构分数。
-            </p>
-          </template>
+      <section class="card">
+        <div class="card-head">
+          <h2>我的试标状态</h2>
+          <span class="spacer"></span>
+          <span v-if="attempt" :class="attempt.submitted ? 'pill pill-ok' : 'pill pill-demo'">
+            {{ attempt.submitted ? '已提交' : '草稿进行中' }}
+          </span>
         </div>
-      </div>
+        <div v-if="!attempt" class="empty">加载中…</div>
+        <template v-else>
+          <dl class="kv">
+            <dt>当前状态</dt>
+            <dd>{{ attempt.submitted ? '已提交（快照已保存）' : '草稿未提交' }}</dd>
+            <dt>可比项</dt>
+            <dd>{{ attempt.comparable ?? '—' }}</dd>
+            <dt>正确项</dt>
+            <dd>{{ attempt.correct ?? '—' }}</dd>
+          </dl>
+          <div class="row mt">
+            <router-link class="btn btn-primary sm" :to="`/attempt/${activityId}`">
+              {{ attempt.submitted ? '查看我的答案与反馈' : '继续独立试标' }}
+            </router-link>
+          </div>
+          <p class="note mt">
+            提交前系统不会返回标准答案。未配置题目时仅显示提交状态，不生成虚构分数。
+          </p>
+        </template>
+      </section>
     </template>
 
     <div class="row">

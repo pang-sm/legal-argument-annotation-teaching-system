@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { MetricDefinition } from '@/api/types'
+import PageHeader from '@/components/PageHeader.vue'
+import StatusBanner from '@/components/StatusBanner.vue'
 import { toastError, toastOk } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
@@ -38,53 +40,57 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>一致性口径</h1>
-    <p>
-      指南要求双人切割一致性“超过 80%”，但未给出软件计算口径（TBD-01）。系统只登记可版本化的指标定义；
-      未经确认的口径不能用于正式统一确认，也不会用演示百分比绕过门槛。
-    </p>
-  </div>
+  <PageHeader
+    title="一致性口径"
+    subtitle="指南要求双人切割一致性“超过 80%”，但正式计算口径仍为待确认项（TBD-01）。系统只登记可版本化的指标定义；未经确认的 PROPOSED 口径不能用于正式统一确认。"
+    :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '一致性口径' }]"
+  />
 
-  <div class="alert alert-info">
-    正式统一确认要求：指标口径已确认 + 指标记录绑定本次实际提案 + 计算值严格大于 0.80（正好 0.80 不通过）。
-  </div>
+  <StatusBanner kind="info" title="正式统一确认门槛">
+    必须同时满足：指标口径处于 CONFIRMED（已确认）状态 + 指标记录绑定本次实际提案 + 计算值严格大于 0.80（正好 0.80 不通过）。
+  </StatusBanner>
 
   <div v-if="loading" class="empty">加载中…</div>
-  <div v-else class="card">
-    <div class="card-head"><h2>指标定义</h2></div>
-    <div class="card-body">
-      <div v-if="definitions.length === 0" class="empty">尚未登记任何口径。</div>
-      <table v-else class="tbl">
+  <section v-else class="card">
+    <div class="card-head">
+      <h2>指标定义</h2>
+      <span class="spacer"></span>
+      <span class="note">PROPOSED 仅代表候选草案，不代表已正式批准</span>
+    </div>
+    <div v-if="definitions.length === 0" class="empty">尚未登记任何口径。</div>
+    <div v-else class="table-wrap">
+      <table class="tbl">
         <thead>
           <tr><th>版本码</th><th>阶段</th><th>计算单位</th><th>公式</th><th>缺失值策略</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="definition in definitions" :key="definition.id">
-            <td class="mono">{{ definition.versionCode }}</td>
+            <td class="mono"><b>{{ definition.versionCode }}</b></td>
             <td>{{ definition.stage }}</td>
             <td>{{ definition.unit }}</td>
             <td class="small">{{ definition.formula }}</td>
             <td class="small">{{ definition.missingPolicy }}</td>
             <td>
               <span :class="definition.state === 'CONFIRMED' ? 'chip chip-ok' : 'pill pill-demo'">
-                {{ definition.state }}
+                {{ definition.state === 'CONFIRMED' ? 'CONFIRMED（已确认）' : `${definition.state}（待确认）` }}
               </span>
-              <div v-if="definition.confirmedAt" class="note">{{ formatDate(definition.confirmedAt) }}</div>
+              <div v-if="definition.confirmedAt" class="note mt-sm">{{ formatDate(definition.confirmedAt) }}</div>
             </td>
             <td>
               <button
                 v-if="definition.state !== 'CONFIRMED'"
-                class="btn-mini"
+                type="button"
+                class="btn-mini btn-mini-warn"
                 :disabled="busy"
                 @click="confirmDefinition(definition)"
               >
                 确认口径
               </button>
+              <span v-else class="note">已批准</span>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
-  </div>
+  </section>
 </template>

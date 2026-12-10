@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { AdminUser, RoleApplication } from '@/api/types'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
@@ -107,102 +108,118 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>用户与角色</h1>
-    <p>
-      管理员负责账号与角色，但不会因管理员身份自动获得任务、标注或学生数据的访问资格。
-      撤销角色立即收回对应入口，不删除任何历史记录。
-    </p>
-  </div>
+  <PageHeader
+    title="用户与角色"
+    subtitle="管理员负责账号与角色维护，不会因管理员身份自动获得任务、标注或学生数据访问资格。撤销角色立即收回对应入口，历史记录保留。"
+    :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '用户与角色' }]"
+  >
+    <template #actions>
+      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button>
+    </template>
+  </PageHeader>
 
   <div v-if="loading" class="empty">加载中…</div>
   <template v-else>
-    <div class="card">
+    <section class="card">
       <div class="card-head">
         <h2>待审批角色申请</h2>
         <span class="spacer"></span>
-        <span class="note">{{ pending.length }} 条</span>
+        <span :class="pending.length ? 'pill pill-demo' : 'pill pill-off'">{{ pending.length }} 条待审</span>
       </div>
-      <div class="card-body">
-        <div v-if="pending.length === 0" class="empty">没有待审批的申请。</div>
-        <table v-else class="tbl">
+      <div v-if="pending.length === 0" class="empty">没有待审批的申请。</div>
+      <div v-else class="table-wrap">
+        <table class="tbl">
           <thead><tr><th>账号</th><th>申请角色</th><th>理由</th><th>提交时间</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="application in pending" :key="application.id">
               <td class="mono">{{ users.find((u) => u.id === application.userId)?.loginName ?? application.userId }}</td>
-              <td>{{ application.requestedRole }}</td>
+              <td><span class="pill pill-role">{{ application.requestedRole }}</span></td>
               <td class="small">{{ application.reason || '—' }}</td>
               <td class="note">{{ formatDate(application.createdAt) }}</td>
               <td>
-                <button class="btn-mini" :disabled="busy" @click="decide(application, 'APPROVE')">批准</button>
-                <button class="btn-mini" :disabled="busy" @click="decide(application, 'REJECT')">拒绝</button>
+                <div class="row tight">
+                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy" @click="decide(application, 'APPROVE')">批准</button>
+                  <button type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="decide(application, 'REJECT')">拒绝</button>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
 
-    <div class="card">
+    <section class="card">
       <div class="card-head"><h2>创建账号</h2></div>
-      <div class="card-body">
-        <div class="form-grid">
-          <label class="fld">账号<input v-model="createForm.loginName" placeholder="登录名" /></label>
-          <label class="fld">显示名称<input v-model="createForm.displayName" /></label>
-          <label class="fld">初始口令<input v-model="createForm.password" type="password" placeholder="至少 8 位" /></label>
-          <label class="fld">
-            初始角色
-            <select v-model="createForm.roles" multiple size="3">
-              <option v-for="role in roles" :key="role" :value="role">{{ role }}</option>
-            </select>
-          </label>
-        </div>
-        <button class="btn btn-primary sm" :disabled="busy" @click="createUser">创建账号</button>
+      <div class="form-grid">
+        <label class="fld">账号<input v-model="createForm.loginName" placeholder="登录名" /></label>
+        <label class="fld">显示名称<input v-model="createForm.displayName" /></label>
+        <label class="fld">初始口令<input v-model="createForm.password" type="password" placeholder="至少 8 位" /></label>
+        <label class="fld">
+          初始角色（按住 Ctrl 可多选）
+          <select v-model="createForm.roles" multiple size="3">
+            <option v-for="role in roles" :key="role" :value="role">{{ role }}</option>
+          </select>
+        </label>
       </div>
-    </div>
+      <button type="button" class="btn btn-primary sm" :disabled="busy" @click="createUser">创建账号</button>
+    </section>
 
-    <div class="card">
-      <div class="card-head"><h2>账号列表</h2></div>
-      <div class="card-body">
+    <section class="card">
+      <div class="card-head">
+        <h2>账号列表</h2>
+        <span class="spacer"></span>
+        <span class="note">共 {{ users.length }} 个账号</span>
+      </div>
+      <div class="table-wrap">
         <table class="tbl">
           <thead>
-            <tr><th>显示名</th><th>账号</th><th>状态</th><th>角色</th><th style="width: 300px">操作</th></tr>
+            <tr><th>显示名</th><th>账号</th><th>状态</th><th>角色授权</th><th style="width: 240px">操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="user in users" :key="user.id">
-              <td>{{ user.displayName }}</td>
+              <td><b>{{ user.displayName }}</b></td>
               <td class="mono">{{ user.loginName }}</td>
               <td>
-                <span :class="user.status === 'ACTIVE' ? 'chip chip-ok' : 'chip chip-bad'">{{ user.status }}</span>
-              </td>
-              <td>
-                <label v-for="role in roles" :key="role" class="chk" style="display: inline-flex; margin-right: 8px; font-size: 11.5px">
-                  <input
-                    type="checkbox"
-                    :checked="user.roles.includes(role)"
-                    :disabled="busy"
-                    @change="changeRoles(user, role, ($event.target as HTMLInputElement).checked)"
-                  />
-                  {{ role }}
-                </label>
+                <span :class="user.status === 'ACTIVE' ? 'chip chip-ok' : 'chip chip-bad'">
+                  {{ user.status === 'ACTIVE' ? '启用' : '已停用' }}
+                </span>
               </td>
               <td>
                 <div class="row tight">
-                  <button class="btn-mini" :disabled="busy" @click="toggleStatus(user)">
+                  <label v-for="role in roles" :key="role" class="chk" style="padding: 2px 6px 2px 0; font-size: 12px">
+                    <input
+                      type="checkbox"
+                      :checked="user.roles.includes(role)"
+                      :disabled="busy"
+                      @change="changeRoles(user, role, ($event.target as HTMLInputElement).checked)"
+                    />
+                    {{ role }}
+                  </label>
+                </div>
+              </td>
+              <td>
+                <div class="row tight">
+                  <button
+                    type="button"
+                    class="btn-mini"
+                    :class="user.status === 'ACTIVE' ? 'btn-mini-danger' : 'btn-mini-ok'"
+                    :disabled="busy"
+                    @click="toggleStatus(user)"
+                  >
                     {{ user.status === 'ACTIVE' ? '停用' : '启用' }}
                   </button>
-                  <button class="btn-mini" :disabled="busy" @click="resetTarget = user.id">重置口令</button>
+                  <button type="button" class="btn-mini" :disabled="busy" @click="resetTarget = user.id">重置口令</button>
                 </div>
                 <div v-if="resetTarget === user.id" class="row tight mt-sm">
-                  <input v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 160px" />
-                  <button class="btn-mini" :disabled="busy" @click="doReset">确认</button>
-                  <button class="btn-mini" @click="resetTarget = null">取消</button>
+                  <input v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
+                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy" @click="doReset">确认</button>
+                  <button type="button" class="btn-mini" @click="resetTarget = null">取消</button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   </template>
 </template>

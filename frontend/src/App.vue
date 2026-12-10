@@ -9,6 +9,7 @@ const route = useRoute()
 const router = useRouter()
 
 const showShell = computed(() => route.name !== 'login')
+const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
 
 const navGroups = computed(() => {
   const groups: { label: string; items: { label: string; to: string; active: boolean }[] }[] = []
@@ -90,28 +91,29 @@ async function doLogout() {
 
 <template>
   <div class="app-shell">
+    <a v-if="showShell" class="skip-link" href="#main-content">跳至主要内容</a>
     <template v-if="showShell">
       <header class="topbar">
-        <div class="brand">
-          <div class="brand-mark">法</div>
+        <router-link class="brand" to="/">
+          <div class="brand-mark" aria-hidden="true">法</div>
           <div class="brand-text">
             <b>法律论证标注与教学支持系统</b>
-            <i>Legal Argumentation Annotation &amp; Teaching</i>
+            <i>Legal Argumentation Annotation &amp; Teaching Platform</i>
           </div>
-        </div>
+        </router-link>
         <div class="topbar-right">
-          <span v-if="session.user" class="pill pill-role">
+          <span v-if="session.user" class="pill pill-role" title="当前服务端授予的角色">
             {{ session.user.roles.length ? session.user.roles.join(' / ') : '普通用户（无业务角色）' }}
           </span>
           <div v-if="session.user" class="user-chip">
             <b>{{ session.user.displayName }}</b>
             <em>{{ session.user.loginName }}</em>
           </div>
-          <button class="btn btn-ghost sm" @click="doLogout">退出登录</button>
+          <button type="button" class="btn btn-ghost sm" @click="doLogout">退出登录</button>
         </div>
       </header>
 
-      <nav class="navbar">
+      <nav class="navbar" aria-label="主导航">
         <template v-for="group in navGroups" :key="group.label">
           <span class="nav-group">{{ group.label }}</span>
           <router-link
@@ -119,6 +121,7 @@ async function doLogout() {
             :key="item.to"
             class="nav-item"
             :class="{ active: item.active }"
+            :aria-current="item.active ? 'page' : undefined"
             :to="item.to"
           >
             {{ item.label }}
@@ -128,7 +131,7 @@ async function doLogout() {
     </template>
 
     <router-view v-slot="{ Component }">
-      <main class="main" :class="{ narrow: route.name === 'login' }">
+      <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace }">
         <component :is="Component" :key="route.path" />
       </main>
     </router-view>

@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet } from '@/api/types'
+import LabelBadge from '@/components/LabelBadge.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError } from '@/stores/toast'
 
 const ruleSet = ref<RuleSet | null>(null)
 const loading = ref(true)
+const labelFilter = ref<'ALL' | 'PROP' | 'NP'>('ALL')
+
+const filteredLabels = computed(() => {
+  const list = ruleSet.value?.labels ?? []
+  if (labelFilter.value === 'PROP') return list.filter((l) => l.proposition)
+  if (labelFilter.value === 'NP') return list.filter((l) => !l.proposition)
+  return list
+})
 
 const relations = [
   { code: 'S', name: '支持', shape: '实心圆 ●', flow: '支持者 → 被支持命题', note: '有序二元；注意直接性，P1→P2、P2→P3 时不标 P1→P3' },
@@ -43,33 +53,36 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>标注指南</h1>
-    <p v-if="ruleSet">
-      当前生效版本：<b>{{ ruleSet.versionCode }}</b>。本页内容来自服务端规则字典，任务一旦绑定版本，后续启用新版本不会改写已开始任务。
-    </p>
-  </div>
+  <PageHeader
+    title="标注指南"
+    subtitle="本页内容来自服务端当前生效的规则字典。任务一旦绑定指南版本，后续启用新版本不会改写已开始任务的解释口径。"
+    :breadcrumbs="[{ label: '首页', to: '/' }, { label: '标注指南' }]"
+  >
+    <template #actions>
+      <span v-if="ruleSet" class="pill pill-ok">当前生效版本：{{ ruleSet.versionCode }}</span>
+    </template>
+  </PageHeader>
 
   <div v-if="loading" class="empty">加载中…</div>
   <div v-else-if="!ruleSet" class="empty">尚未启用指南版本，请联系管理员导入并启用。</div>
   <template v-else>
-    <div class="guide-nav">
-      <a
+    <nav class="guide-nav" aria-label="指南章节导航">
+      <button
         v-for="section in ruleSet.sections"
         :key="section.sectionKey"
-        href="javascript:void(0)"
+        type="button"
         class="guide-nav-item"
         @click="scrollTo(section.sectionKey)"
       >
         {{ section.title }}
-      </a>
-      <a href="javascript:void(0)" class="guide-nav-item" @click="scrollTo('labels')">标签字典</a>
-      <a href="javascript:void(0)" class="guide-nav-item" @click="scrollTo('relations')">五种关系</a>
-      <a href="javascript:void(0)" class="guide-nav-item" @click="scrollTo('nesting')">嵌套表达</a>
-    </div>
+      </button>
+      <button type="button" class="guide-nav-item" @click="scrollTo('labels')">标签字典</button>
+      <button type="button" class="guide-nav-item" @click="scrollTo('relations')">五种关系</button>
+      <button type="button" class="guide-nav-item" @click="scrollTo('nesting')">嵌套表达</button>
+    </nav>
 
-    <div class="card">
-      <h3>两阶段四步骤</h3>
+    <section class="card">
+      <div class="card-head"><h2>两阶段四步骤</h2></div>
       <ol class="ul">
         <li><b>颗粒度对齐（文本切割）</b>：以句号、分号为第一次切割单位，再以逗号考查子句的同质性与论证关系。</li>
         <li><b>要素标注</b>：对统一后的文本给出要素性质与序号。</li>
@@ -77,54 +90,79 @@ onMounted(load)
         <li><b>图示生成</b>：由同一关系结构生成形式化表达式与论证图。</li>
       </ol>
       <p class="note">命题角色（前提、子结论、结论）不作为手工标签，由关系结构推导。</p>
-    </div>
+    </section>
 
-    <div v-for="section in ruleSet.sections" :id="`guide-${section.sectionKey}`" :key="section.id" class="card guide-section">
-      <h3>{{ section.title }}</h3>
+    <section
+      v-for="section in ruleSet.sections"
+      :id="`guide-${section.sectionKey}`"
+      :key="section.id"
+      class="card guide-section"
+    >
+      <div class="card-head">
+        <h2>{{ section.title }}</h2>
+        <span class="spacer"></span>
+        <span class="note mono">{{ section.sectionKey }}</span>
+      </div>
       <pre>{{ section.body }}</pre>
-    </div>
+    </section>
 
-    <div id="guide-labels" class="card guide-section">
-      <h3>标签字典</h3>
-      <table class="tbl">
-        <thead>
-          <tr><th>叶标签</th><th>基本类</th><th>命题</th><th>定义</th><th>章节</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="label in ruleSet.labels" :key="label.code">
-            <td><span :class="label.code.startsWith('GM') ? 'lbl lbl-GM' : label.code.startsWith('SM') ? 'lbl lbl-SM' : `lbl lbl-${label.code}`">{{ label.code }}</span></td>
-            <td>{{ label.baseType }}</td>
-            <td>{{ label.proposition ? '命题' : '非命题' }}</td>
-            <td>{{ label.definition }}</td>
-            <td class="note">{{ label.sectionKey }}</td>
-          </tr>
-        </tbody>
-      </table>
+    <section id="guide-labels" class="card guide-section">
+      <div class="card-head">
+        <h2>标签字典（{{ ruleSet.labels.length }} 个叶标签）</h2>
+        <span class="spacer"></span>
+        <div class="row tight">
+          <button type="button" class="btn-mini" :class="{ on: labelFilter === 'ALL' }" @click="labelFilter = 'ALL'">全部</button>
+          <button type="button" class="btn-mini" :class="{ on: labelFilter === 'PROP' }" @click="labelFilter = 'PROP'">命题</button>
+          <button type="button" class="btn-mini" :class="{ on: labelFilter === 'NP' }" @click="labelFilter = 'NP'">非命题</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>叶标签</th><th>基本类</th><th>命题属性</th><th>定义</th><th>章节</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="label in filteredLabels" :key="label.code">
+              <td><LabelBadge :code="label.code" /></td>
+              <td class="mono small">{{ label.baseType }}</td>
+              <td>
+                <span :class="label.proposition ? 'chip chip-doing' : 'chip chip-wait'">
+                  {{ label.proposition ? '命题' : '非命题' }}
+                </span>
+              </td>
+              <td>{{ label.definition }}</td>
+              <td class="note mono">{{ label.sectionKey }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <p class="note mt">
         一般规范判断必须选择具体子类型（GM-L / GM-I / GM-U / GM-M / GM-O），不再单独提供无子类型的 GM。
       </p>
-    </div>
+    </section>
 
-    <div id="guide-relations" class="card guide-section">
-      <h3>五种关系与图示</h3>
-      <table class="tbl">
-        <thead>
-          <tr><th>类型</th><th>名称</th><th>图元</th><th>方向</th><th>标注要点</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="rel in relations" :key="rel.code">
-            <td><span class="rel-badge">{{ rel.code }}</span></td>
-            <td>{{ rel.name }}</td>
-            <td>{{ rel.shape }}</td>
-            <td>{{ rel.flow }}</td>
-            <td>{{ rel.note }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <section id="guide-relations" class="card guide-section">
+      <div class="card-head"><h2>五种关系与图示</h2></div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>类型</th><th>名称</th><th>图元</th><th>方向</th><th>标注要点</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="rel in relations" :key="rel.code">
+              <td><span class="rel-badge" :class="`rel-${rel.code}`">{{ rel.code }}</span></td>
+              <td><b>{{ rel.name }}</b></td>
+              <td>{{ rel.shape }}</td>
+              <td>{{ rel.flow }}</td>
+              <td>{{ rel.note }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
-    <div id="guide-nesting" class="card guide-section">
-      <h3>嵌套表达</h3>
+    <section id="guide-nesting" class="card guide-section">
+      <div class="card-head"><h2>嵌套表达范式</h2></div>
       <div class="nest-grid">
         <div v-for="item in nesting" :key="item.expr" class="nest-card">
           <b>{{ item.title }}</b>
@@ -135,6 +173,6 @@ onMounted(load)
         §6.3 特例：M(J(…), pg) 的组合与匹配合并为一个“+”节点；S(M(ps,pg), pj) 的支持边自被匹配的一般判断节点引出；
         J(M1, M2) 的组合连线连接匹配关系节点本身。
       </p>
-    </div>
+    </section>
   </template>
 </template>

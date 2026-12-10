@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AttemptView, FeedbackView, RuleSet } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { cpLength } from '@/utils/codepoints'
 
@@ -30,10 +31,7 @@ const score = computed(() => {
   return `${attempt.value.correct ?? 0} / ${attempt.value.comparable}`
 })
 const labelCodes = computed(() => (ruleSet.value?.labels ?? []).map((label) => label.code))
-
-const propositionCodes = computed(() =>
-  (ruleSet.value?.labels ?? []).filter((label) => label.proposition).map((label) => label.code)
-)
+const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
 async function loadAll() {
   loading.value = true
@@ -90,7 +88,7 @@ function addRelation() {
     toastWarn(`${relationKind.value} 关系恰好需要两个参数`)
     return
   }
-  const required = ['S', 'A', 'M'].includes(relationKind.value) ? 2 : 2
+  const required = 2
   if (relationMembers.value.length < required) {
     toastWarn(`该关系至少需要 ${required} 个成员`)
     return
@@ -169,138 +167,158 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="error" class="alert alert-error">{{ error }}</div>
+  <div v-if="loading" class="empty">加载独立试标…</div>
+  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
   <template v-else-if="activity && attempt">
-    <div class="page-head">
-      <h1>独立试标 · {{ activity.name }}</h1>
-      <p>
-        提交前不会显示标准答案。试标记录按「活动 × 账号」独立保存，与正式标注数据完全隔离。
-      </p>
-    </div>
+    <PageHeader
+      :title="`独立试标 · ${activity.name}`"
+      subtitle="提交前系统不会返回标准答案。试标记录按「活动 × 账号」独立保存，与正式标注任务完全隔离。"
+      :breadcrumbs="[
+        { label: '首页', to: '/' },
+        { label: '教学活动', to: '/activities' },
+        { label: activity.name, to: `/activities/${activityId}` },
+        { label: '独立试标' }
+      ]"
+    >
+      <template #actions>
+        <span v-if="submitted" class="pill pill-ok">已提交</span>
+        <span v-else-if="dirty" class="pill pill-demo">有未保存修改</span>
+        <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
+        <button v-if="!submitted" type="button" class="btn btn-ghost sm" :disabled="busy" @click="save">保存草稿</button>
+        <button v-if="!submitted" type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
+      </template>
+    </PageHeader>
 
     <div v-if="submitted" class="alert alert-ok">
-      已提交。评价覆盖该活动实际配置的可比项目：{{ score ?? '无可比较项目' }}。
-      未配置的题目不计入分母，也不生成百分制总分。
+      已提交。评价仅覆盖该活动实际配置的可比项目：<b>{{ score ?? '无可比较项目' }}</b>。未配置题目不计入分母，也不生成百分制总分。
     </div>
 
-    <div class="card">
+    <section class="card">
       <div class="card-head">
-        <h2>原文与片段</h2>
+        <h2>原文与固定片段</h2>
         <span class="spacer"></span>
-        <span v-if="dirty && !submitted" class="pill pill-demo">有未保存修改</span>
+        <span class="note">已标注 {{ labeledCount }} / {{ activity.segments.length }} 段</span>
       </div>
-      <div class="card-body">
-        <div class="text-frame">
-          <span v-for="segment in activity.segments" :key="segment.key" class="tseg" :class="{ on: relationMembers.includes(segment.key) }">
-            <i>{{ segment.key }}</i>{{ segment.quote }}
-          </span>
-        </div>
+      <div class="text-frame">
+        <span
+          v-for="segment in activity.segments"
+          :key="segment.key"
+          class="tseg"
+          :class="{ on: relationMembers.includes(segment.key) }"
+        >
+          <i>{{ segment.key }}</i>{{ segment.quote }}
+        </span>
       </div>
-    </div>
+    </section>
 
     <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h2>要素类型</h2></div>
-        <div class="card-body">
-          <div v-for="segment in activity.segments" :key="segment.key" class="seg-item">
-            <div class="si-head">
-              <b>{{ segment.key }}</b>
-              <LabelBadge :code="labels[segment.key]" />
-              <span class="len">{{ cpLength(segment.quote) }} 码点</span>
-            </div>
-            <p>{{ segment.quote }}</p>
-            <select
-              class="btn-mini mt-sm"
-              :value="labels[segment.key] ?? ''"
-              :disabled="submitted || busy"
-              @change="setLabel(segment.key, ($event.target as HTMLSelectElement).value)"
+      <section class="card">
+        <div class="card-head"><h2>要素类型标注</h2></div>
+        <div v-for="segment in activity.segments" :key="segment.key" class="seg-item">
+          <div class="si-head">
+            <b>{{ segment.key }}</b>
+            <LabelBadge :code="labels[segment.key]" />
+            <span class="len">{{ cpLength(segment.quote) }} 码点</span>
+          </div>
+          <p>{{ segment.quote }}</p>
+          <select
+            class="btn-mini mt-sm"
+            :aria-label="`${segment.key} 要素类型`"
+            :value="labels[segment.key] ?? ''"
+            :disabled="submitted || busy"
+            @change="setLabel(segment.key, ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">未标注</option>
+            <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>关系标注（可选）</h2>
+          <span class="spacer"></span>
+          <span class="note">当前支持平面片段关系</span>
+        </div>
+        <div v-if="!submitted" class="builder">
+          <div class="kind-row">
+            <button
+              v-for="kind in (['S', 'A', 'J', 'M', 'I'] as const)"
+              :key="kind"
+              type="button"
+              class="kind-btn"
+              :class="[`kind-${kind}`, { on: relationKind === kind }]"
+              :disabled="busy"
+              @click="relationKind = kind"
             >
-              <option value="">未标注</option>
-              <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
-            </select>
+              <b>{{ kind }}</b>
+              <em>{{ { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }[kind] }}</em>
+            </button>
+          </div>
+          <div class="row tight">
+            <button
+              v-for="segment in activity.segments"
+              :key="segment.key"
+              type="button"
+              class="btn-mini"
+              :class="{ on: relationMembers.includes(segment.key) }"
+              :disabled="busy"
+              @click="toggleMember(segment.key)"
+            >
+              {{ segment.key }}
+            </button>
+          </div>
+          <div class="row mt-sm">
+            <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length < 2" @click="addRelation">添加关系</button>
+            <span class="note">S/A/M 恰好需两个有序参数，J/I 至少两个成员</span>
           </div>
         </div>
-      </div>
 
-      <div class="card">
-        <div class="card-head"><h2>关系（可选）</h2></div>
-        <div class="card-body">
-          <div v-if="!submitted" class="builder">
-            <div class="kind-row">
-              <button
-                v-for="kind in (['S', 'A', 'J', 'M', 'I'] as const)"
-                :key="kind"
-                class="kind-btn"
-                :class="{ on: relationKind === kind }"
-                :disabled="busy"
-                @click="relationKind = kind"
-              >
-                <b>{{ kind }}</b>
-                <em>{{ { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }[kind] }}</em>
-              </button>
+        <div v-if="relations.length === 0" class="empty mt">尚未建立关系。</div>
+        <div v-else class="mt">
+          <div v-for="relation in relations" :key="relation.id" class="rel-row">
+            <div class="rr-head">
+              <span class="rel-badge" :class="`rel-${relation.kind}`">{{ relation.kind }}</span>
+              <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey).join(' , ') }}</span>
+              <span class="spacer"></span>
+              <button v-if="!submitted" type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="removeRelation(relation.id)">删除</button>
             </div>
-            <div class="row tight">
-              <button
-                v-for="segment in activity.segments"
-                :key="segment.key"
-                class="btn-mini"
-                :class="{ on: relationMembers.includes(segment.key) }"
-                :disabled="busy"
-                @click="toggleMember(segment.key)"
-              >
-                {{ segment.key }}
-              </button>
-            </div>
-            <div class="row mt-sm">
-              <button class="btn btn-primary sm" :disabled="busy || relationMembers.length < 2" @click="addRelation">添加关系</button>
-              <span class="note">S/A/M 需两个成员，J/I 至少两个</span>
-            </div>
-          </div>
-
-          <div v-if="relations.length === 0" class="empty mt">尚未建立关系。</div>
-          <div v-else class="mt">
-            <div v-for="relation in relations" :key="relation.id" class="rel-row">
-              <div class="rr-head">
-                <span class="rel-badge">{{ relation.kind }}</span>
-                <span class="small">{{ relation.args.map((arg) => arg.segmentKey).join(' , ') }}</span>
-                <span class="spacer"></span>
-                <button v-if="!submitted" class="btn-mini" :disabled="busy" @click="removeRelation(relation.id)">删除</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="row mt">
-            <button v-if="!submitted" class="btn btn-ghost sm" :disabled="busy" @click="save">保存草稿</button>
-            <button v-if="!submitted" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
-            <span v-if="!submitted" class="note">提交前请确认；取消只会保留草稿。</span>
           </div>
         </div>
-      </div>
+
+        <div v-if="!submitted" class="row mt">
+          <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="save">保存草稿</button>
+          <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
+          <span class="note">提交前请先保存；取消确认仅保留当前草稿。</span>
+        </div>
+      </section>
     </div>
 
-    <div v-if="submitted" class="card">
+    <section v-if="submitted" class="card">
       <div class="card-head">
         <h2>分项反馈</h2>
         <span class="spacer"></span>
-        <span class="note">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项正确</span>
+        <span class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项正确</span>
       </div>
-      <div class="card-body">
-        <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
-        <div v-for="(item, index) in feedback" :key="index" class="diff-row" :style="{ borderLeftColor: item.correct ? 'var(--ok)' : 'var(--err)' }">
-          <div class="row">
-            <span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '正确' : '不一致' }}</span>
-            <b>{{ item.itemKey }}</b>
-            <span class="note">{{ item.dimension }}</span>
-            <span class="spacer"></span>
-            <span class="note">{{ item.guideRef }}</span>
-          </div>
-          <p class="small mt-sm">标准结果：<code>{{ item.expected }}</code></p>
-          <p class="small">我的答案：<code>{{ item.actual }}</code></p>
-          <p class="small muted">{{ item.difference }}</p>
+      <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
+      <div
+        v-for="(item, index) in feedback"
+        :key="index"
+        class="diff-row"
+        :style="{ borderLeftColor: item.correct ? 'var(--ok)' : 'var(--err)' }"
+      >
+        <div class="row">
+          <span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '正确' : '不一致' }}</span>
+          <b class="mono">{{ item.itemKey }}</b>
+          <span class="note">{{ item.dimension }}</span>
+          <span class="spacer"></span>
+          <span class="pill pill-off">{{ item.guideRef }}</span>
         </div>
+        <p v-if="item.expected" class="small mt-sm">标准结果：<code class="mono">{{ item.expected }}</code></p>
+        <p class="small mt-sm">我的答案：<code class="mono">{{ item.actual || '（未填）' }}</code></p>
+        <p class="small muted">{{ item.difference }}</p>
       </div>
-    </div>
+    </section>
 
     <div class="row">
       <router-link class="btn btn-ghost sm" :to="`/activities/${activityId}`">返回活动</router-link>

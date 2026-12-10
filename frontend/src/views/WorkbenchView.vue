@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
@@ -10,6 +10,7 @@ import { toastError, toastOk } from '@/stores/toast'
 import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
 import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
+import { extractLabelName, groupLabelsByGuide, resolveSectionTitle } from '@/utils/labelGuide'
 import { roleLabel } from '@/utils/task'
 
 type Stage = 'segment' | 'element' | 'relation' | 'graph'
@@ -114,6 +115,71 @@ const filteredSegments = computed(() => {
 const selectedSegmentIndex = computed(() =>
   segments.value.findIndex((seg) => seg.segmentId === selectedSegmentId.value)
 )
+
+const allLabels = computed(() => [...propositionLabels.value, ...nonPropositionLabels.value])
+const labelGroups = computed(() => groupLabelsByGuide(allLabels.value))
+const orderedLabels = computed(() => labelGroups.value.flatMap((group) => group.labels))
+const previewLabelCode = ref<string | null>(null)
+const tagContainerRef = ref<HTMLElement | null>(null)
+
+watch(selectedSegmentId, () => {
+  previewLabelCode.value = null
+})
+
+const activeDefinitionLabel = computed(() => {
+  const code = previewLabelCode.value ?? selectedLabel.value?.labelCode ?? null
+  if (!code) return null
+  return orderedLabels.value.find((label) => label.code === code) ?? labelHelp.value
+})
+
+const isPreviewingOtherLabel = computed(() =>
+  Boolean(previewLabelCode.value && previewLabelCode.value !== selectedLabel.value?.labelCode)
+)
+
+const activeDefinitionSection = computed(() =>
+  resolveSectionTitle(activeDefinitionLabel.value?.sectionKey, ruleSet.value?.sections ?? [])
+)
+
+function selectElementLabel(code: string) {
+  setLabel(code)
+  previewLabelCode.value = null
+}
+
+function onTagFocusOut(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null
+  if (!next || !tagContainerRef.value?.contains(next)) {
+    previewLabelCode.value = null
+  }
+}
+
+function onTagKeydown(event: KeyboardEvent, code: string) {
+  const list = orderedLabels.value
+  if (!list.length) return
+  if (event.key === 'Escape') {
+    previewLabelCode.value = null
+    return
+  }
+  const current = list.findIndex((label) => label.code === code)
+  if (current < 0) return
+  let nextIndex = -1
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIndex = (current + 1) % list.length
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIndex = (current - 1 + list.length) % list.length
+  } else if (event.key === 'Home') {
+    nextIndex = 0
+  } else if (event.key === 'End') {
+    nextIndex = list.length - 1
+  }
+  if (nextIndex < 0) return
+  event.preventDefault()
+  const targetCode = list[nextIndex].code
+  previewLabelCode.value = targetCode
+  const targetBtn = Array.from(
+    tagContainerRef.value?.querySelectorAll<HTMLButtonElement>('button[data-label-code]') ?? []
+  ).find((btn) => btn.dataset.labelCode === targetCode)
+  targetBtn?.focus()
+}
 
 const orderedKind = computed(() => ['S', 'A', 'M'].includes(builderKind.value))
 const memberSlots = computed(() => orderedKind.value
@@ -297,11 +363,7 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <!-- 状态提示条 -->
-    <div v-if="proposalDirty || draftDirty" class="alert alert-info" role="status">
-      <span v-if="proposalDirty">切割提案未保存。</span>
-      <span v-if="draftDirty">要素与关系草稿未保存。</span>
-    </div>
+    <!-- 状态提示条（未保存状态已在顶栏状态胶囊实时展示，避免重复提醒） -->
     <div v-if="validityBanner" class="alert alert-warn" role="alert">
       <div class="alert-row">
         <div class="alert-content">{{ validityBanner }}</div>
@@ -334,30 +396,10 @@ onMounted(loadAll)
         </div>
         <div class="wb-body">
           <template v-if="stage !== 'segment' && task.unifiedConfirmed && segments.length">
-            <div v-if="stage !== 'relation'" class="wb-block">
-              <div class="row tight mb-sm">
-                <h4 style="margin: 0">裁判理由原文</h4>
-                <router-link class="mini-link" :to="segmentationGuideLink">切割规则</router-link>
-                <span class="spacer"></span>
-                <span class="note">{{ segments.length }} 段</span>
-              </div>
-              <div class="text-frame">
-                <button
-                  type="button"
-                  v-for="segment in segments"
-                  :key="segment.segmentId"
-                  class="tseg"
-                  :class="{ on: segment.segmentId === selectedSegmentId }"
-                  @click="selectSegment(segment.segmentId)"
-                >
-                  <i>P{{ segment.ordinal }}</i>{{ segment.quote }}
-                </button>
-              </div>
-            </div>
-
             <div class="wb-block">
               <div class="row tight mb-sm">
                 <h4 style="margin: 0">片段列表</h4>
+                <router-link v-if="stage === 'element'" class="mini-link" :to="segmentationGuideLink">切割规则</router-link>
                 <span class="spacer"></span>
                 <span class="note">已标 {{ labeledCount }}/{{ segments.length }}</span>
                 <button
@@ -389,12 +431,27 @@ onMounted(loadAll)
                   <div class="si-head">
                     <b>P{{ segment.ordinal }}</b>
                     <LabelBadge :code="elements.find((e) => e.segmentId === segment.segmentId)?.labelCode" />
-                    <span class="len">{{ segment.endCp - segment.startCp }} 码点</span>
                   </div>
                   <p>{{ segment.quote }}</p>
                 </button>
               </div>
             </div>
+
+            <details v-if="stage === 'element'" class="ref-box wb-context-ref">
+              <summary>查看完整裁判理由原文（{{ segments.length }} 段）</summary>
+              <div class="text-frame mt-sm">
+                <button
+                  type="button"
+                  v-for="segment in segments"
+                  :key="segment.segmentId"
+                  class="tseg"
+                  :class="{ on: segment.segmentId === selectedSegmentId }"
+                  @click="selectSegment(segment.segmentId)"
+                >
+                  <i>P{{ segment.ordinal }}</i>{{ segment.quote }}
+                </button>
+              </div>
+            </details>
           </template>
           <template v-else>
             <div class="wb-block">
@@ -492,55 +549,95 @@ onMounted(loadAll)
           <template v-else-if="stage === 'element'">
             <div v-if="!selectedSegment" class="empty">请在左侧选择一个片段。</div>
             <template v-else>
-              <div class="info-box" style="margin-bottom: 12px">
+              <div class="info-box current-evidence-box">
                 <div class="row tight">
                   <b class="mono" style="color: var(--accent)">P{{ selectedSegment.ordinal }}</b>
                   <LabelBadge :code="selectedLabel?.labelCode" />
-                  <span class="note">{{ selectedSegment.endCp - selectedSegment.startCp }} 码点</span>
                   <span class="spacer"></span>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex <= 0" @click="stepSegment(-1)">上一片段</button>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex >= segments.length - 1" @click="stepSegment(1)">下一片段</button>
                   <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini btn-mini-danger" @click="clearLabel">清除标注</button>
                 </div>
                 <p class="selected-evidence">{{ selectedSegment.quote }}</p>
+                <details class="seg-tech-details">
+                  <summary>片段详情</summary>
+                  <p class="note">码点区间 {{ selectedSegment.startCp }}–{{ selectedSegment.endCp }}（共 {{ selectedSegment.endCp - selectedSegment.startCp }} 码点）</p>
+                </details>
               </div>
 
-              <h4>命题要素（可作为关系参数）</h4>
-              <div class="tag-pane">
-                <button
-                  v-for="label in propositionLabels"
-                  :key="label.code"
-                  type="button"
-                  class="tag-btn"
-                  :class="[labelTagClass(label.code), { on: selectedLabel?.labelCode === label.code }]"
-                  :disabled="!canEdit"
-                  @click="setLabel(label.code)"
-                >
-                  <code>{{ label.code }}</code>
-                  <span>{{ label.definition }}</span>
-                </button>
+              <div
+                ref="tagContainerRef"
+                class="tag-groups-region"
+                role="region"
+                aria-label="15类要素标签选择区"
+                @mouseleave="previewLabelCode = null"
+                @focusout="onTagFocusOut"
+              >
+                <div v-for="group in labelGroups" :key="group.key" :data-group-key="group.key" class="tag-group">
+                  <div class="tag-group-head">
+                    <h4>{{ group.title }}</h4>
+                    <span class="note">{{ group.hint }}</span>
+                  </div>
+                  <div class="tag-pane" role="group" :aria-label="group.title">
+                    <button
+                      v-for="label in group.labels"
+                      :key="label.code"
+                      type="button"
+                      class="tag-btn"
+                      :data-label-code="label.code"
+                      :aria-pressed="selectedLabel?.labelCode === label.code"
+                      :class="[
+                        group.proposition ? labelTagClass(label.code) : 'np',
+                        {
+                          on: selectedLabel?.labelCode === label.code,
+                          previewing: previewLabelCode === label.code && selectedLabel?.labelCode !== label.code
+                        }
+                      ]"
+                      :disabled="!canEdit"
+                      @click="selectElementLabel(label.code)"
+                      @mouseenter="previewLabelCode = label.code"
+                      @focus="previewLabelCode = label.code"
+                      @keydown="onTagKeydown($event, label.code)"
+                    >
+                      <code>{{ label.code }}</code>
+                      <span class="tag-name">{{ extractLabelName(label) }}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <h4>非论证成分（不作为关系参数）</h4>
-              <div class="tag-pane">
-                <button
-                  v-for="label in nonPropositionLabels"
-                  :key="label.code"
-                  type="button"
-                  class="tag-btn np"
-                  :class="{ on: selectedLabel?.labelCode === label.code }"
-                  :disabled="!canEdit"
-                  @click="setLabel(label.code)"
-                >
-                  <code>{{ label.code }}</code>
-                  <span>{{ label.definition }}</span>
-                </button>
-              </div>
+              <section class="label-definition-panel" aria-live="polite" aria-label="当前标签完整释义">
+                <template v-if="activeDefinitionLabel">
+                  <div class="row tight label-def-head">
+                    <LabelBadge :code="activeDefinitionLabel.code" />
+                    <b>{{ extractLabelName(activeDefinitionLabel) }}</b>
+                    <span v-if="activeDefinitionSection" class="note">{{ activeDefinitionSection }}</span>
+                    <span class="spacer"></span>
+                    <span v-if="isPreviewingOtherLabel" class="pill pill-demo">正在预览释义 · 回车或点击应用</span>
+                    <span v-else class="pill pill-formal">当前已选</span>
+                  </div>
+                  <p class="label-def-body">{{ activeDefinitionLabel.definition }}</p>
+                  <p v-if="activeDefinitionLabel.code.startsWith('GM')" class="note mt-sm">
+                    一般规范判断须选具体子类型；能归入 GM-L 至 GM-M 时不使用 GM-O。
+                  </p>
+                </template>
+                <p v-else class="note">
+                  请选择上方标签为当前片段归类；悬停或使用方向键聚焦任意标签可随时查看其完整指南释义。
+                </p>
 
-              <div v-if="labelHelp" class="rule-inline">
-                <p><b>{{ labelHelp.code }}</b>（{{ labelHelp.sectionKey }}）：{{ labelHelp.definition }}</p>
-                <p class="note">一般规范判断必须选择具体子类型；能归入 GM-L 至 GM-M 时不使用 GM-O。</p>
-              </div>
+                <details v-if="orderedLabels.length" class="label-glossary-details">
+                  <summary>查看全部 {{ orderedLabels.length }} 类标签完整释义</summary>
+                  <dl class="label-glossary-list">
+                    <div v-for="label in orderedLabels" :key="label.code" class="label-glossary-item">
+                      <dt>
+                        <LabelBadge :code="label.code" />
+                        <span>{{ extractLabelName(label) }}</span>
+                      </dt>
+                      <dd>{{ label.definition }}</dd>
+                    </div>
+                  </dl>
+                </details>
+              </section>
 
               <label class="fld mt">
                 提取的命题表达（原文非陈述句时填写，不改变原始证据文本）
@@ -552,8 +649,6 @@ onMounted(loadAll)
                   @input="setPropositionText(($event.target as HTMLTextAreaElement).value)"
                 ></textarea>
               </label>
-
-              <p class="note mt">已标注 {{ labeledCount }} / {{ segments.length }} 个片段</p>
             </template>
           </template>
 

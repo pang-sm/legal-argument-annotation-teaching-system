@@ -97,7 +97,6 @@ onMounted(load)
 <template>
   <PageHeader
     title="我的任务"
-    subtitle="查看分配给你的任务与当前进度。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '我的任务' }]"
   >
     <template #actions>
@@ -136,37 +135,33 @@ onMounted(load)
         <router-link class="btn btn-primary sm" :to="primaryLink(task)">{{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}</router-link>
       </div>
 
-      <div class="row tight" style="margin: 10px 0">
+      <div class="row tight task-meta-row">
         <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
           {{ stage.label }}
         </span>
+        <span class="note">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}</span>
         <span class="spacer"></span>
-        <span class="note">
-          独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}
-        </span>
+        <div class="row tight task-secondary-actions">
+          <router-link v-if="task.canAnnotate && task.myRole !== 'ANNOTATOR'" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
+          <router-link v-if="task.canAdjudicate && task.myRole !== 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
+          <button
+            v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
+            type="button"
+            class="btn-mini btn-mini-warn"
+            :disabled="busy || loading || !!error"
+            @click="submitDemo(task)"
+          >
+            提交审核
+          </button>
+          <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
+            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
+            <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
+          </template>
+          <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
+        </div>
       </div>
 
-      <div class="row" style="padding-top: 8px; border-top: 1px solid var(--line)">
-        <span class="spacer"></span>
-        <router-link v-if="task.canAnnotate && task.myRole !== 'ANNOTATOR'" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
-        <router-link v-if="task.canAdjudicate && task.myRole !== 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
-        <button
-          v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
-          type="button"
-          class="btn-mini btn-mini-warn"
-          :disabled="busy || loading || !!error"
-          @click="submitDemo(task)"
-        >
-          提交审核
-        </button>
-        <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
-          <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
-          <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
-        </template>
-        <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
-      </div>
-
-      <details class="ref-box mt-sm">
+      <details class="task-details mt-sm">
         <summary>文书信息与任务成员（{{ task.members.length }} 人）</summary>
         <p class="note mt-sm">{{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 指南 {{ task.guideVersionCode }} · 本人身份：{{ roleLabel(task.myRole) }}</p>
         <p class="note">裁判理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）</p>
@@ -191,3 +186,22 @@ onMounted(load)
     </article>
   </div>
 </template>
+
+<style scoped>
+.task-meta-row {
+  margin: 12px 0 4px;
+}
+
+.task-details {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.task-details summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-2);
+  min-height: 30px;
+}
+</style>

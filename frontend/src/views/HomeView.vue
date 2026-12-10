@@ -150,10 +150,8 @@ onMounted(load)
     <template v-if="!session.user?.roles.length" #meta>
       <p class="note">当前为普通账号，可在下方申请学生或标注员权限。</p>
     </template>
-    <template #actions>
-      <router-link v-if="hasRole('CREATOR')" class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
-      <router-link v-if="hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')" class="btn btn-ghost sm" to="/activities">教学活动</router-link>
-      <router-link class="btn btn-ghost sm" to="/guide">查阅指南</router-link>
+    <template v-if="hasRole('CREATOR')" #actions>
+      <router-link class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
     </template>
   </PageHeader>
 
@@ -284,7 +282,17 @@ onMounted(load)
 </template>
 
 <style scoped>
-.home-empty { padding: 12px 0; font-size: 16px; line-height: 1.8; }
+.home-empty { padding: 8px 0; font-size: 16px; line-height: 1.8; color: var(--ink-2); }
+.task-row {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: 0;
+  padding: 14px 0;
+  background: transparent;
+}
+.task-row:first-child { border-top: 0; padding-top: 2px; }
+.task-row:last-child { padding-bottom: 2px; }
 .role-request summary { cursor: pointer; font-size: 18px; font-weight: 600; padding: 4px 0; }
 .role-request[open] summary { margin-bottom: 16px; }
 .entry b { font-size: 17px; }

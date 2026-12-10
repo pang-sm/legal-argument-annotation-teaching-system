@@ -226,7 +226,7 @@ onMounted(async () => {
 <template>
   <PageHeader
     title="文书与任务"
-    subtitle="支持单份 TXT、DOCX 与含文本层的 PDF；扫描件 PDF 仅保留文件并提示无法抽取文本，不提供 OCR。自动识别仅给出裁判理由范围候选，须由创建者人工确认。"
+    subtitle="支持单份 TXT、DOCX 与文本型 PDF（不支持扫描件 OCR）；导入后须人工确认裁判理由范围再创建任务。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '文书与任务' }]"
   />
 
@@ -252,8 +252,6 @@ onMounted(async () => {
     <div class="card">
       <div class="card-head">
         <h2>① 导入文书</h2>
-        <span class="spacer"></span>
-        <span class="note">单份导入</span>
       </div>
       <div class="card-body">
         <div class="form-grid">

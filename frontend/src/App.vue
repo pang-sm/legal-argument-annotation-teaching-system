@@ -74,6 +74,16 @@ const navGroups = computed(() => {
   return groups
 })
 
+const roleSummary = computed(() =>
+  session.user?.roles.length
+    ? session.user.roles.map(accountRoleLabel).join(' / ')
+    : '普通用户（无业务角色）'
+)
+
+const showUserChip = computed(() =>
+  Boolean(session.user?.displayName && session.user.displayName !== roleSummary.value)
+)
+
 function currentTaskId(): string | null {
   if (!route.path.startsWith('/tasks/')) return null
   const id = route.params.id
@@ -103,10 +113,10 @@ async function doLogout() {
         </router-link>
         <div class="topbar-right">
           <span v-if="session.user" class="pill pill-role" title="当前服务端授予的角色">
-            {{ session.user.roles.length ? session.user.roles.map(accountRoleLabel).join(' / ') : '普通用户（无业务角色）' }}
+            {{ roleSummary }}
           </span>
-          <div v-if="session.user" class="user-chip">
-            <b>{{ session.user.displayName }}</b>
+          <div v-if="showUserChip" class="user-chip">
+            <b>{{ session.user?.displayName }}</b>
           </div>
           <button type="button" class="btn btn-ghost sm" @click="doLogout">退出登录</button>
         </div>

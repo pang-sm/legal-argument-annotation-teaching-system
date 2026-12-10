@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { GuideVersion, RuleSet } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
@@ -16,6 +16,17 @@ const busy = ref(false)
 const versionCode = ref('')
 const payloadText = ref('')
 const showEditor = ref(false)
+const payloadSummary = computed(() => {
+  try {
+    const value = JSON.parse(payloadText.value)
+    return Array.isArray(value.sections) && Array.isArray(value.labels)
+      ? `结构预检：${value.sections.length} 节 · ${value.labels.length} 个标签；完整规则由服务端校验。` : '需要 sections 与 labels 数组。'
+  } catch { return 'JSON 尚未解析成功，请检查格式。' }
+})
+async function copyHash(value: string) {
+  try { await navigator.clipboard.writeText(value); toastOk('哈希已复制') }
+  catch { toastError('复制失败，可从详情中选择复制') }
+}
 
 async function load() {
   loading.value = true
@@ -128,10 +139,10 @@ onMounted(load)
             <tr v-for="version in versions" :key="version.id">
               <td><b>{{ version.versionCode }}</b></td>
               <td>
-                <span :class="version.state === 'ACTIVE' ? 'chip chip-ok' : 'pill pill-off'">{{ version.state }}</span>
+                <span :class="version.state === 'ACTIVE' ? 'chip chip-ok' : 'pill pill-off'">{{ version.state === 'ACTIVE' ? '当前生效' : version.state === 'DRAFT' ? '待启用草稿' : '历史归档' }}</span>
               </td>
               <td class="note">{{ formatDate(version.effectiveAt) }}</td>
-              <td class="mono small">{{ version.sourceHash.slice(0, 16) }}…</td>
+              <td><details class="technical-details"><summary>来源与校验</summary><code>{{ version.sourceHash }}</code><button type="button" class="btn-mini" @click="copyHash(version.sourceHash)">复制哈希</button></details></td>
               <td>
                 <button v-if="version.state !== 'ACTIVE'" type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="activate(version)">
                   启用
@@ -145,7 +156,8 @@ onMounted(load)
     </section>
 
     <section v-if="showEditor" class="card">
-      <div class="card-head"><h2>登记新版本（JSON 结构）</h2></div>
+      <div class="card-head"><h2>高级维护：登记结构化规则</h2></div>
+      <p>登记并启用新版本；校验失败不影响当前版本，已开始任务继续绑定原版本。</p>
       <label class="fld">
         版次编号
         <input v-model="versionCode" />
@@ -154,6 +166,7 @@ onMounted(load)
         章节与标签字典（JSON）
         <textarea v-model="payloadText" rows="14" class="mono"></textarea>
       </label>
+      <p role="status">{{ payloadSummary }}</p>
       <div class="row">
         <button type="button" class="btn btn-primary sm" :disabled="busy || !versionCode" @click="register">登记并启用</button>
         <button type="button" class="btn btn-ghost sm" @click="showEditor = false">取消</button>
@@ -171,12 +184,11 @@ onMounted(load)
       </div>
       <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>章节</th><th>标题</th><th class="num">正文长度</th></tr></thead>
+          <thead><tr><th>章节标题</th><th>查看</th></tr></thead>
           <tbody>
             <tr v-for="section in current.sections" :key="section.sectionKey">
-              <td class="mono">{{ section.sectionKey }}</td>
               <td>{{ section.title }}</td>
-              <td class="num">{{ section.body.length }}</td>
+              <td><router-link :to="`/guide?version=${current.versionId}#guide-${section.sectionKey}`">阅读正文</router-link></td>
             </tr>
           </tbody>
         </table>

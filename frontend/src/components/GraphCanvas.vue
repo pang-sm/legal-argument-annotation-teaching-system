@@ -15,6 +15,8 @@ const props = defineProps<{
 
 const markerId = `graph-arrow-${useId()}`
 const zoom = ref(1)
+const focused = ref(false)
+const scrollArea = ref<HTMLElement | null>(null)
 const zoomSteps = [0.75, 1, 1.25, 1.5] as const
 
 const emit = defineEmits<{
@@ -26,8 +28,54 @@ const nodes = computed(() => props.graph?.nodes ?? [])
 const edges = computed(() => props.graph?.edges ?? [])
 const width = computed(() => Math.max(props.graph?.width ?? 320, 320))
 const height = computed(() => Math.max(props.graph?.height ?? 160, 160))
-const displayWidth = computed(() => Math.round(width.value * zoom.value))
-const displayHeight = computed(() => Math.round(height.value * zoom.value))
+// Projection edges carry the enclosing relation ID. Descend through REL endpoints
+// only: expanding through shared proposition memberships would include other roots.
+const focusedRelations = computed(() => {
+  const ids = new Set<string>(props.highlight ? [props.highlight] : [])
+  const byId = new Map(nodes.value.map(node => [node.id, node]))
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const edge of edges.value) {
+      if (!edge.relationIds.some(id => ids.has(id))) continue
+      for (const endpoint of [edge.from, edge.to]) {
+        const node = byId.get(endpoint)
+        if (node?.kind !== 'REL') continue
+        for (const id of node.relationIds) if (!ids.has(id)) { ids.add(id); changed = true }
+      }
+    }
+  }
+  return ids
+})
+const focusedNodeIds = computed(() => {
+  const ids = new Set(nodes.value.filter(node => node.relationIds.some(id => focusedRelations.value.has(id))).map(node => node.id))
+  for (const edge of edges.value) if (edge.relationIds.some(id => focusedRelations.value.has(id))) { ids.add(edge.from); ids.add(edge.to) }
+  return ids
+})
+const bounds = computed(() => {
+  const selected = focused.value && props.highlight ? nodes.value.filter(node => focusedNodeIds.value.has(node.id)) : []
+  if (!selected.length) return { x: 0, y: 0, width: width.value, height: height.value }
+  const x = Math.max(0, Math.min(...selected.map(n => n.x - n.width / 2)) - 32)
+  const y = Math.max(0, Math.min(...selected.map(n => n.y - n.height / 2)) - 32)
+  return { x, y, width: Math.max(...selected.map(n => n.x + n.width / 2)) + 32 - x, height: Math.max(...selected.map(n => n.y + n.height / 2)) + 32 - y }
+})
+function setZoom(value: number) { focused.value = false; zoom.value = value }
+function fitView() {
+  focused.value = false
+  const area = scrollArea.value
+  // Fit width without shrinking default text below the 14px readability floor.
+  zoom.value = area ? Math.max(1, Math.min(1.5, (area.clientWidth - 24) / width.value)) : 1
+  area?.scrollTo?.({ left: 0, top: 0 })
+}
+function locateSelected() {
+  const node = nodes.value.find(n => props.selectedSegmentId && n.segmentIds.includes(props.selectedSegmentId))
+  if (!node || !scrollArea.value) return
+  focused.value = false
+  zoom.value = 1
+  scrollArea.value.scrollTo?.({ left: Math.max(0, node.x - scrollArea.value.clientWidth / 2), top: Math.max(0, node.y - scrollArea.value.clientHeight / 2), behavior: 'smooth' })
+}
+const displayWidth = computed(() => Math.round(bounds.value.width * zoom.value))
+const displayHeight = computed(() => Math.round(bounds.value.height * zoom.value))
 
 const propCount = computed(() => nodes.value.filter((n) => n.kind === 'PROP').length)
 const relCount = computed(() => nodes.value.filter((n) => n.kind === 'REL').length)
@@ -39,10 +87,12 @@ const nodeById = computed(() => {
 })
 
 function edgeActive(edge: GraphEdge): boolean {
+  if (focused.value && props.highlight) return edge.relationIds.some(id => focusedRelations.value.has(id))
   return !props.highlight || edge.relationIds.includes(props.highlight)
 }
 
 function nodeActive(node: GraphNode): boolean {
+  if (focused.value && props.highlight) return focusedNodeIds.value.has(node.id)
   return !props.highlight || node.relationIds.includes(props.highlight)
 }
 
@@ -130,6 +180,9 @@ function clearHighlight() {
       >
         清除高亮
       </button>
+      <button type="button" class="btn-mini" @click="fitView">适合视图</button>
+      <button v-if="highlight" type="button" class="btn-mini" @click="focused = true; zoom = 1">聚焦所选结构</button>
+      <button v-if="selectedSegmentId" type="button" class="btn-mini" @click="locateSelected">定位当前命题</button>
       <div class="graph-zoom-group" role="group" aria-label="图示缩放">
         <button
           v-for="step in zoomSteps"
@@ -137,17 +190,17 @@ function clearHighlight() {
           type="button"
           class="btn-mini"
           :class="{ on: zoom === step }"
-          @click="zoom = step"
+          @click="setZoom(step)"
         >
           {{ Math.round(step * 100) }}%
         </button>
       </div>
     </div>
 
-    <div class="svg-wrap">
+    <div ref="scrollArea" class="svg-wrap" tabindex="0" aria-label="论证图滚动区域">
       <svg
         class="arg-svg"
-        :viewBox="`0 0 ${width} ${height}`"
+        :viewBox="`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`"
         :width="displayWidth"
         :height="displayHeight"
         role="img"
@@ -247,7 +300,7 @@ function clearHighlight() {
                   :x="node.x"
                   :y="node.y + 5"
                   text-anchor="middle"
-                  font-size="13.5"
+                  font-size="15"
                   font-weight="700"
                   fill="#172033"
                 >

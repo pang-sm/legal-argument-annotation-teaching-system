@@ -7,6 +7,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { teachingAnswerText, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 
@@ -29,6 +30,7 @@ const error = ref('')
 const pendingSubmit = ref<{ revision: number; operationId: string } | null>(null)
 const submitUncertain = ref(false)
 const submitError = ref('')
+const saveError = ref('')
 
 useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && relationMembers.value.length > 0) || submitUncertain.value))
 
@@ -37,7 +39,19 @@ const score = computed(() => {
   if (attempt.value?.comparable == null) return null
   return `${attempt.value.correct ?? 0} / ${attempt.value.comparable}`
 })
-const labelCodes = computed(() => (ruleSet.value?.labels ?? []).map((label) => label.code))
+const labelOptions = computed(() => ruleSet.value?.labels ?? [])
+function feedbackQuote(item: FeedbackView) {
+  const keys = item.dimension === 'ELEMENT_LABEL' ? [item.itemKey] : [...new Set((`${item.expected} ${item.itemKey}`.match(/P:([^,()]+)/g) ?? []).map(key => key.slice(2)))]
+  return activity.value?.segments.filter(segment => keys.includes(segment.key)) ?? []
+}
+function guideHash(reference: string) {
+  const number = reference?.replace(/^§/, '').trim()
+  const sections = (ruleSet.value?.sections ?? []).filter(section => {
+    const sectionNumber = section.title.match(/^[\d.]+/)?.[0]
+    return section.sectionKey === number || Boolean(sectionNumber && (number === sectionNumber || number.startsWith(`${sectionNumber}.`)))
+  }).sort((a, b) => b.title.length - a.title.length)
+  return sections[0] ? `#guide-${sections[0].sectionKey}` : ''
+}
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
 async function loadAll() {
@@ -146,9 +160,13 @@ async function save() {
     dirty.value = JSON.stringify(payload()) !== sentPayload
     pendingSubmit.value = null
     submitError.value = ''
+    saveError.value = ''
     toastOk(`试标草稿已保存（修订号 ${saved.revision}）`)
   } catch (e) {
-    toastError(errorMessage(e))
+    const message = errorMessage(e)
+    const status = (e as { status?: number } | null)?.status
+    saveError.value = status === 409 ? `版本冲突：${message}` : `草稿保存失败：${message}`
+    toastError(saveError.value)
   } finally {
     busy.value = false
   }
@@ -209,10 +227,10 @@ onMounted(loadAll)
 <template>
   <div v-if="loading" class="empty">加载独立试标…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
-  <template v-else-if="activity && attempt">
+  <div v-else-if="activity && attempt" class="teaching-view attempt-view">
     <PageHeader
       :title="`独立试标 · ${activity.name}`"
-      subtitle="提交前系统不会返回标准答案。试标记录按「活动 × 账号」独立保存，与正式标注任务完全隔离。"
+      :subtitle="submitted ? '核对本次提交的分项反馈，并查阅对应指南。' : '根据原文独立判断要素与关系。提交后可查看反馈。'"
       :breadcrumbs="[
         { label: '首页', to: '/' },
         { label: '教学活动', to: '/activities' },
@@ -220,14 +238,20 @@ onMounted(loadAll)
         { label: '独立试标' }
       ]"
     >
-      <template #actions>
+    </PageHeader>
+    <div class="attempt-actionbar" role="region" aria-label="试标提交操作">
         <span v-if="submitted" class="pill pill-ok">已提交</span>
         <span v-else-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
         <button v-if="!submitted" type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
         <button v-if="!submitted" type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
-      </template>
-    </PageHeader>
+
+    </div>
+
+    <div v-if="saveError && !submitted" class="alert alert-error" role="alert">
+      <div>{{ saveError }}。本地作答已保留，本次保存尚未确认成功；重试仍按当前草稿修订校验，不会覆盖其他修订。</div>
+      <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">重试保存</button>
+    </div>
 
     <div v-if="submitError && !submitUncertain && !submitted" class="alert alert-error" role="alert">
       提交未完成：{{ submitError }}。请修正后保存，或再次确认提交。
@@ -240,6 +264,24 @@ onMounted(loadAll)
       已提交。评价仅覆盖该活动实际配置的可比项目：<b>{{ score ?? '无可比较项目' }}</b>。未配置题目不计入分母，也不生成百分制总分。
     </div>
 
+    <section v-if="submitted" class="card feedback-report" aria-label="本次试标反馈">
+      <div class="card-head"><h2>分项反馈</h2><span class="spacer"></span><span class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项一致</span></div>
+      <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
+      <article v-for="(item, index) in feedback" :key="index" class="feedback-card" :class="{ 'feedback-different': !item.correct }">
+        <div class="row"><span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '与标准一致' : '存在差异' }}</span><h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3></div>
+        <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
+        <div class="feedback-comparison">
+          <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
+          <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
+          <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: guideHash(item.guideRef) }">查阅指南 {{ item.guideRef || '对应章节' }}</router-link></div>
+        </div>
+        <p class="feedback-explanation">{{ item.difference }}</p>
+      </article>
+      <p class="note feedback-footnote">反馈只展示本次提交实际比对的项目，不代表完整标准答案。</p>
+    </section>
+
+    <component :is="submitted ? 'details' : 'div'" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'">
+      <summary v-if="submitted">查看本次作答快照（只读）</summary>
     <section class="card">
       <div class="card-head">
         <h2>原文与固定片段</h2>
@@ -264,7 +306,7 @@ onMounted(loadAll)
         <div v-for="segment in activity.segments" :key="segment.key" class="seg-item">
           <div class="si-head">
             <b>{{ segment.key }}</b>
-            <LabelBadge :code="labels[segment.key]" />
+            <LabelBadge :code="labels[segment.key]" /><span v-if="labels[segment.key]" class="note">{{ teachingLabelText(labels[segment.key], labelOptions) }}</span>
             <span class="len">{{ cpLength(segment.quote) }} 码点</span>
           </div>
           <p>{{ segment.quote }}</p>
@@ -276,7 +318,7 @@ onMounted(loadAll)
             @change="setLabel(segment.key, ($event.target as HTMLSelectElement).value)"
           >
             <option value="">未标注</option>
-            <option v-for="code in labelCodes" :key="code" :value="code">{{ code }}</option>
+            <option v-for="label in labelOptions" :key="label.code" :value="label.code">{{ teachingLabelText(label.code, labelOptions) }}</option>
           </select>
         </div>
       </section>
@@ -285,7 +327,7 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>关系标注（可选）</h2>
           <span class="spacer"></span>
-          <span class="note">当前支持平面片段关系</span>
+          <span class="note">本练习考查平面片段关系</span>
         </div>
         <div v-if="!submitted" class="builder">
           <div class="kind-row">
@@ -296,12 +338,15 @@ onMounted(loadAll)
               class="kind-btn"
               :class="[`kind-${kind}`, { on: relationKind === kind }]"
               :disabled="busy || submitUncertain"
+              :aria-pressed="relationKind === kind"
+              :aria-label="`${teachingRelationNames[kind]}关系`"
               @click="relationKind = kind"
             >
               <b>{{ kind }}</b>
-              <em>{{ { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }[kind] }}</em>
+              <em>{{ teachingRelationNames[kind] }}</em>
             </button>
           </div>
+          <p class="note relation-direction">{{ relationKind === 'S' ? '依次选择：支持者 → 被支持命题' : relationKind === 'A' ? '依次选择：反对者 → 被反对命题' : relationKind === 'M' ? '依次选择：匹配者 → 被匹配命题' : '选择至少两个不同成员，无先后方向' }}</p>
           <div class="row tight">
             <button
               v-for="segment in activity.segments"
@@ -309,15 +354,18 @@ onMounted(loadAll)
               type="button"
               class="btn-mini"
               :class="{ on: relationMembers.includes(segment.key) }"
+              :aria-pressed="relationMembers.includes(segment.key)"
+              :aria-label="`选择关系参数 ${segment.key}`"
               :disabled="busy || submitUncertain"
               @click="toggleMember(segment.key)"
             >
               {{ segment.key }}
             </button>
           </div>
+          <p v-if="relationMembers.length" class="note">已选顺序：{{ relationMembers.join(['S', 'A', 'M'].includes(relationKind) ? ' → ' : '、') }}</p>
           <div class="row mt-sm">
             <button type="button" class="btn btn-primary sm" :disabled="busy || submitUncertain || relationMembers.length < 2" @click="addRelation">添加关系</button>
-            <span class="note">S/A/M 恰好需两个有序参数，J/I 至少两个成员</span>
+            <span class="note">支持、反对、匹配需要两个有序参数；组合、同一至少两个成员</span>
           </div>
         </div>
 
@@ -325,51 +373,22 @@ onMounted(loadAll)
         <div v-else class="mt">
           <div v-for="relation in relations" :key="relation.id" class="rel-row">
             <div class="rr-head">
-              <span class="rel-badge" :class="`rel-${relation.kind}`">{{ relation.kind }}</span>
-              <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey).join(' , ') }}</span>
+              <span class="rel-badge" :class="`rel-${relation.kind}`">{{ teachingRelationNames[relation.kind] }} {{ relation.kind }}</span>
+              <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey || '已保存子关系').join(['S', 'A', 'M'].includes(relation.kind) ? ' → ' : '、') }}</span>
               <span class="spacer"></span>
               <button v-if="!submitted" type="button" class="btn-mini btn-mini-danger" :disabled="busy || submitUncertain" @click="removeRelation(relation.id)">删除</button>
             </div>
           </div>
         </div>
-
-        <div v-if="!submitted" class="row mt">
-          <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
-          <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
-          <span class="note">提交前请先保存；取消确认仅保留当前草稿。</span>
-        </div>
       </section>
     </div>
-
-    <section v-if="submitted" class="card">
-      <div class="card-head">
-        <h2>分项反馈</h2>
-        <span class="spacer"></span>
-        <span class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项正确</span>
-      </div>
-      <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
-      <div
-        v-for="(item, index) in feedback"
-        :key="index"
-        class="diff-row"
-        :style="{ borderLeftColor: item.correct ? 'var(--ok)' : 'var(--err)' }"
-      >
-        <div class="row">
-          <span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '正确' : '不一致' }}</span>
-          <b class="mono">{{ item.itemKey }}</b>
-          <span class="note">{{ item.dimension }}</span>
-          <span class="spacer"></span>
-          <span class="pill pill-off">{{ item.guideRef }}</span>
-        </div>
-        <p v-if="item.expected" class="small mt-sm">标准结果：<code class="mono">{{ item.expected }}</code></p>
-        <p class="small mt-sm">我的答案：<code class="mono">{{ item.actual || '（未填）' }}</code></p>
-        <p class="small muted">{{ item.difference }}</p>
-      </div>
-    </section>
+    </component>
 
     <div class="row">
       <router-link class="btn btn-ghost sm" :to="`/activities/${activityId}`">返回活动</router-link>
       <router-link class="btn btn-ghost sm" to="/demo">DEMO 示范学习</router-link>
     </div>
-  </template>
+  </div>
 </template>
+
+<style scoped src="../styles/teaching.css"></style>

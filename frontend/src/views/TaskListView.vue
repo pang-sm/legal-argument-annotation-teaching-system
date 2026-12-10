@@ -97,7 +97,7 @@ onMounted(load)
 <template>
   <PageHeader
     title="我的任务"
-    subtitle="只显示本人创建、被分配或经授权管理的任务。任务进度来自服务端真实提交与裁定记录，不能手动修改。"
+    subtitle="查看分配给你的任务与当前进度。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '我的任务' }]"
   >
     <template #actions>
@@ -107,14 +107,14 @@ onMounted(load)
   </PageHeader>
 
   <div class="row" style="margin-bottom: 14px">
-    <div class="tabs" style="margin: 0" role="tablist">
-      <button type="button" class="tab" :class="{ on: filter === 'ALL' }" @click="filter = 'ALL'">
+    <div class="tabs" style="margin: 0" role="group" aria-label="任务性质筛选">
+      <button type="button" class="tab" :aria-pressed="filter === 'ALL'" :class="{ on: filter === 'ALL' }" @click="filter = 'ALL'">
         全部（{{ counts.all }}）
       </button>
-      <button type="button" class="tab" :class="{ on: filter === 'FORMAL' }" @click="filter = 'FORMAL'">
+      <button type="button" class="tab" :aria-pressed="filter === 'FORMAL'" :class="{ on: filter === 'FORMAL' }" @click="filter = 'FORMAL'">
         正式任务（{{ counts.formal }}）
       </button>
-      <button type="button" class="tab" :class="{ on: filter === 'DEMO' }" @click="filter = 'DEMO'">
+      <button type="button" class="tab" :aria-pressed="filter === 'DEMO'" :class="{ on: filter === 'DEMO' }" @click="filter = 'DEMO'">
         示范任务（{{ counts.demo }}）
       </button>
     </div>
@@ -127,13 +127,13 @@ onMounted(load)
   <div v-else-if="!error || loaded">
     <article v-for="task in filtered" :key="task.id" class="card">
       <div class="row">
-        <b style="font-size: 15.5px">{{ task.name }}</b>
+        <b style="font-size: 18px">{{ task.name }}</b>
         <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
         <span v-if="task.demoState" class="pill pill-off">{{ demoStateLabel(task.demoState) }}</span>
         <span v-if="task.answerPublic" class="pill pill-demo">公开答案</span>
         <span v-if="task.pendingReviews > 0" class="pill pill-err">待专家复核 {{ task.pendingReviews }}</span>
         <span class="spacer"></span>
-        <span class="note">指南 {{ task.guideVersionCode }} · 身份：{{ roleLabel(task.myRole) }}</span>
+        <router-link class="btn btn-primary sm" :to="primaryLink(task)">{{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}</router-link>
       </div>
 
       <div class="row tight" style="margin: 10px 0">
@@ -147,12 +147,9 @@ onMounted(load)
       </div>
 
       <div class="row" style="padding-top: 8px; border-top: 1px solid var(--line)">
-        <span class="note">
-          {{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）
-        </span>
         <span class="spacer"></span>
-        <router-link v-if="task.canAnnotate" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
-        <router-link v-if="task.canAdjudicate" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
+        <router-link v-if="task.canAnnotate && task.myRole !== 'ANNOTATOR'" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
+        <router-link v-if="task.canAdjudicate && task.myRole !== 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
         <button
           v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
           type="button"
@@ -166,12 +163,13 @@ onMounted(load)
           <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
           <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
         </template>
-        <router-link class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
-        <router-link class="btn btn-primary sm" :to="primaryLink(task)">进入</router-link>
+        <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
       </div>
 
       <details class="ref-box mt-sm">
-        <summary>任务成员（{{ task.members.length }}）</summary>
+        <summary>文书信息与任务成员（{{ task.members.length }} 人）</summary>
+        <p class="note mt-sm">{{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 指南 {{ task.guideVersionCode }} · 本人身份：{{ roleLabel(task.myRole) }}</p>
+        <p class="note">裁判理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）</p>
         <div class="table-wrap">
           <table class="tbl">
             <thead><tr><th>成员</th><th>账号</th><th>任务身份</th><th>状态</th></tr></thead>
@@ -179,7 +177,7 @@ onMounted(load)
               <tr v-for="member in task.members" :key="member.userId + member.memberKind">
                 <td>{{ member.displayName }}</td>
                 <td class="mono">{{ member.loginName }}</td>
-                <td>{{ member.memberKind }}</td>
+                <td>{{ roleLabel(member.memberKind) }}</td>
                 <td>
                   <span :class="member.active ? 'chip chip-ok' : 'chip chip-wait'">
                     {{ member.active ? '有效' : '已移除（历史保留）' }}

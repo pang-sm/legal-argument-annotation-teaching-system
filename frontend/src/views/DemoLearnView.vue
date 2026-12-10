@@ -96,7 +96,7 @@ onMounted(load)
 <template>
   <PageHeader
     title="DEMO 示范学习"
-    subtitle="DEMO 示范允许单人准备，但须经指定审核人人工审核后发布。本页仅展示已发布示范的最终结果，演示学习与学生独立试标严格分离。"
+    subtitle="阅读已审核发布的案例，按四个步骤学习标注方法。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: 'DEMO 示范学习' }]"
   >
     <template #actions>
@@ -113,29 +113,29 @@ onMounted(load)
     暂无已发布的 DEMO 示范。任务创建者可创建 DEMO 任务，由指定审核人审核后发布。
   </div>
   <template v-else>
-    <div class="card" style="padding: 12px 16px; margin-bottom: 14px">
+    <div class="card demo-sample" style="padding: 16px; margin-bottom: 14px">
       <div class="row">
-        <label class="fld inline">
-          示范案例
+        <label class="fld inline demo-selector">
+          <span>示范案例</span>
           <select :value="selected?.id" @change="select(samples.find((s) => s.id === ($event.target as HTMLSelectElement).value)!)">
             <option v-for="sample in samples" :key="sample.id" :value="sample.id">
-              {{ sample.name }}（{{ sample.documentTitle }}）
+              {{ sample.name }}
             </option>
           </select>
         </label>
         <span class="spacer"></span>
         <span class="pill pill-demo">{{ taskKindLabel(selected?.kind ?? 'DEMO') }}</span>
-        <span v-if="selected?.guideVersionCode" class="pill pill-ok">指南 {{ selected.guideVersionCode }}</span>
       </div>
+      <p class="demo-summary">{{ selected?.documentTitle }}<template v-if="selected?.guideVersionCode"> · 指南 {{ selected.guideVersionCode }}</template></p>
     </div>
 
-    <div class="stepper" role="tablist" aria-label="示范学习步骤">
+    <div class="stepper" role="group" aria-label="示范学习步骤">
       <button
         v-for="(label, index) in steps"
         :key="label"
         type="button"
         class="step-chip"
-        :class="{ on: step === index }"
+        :aria-pressed="step === index" :class="{ on: step === index }"
         @click="step = index"
       >
         {{ index + 1 }}. {{ label }}
@@ -158,15 +158,16 @@ onMounted(load)
           </p>
         </div>
         <div class="text-frame">
-          <span
+          <button
+            type="button"
             v-for="segment in segments"
             :key="segment.segmentId"
             class="tseg"
-            :class="{ on: activeSegment === segment.segmentId }"
+            :aria-pressed="activeSegment === segment.segmentId" :class="{ on: activeSegment === segment.segmentId }"
             @click="activeSegment = segment.segmentId"
           >
             <i>P{{ segment.ordinal }}</i>{{ segment.quote }}
-          </span>
+          </button>
         </div>
       </template>
 
@@ -266,3 +267,19 @@ onMounted(load)
     </div>
   </template>
 </template>
+
+<style scoped>
+.demo-selector { flex: 1 1 340px; min-width: 0; max-width: 100%; }
+.demo-selector > span { flex-shrink: 0; }
+.demo-selector select { width: 100%; max-width: 560px; min-width: 0; font-size: 16px; text-overflow: ellipsis; }
+.demo-summary { margin-top: 12px; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
+.tseg { font: inherit; color: inherit; text-align: left; }
+.tseg:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.text-frame { font-size: 17px; line-height: 1.9; }
+.step-chip { font-size: 15px; min-height: 42px; }
+.tbl td:nth-child(2) { font-size: 17px; line-height: 1.8; }
+@media(max-width:640px) {
+  .demo-selector { width: 100%; flex-basis: 100%; flex-direction: column; align-items: stretch; }
+  .demo-selector select { max-width: 100%; }
+}
+</style>

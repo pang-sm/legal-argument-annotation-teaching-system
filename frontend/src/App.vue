@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { hasRole, logout, session } from '@/stores/session'
 import ToastHost from '@/components/ToastHost.vue'
 import { toastError } from '@/stores/toast'
+import { accountRoleLabel } from '@/utils/presentation'
 
 const route = useRoute()
 const router = useRouter()
@@ -98,24 +99,20 @@ async function doLogout() {
           <div class="brand-mark" aria-hidden="true">法</div>
           <div class="brand-text">
             <b>法律论证标注与教学支持系统</b>
-            <i>Legal Argumentation Annotation &amp; Teaching Platform</i>
           </div>
         </router-link>
         <div class="topbar-right">
           <span v-if="session.user" class="pill pill-role" title="当前服务端授予的角色">
-            {{ session.user.roles.length ? session.user.roles.join(' / ') : '普通用户（无业务角色）' }}
+            {{ session.user.roles.length ? session.user.roles.map(accountRoleLabel).join(' / ') : '普通用户（无业务角色）' }}
           </span>
           <div v-if="session.user" class="user-chip">
             <b>{{ session.user.displayName }}</b>
-            <em>{{ session.user.loginName }}</em>
           </div>
           <button type="button" class="btn btn-ghost sm" @click="doLogout">退出登录</button>
         </div>
-      </header>
-
       <nav class="navbar" aria-label="主导航">
         <template v-for="group in navGroups" :key="group.label">
-          <span class="nav-group">{{ group.label }}</span>
+
           <router-link
             v-for="item in group.items"
             :key="item.to"
@@ -128,11 +125,12 @@ async function doLogout() {
           </router-link>
         </template>
       </nav>
+      </header>
     </template>
 
     <router-view v-slot="{ Component }">
       <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace }">
-        <component :is="Component" :key="route.path" />
+        <component :is="Component" :key="route.fullPath ?? route.path" />
       </main>
     </router-view>
 

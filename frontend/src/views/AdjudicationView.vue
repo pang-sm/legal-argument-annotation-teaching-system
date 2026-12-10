@@ -18,6 +18,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import StatusBanner from '@/components/StatusBanner.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
+import { cpLength, punctuationPositions, sliceCp } from '@/utils/codepoints'
 
 const route = useRoute()
 const taskId = String(route.params.id)
@@ -49,7 +50,8 @@ const selectedProposals = ref<string[]>([])
 const selectedDefinition = ref('')
 const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
-const metricEvidence = ref('两名标注员独立切割边界比对')
+const splitPositions = ref<Record<number, string>>({})
+const metricEvidence = ref('已提交独立提案切割边界比对')
 let pendingUnified: { fingerprint: string; body: Record<string, unknown> } | null = null
 
 const reviewQuestion = ref('')
@@ -88,6 +90,71 @@ const diffSegmentIds = computed(() => {
 })
 
 const relationDiffs = computed(() => comparison.value?.differences?.[0]?.report.relationDiffs ?? [])
+const comparisonPair = computed(() => comparison.value?.differences?.[0] ?? null)
+const primarySources = computed(() => draft.value?.submissions.slice(0, 2) ?? [])
+const selectedProposalSources = computed(() => submittedProposals.value.filter(p => selectedProposals.value.includes(p.segVersionId)))
+const proposalBoundaryPositions = computed(() => [...new Set(selectedProposalSources.value.flatMap(p => p.boundaryEnds))].sort((a, b) => a - b))
+// Only reconstruct text when returned frozen quotes cover a complete, contiguous range.
+// Before unification no adjudicator-readable endpoint supplies the reason text.
+const unifiedSourceText = computed(() => {
+  let end = 0
+  let text = ''
+  for (const segment of segments.value) {
+    if (segment.startCp !== end || cpLength(segment.quote) !== segment.endCp - segment.startCp) return null
+    text += segment.quote
+    end = segment.endCp
+  }
+  return segments.value.length ? text : null
+})
+const stageItems: { id: Tab; text: string }[] = [
+  { id: 'segment', text: '① 统一切割' }, { id: 'element', text: '② 要素裁定' },
+  { id: 'relation', text: '③ 关系裁定' }, { id: 'graph', text: '④ 图示与最终确认' }, { id: 'review', text: '⑤ 专家复核' }
+]
+
+function navigateStage(event: KeyboardEvent) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const enabled = stageItems.filter(s => task.value?.unifiedConfirmed || ['segment', 'review'].includes(s.id))
+  const current = enabled.findIndex(s => s.id === tab.value)
+  const index = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + enabled.length) % enabled.length
+  tab.value = enabled[index].id
+  const list = (event.currentTarget as HTMLElement).closest('[role="tablist"]')
+  ;(list?.querySelector(`#adj-tab-${tab.value}`) as HTMLButtonElement | null)?.focus()
+}
+
+function sourceName(id: string) {
+  return draft.value?.submissions.find(s => s.snapshotId === id)?.ownerName
+    ?? comparison.value?.submissions.find(s => s.snapshotId === id)?.ownerName ?? '来源信息未返回'
+}
+
+function readableRelationKey(key: string) {
+  return key.replace(/P:([^,()\s]+)/g, (_, segmentId: string) => {
+    const segment = segmentsById.value.get(segmentId)
+    return segment ? `P${segment.ordinal}` : '片段未返回'
+  })
+}
+
+function elementSourceText(segmentId: string) {
+  const decision = elementDecision(segmentId)
+  if (!decision) return '待裁定'
+  return decision.sourceSnapshotId ? `采纳 ${sourceName(decision.sourceSnapshotId)}` : '裁定者独立重标'
+}
+
+function boundaryDescription(position: number) {
+  const sources = selectedProposalSources.value
+  const cutting = sources.filter(p => p.boundaryEnds.includes(position)).map(p => p.ownerName)
+  const uncut = sources.filter(p => !p.boundaryEnds.includes(position)).map(p => p.ownerName)
+  if (!sources.length) return '尚未选择提案'
+  if (!cutting.length) return `裁定草案新增边界：所选 ${sources.length} 份提案均未在此切分`
+  return !uncut.length ? `所选 ${sources.length} 份提案边界一致` : `边界分歧：${cutting.join('、') || '无提案'}切分；${uncut.join('、')}未切`
+}
+
+function splitOptions(index: number) {
+  const span = unifiedSpans.value[index]
+  if (!span || unifiedSourceText.value === null) return []
+  return punctuationPositions(sliceCp(unifiedSourceText.value, span.startCp, span.endCp), '，。；！？：、,;!?\n')
+    .map(position => span.startCp + position).filter(position => position > span.startCp && position < span.endCp)
+}
 
 const displayedSegments = computed(() => {
   if (!onlyDiffSegments.value) return segments.value
@@ -110,7 +177,6 @@ const elementDecision = (segmentId: string) => {
   return draft.value?.decisions.find((d) => d.id === id) ?? null
 }
 
-const labelOptions = computed(() => (ruleSet.value?.labels ?? []).map((label) => label.code))
 const unresolved = computed(() => reviews.value.filter((issue) => issue.state === 'PENDING').length)
 const resolvedCount = computed(() => reviews.value.filter((issue) => issue.state !== 'PENDING').length)
 const decidedElementCount = computed(() =>
@@ -146,7 +212,7 @@ function decisionTargetText(targetKind: string, targetKey: string): string {
     return seg ? `要素 P${seg.ordinal}` : `要素 ${targetKey.slice(0, 8)}`
   }
   if (targetKind === 'GRAPH') return '论证图示'
-  return `关系 ${targetKey}`
+  return `关系 ${readableRelationKey(targetKey)}`
 }
 
 async function loadAll() {
@@ -192,6 +258,7 @@ function seedSpansFromProposal(proposal: ProposalSummary) {
     }
   }
   unifiedSpans.value = spans
+  splitPositions.value = {}
 }
 
 function toggleProposal(id: string) {
@@ -228,8 +295,10 @@ async function recordMetric() {
 
 function splitUnified(index: number) {
   const span = unifiedSpans.value[index]
-  const middle = Math.floor((span.startCp + span.endCp) / 2)
-  unifiedSpans.value.splice(index, 1, { startCp: span.startCp, endCp: middle }, { startCp: middle, endCp: span.endCp })
+  const position = Number(splitPositions.value[index])
+  if (!splitOptions(index).includes(position)) return
+  unifiedSpans.value.splice(index, 1, { startCp: span.startCp, endCp: position }, { startCp: position, endCp: span.endCp })
+  splitPositions.value = {}
 }
 
 function mergeUnified(index: number) {
@@ -239,6 +308,7 @@ function mergeUnified(index: number) {
     endCp: unifiedSpans.value[index + 1].endCp
   }
   unifiedSpans.value.splice(index + 1, 1)
+  splitPositions.value = {}
 }
 
 async function confirmUnified() {
@@ -461,6 +531,7 @@ onMounted(loadAll)
 </script>
 
 <template>
+  <div class="adjudication-page">
   <div v-if="loading" class="empty">加载裁定工作台…</div>
   <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
   <template v-else-if="task">
@@ -470,12 +541,10 @@ onMounted(loadAll)
         <div class="wb-title">
           <div class="wb-title-line">
             <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
-            <span>{{ task.name }} · 裁定工作台</span>
+            <h1>{{ task.name }} · 裁定工作台</h1>
           </div>
           <em>
             指南 {{ task.guideVersionCode }}
-            · 任务修订 {{ task.revision }}
-            · 裁定草稿修订 {{ draft?.revision ?? 0 }}
             · 已裁定要素 {{ decidedElementCount }}/{{ segments.length }}
             · 专家复核：待处理 {{ unresolved }} / 已处理 {{ resolvedCount }}
           </em>
@@ -486,20 +555,15 @@ onMounted(loadAll)
       </div>
 
       <div class="wb-toolbar-bottom">
-        <div class="tabs" style="margin: 0" role="tablist">
-          <button type="button" class="tab" :class="{ on: tab === 'segment' }" @click="tab = 'segment'">① 统一切割</button>
-          <button type="button" class="tab" :class="{ on: tab === 'element' }" :disabled="!task.unifiedConfirmed" @click="tab = 'element'">
-            ② 要素裁定
-            <span v-if="diffSegmentIds.size > 0" class="pill pill-demo" style="font-size: 10.5px; padding: 0 6px">{{ diffSegmentIds.size }} 分歧</span>
-          </button>
-          <button type="button" class="tab" :class="{ on: tab === 'relation' }" :disabled="!task.unifiedConfirmed" @click="tab = 'relation'">
-            ③ 关系裁定
-            <span v-if="relationDiffs.length > 0" class="pill pill-demo" style="font-size: 10.5px; padding: 0 6px">{{ relationDiffs.length }} 差异</span>
-          </button>
-          <button type="button" class="tab" :class="{ on: tab === 'graph' }" :disabled="!task.unifiedConfirmed" @click="tab = 'graph'">④ 图示与最终确认</button>
-          <button type="button" class="tab" :class="{ on: tab === 'review' }" @click="tab = 'review'">
-            ⑤ 专家复核
-            <span v-if="unresolved > 0" class="pill pill-err" style="font-size: 10.5px; padding: 0 6px">{{ unresolved }}</span>
+        <div class="tabs" role="tablist" aria-label="裁定阶段">
+          <button v-for="stage in stageItems" :id="`adj-tab-${stage.id}`" :key="stage.id" type="button" class="tab"
+            role="tab" :aria-selected="tab === stage.id" :aria-controls="`adj-panel-${stage.id}`" :tabindex="tab === stage.id ? 0 : -1"
+            :class="{ on: tab === stage.id }" :disabled="!task.unifiedConfirmed && !['segment', 'review'].includes(stage.id)"
+            @click="tab = stage.id" @keydown="navigateStage">
+            {{ stage.text }}
+            <span v-if="stage.id === 'element' && diffSegmentIds.size" class="pill pill-demo">{{ diffSegmentIds.size }} 分歧</span>
+            <span v-if="stage.id === 'relation' && relationDiffs.length" class="pill pill-demo">{{ relationDiffs.length }} 差异</span>
+            <span v-if="stage.id === 'review' && unresolved" class="pill pill-err">{{ unresolved }}</span>
           </button>
         </div>
       </div>
@@ -507,7 +571,14 @@ onMounted(loadAll)
 
     <StatusBanner v-if="unresolved > 0" kind="warn" title="存在待专家复核事项">
       当前有 {{ unresolved }} 项待专家复核争议尚未登记确认意见，系统将阻止最终确认。请前往「专家复核」标签页登记线下专家确认意见与依据。
+      <button type="button" class="btn btn-ghost" @click="tab = 'review'">处理专家复核</button>
     </StatusBanner>
+
+    <details class="adj-technical">
+      <summary>任务与切割版本详情</summary>
+      <p>任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
+      <p>统一切割版本：<code>{{ draft?.segVersionId ?? '尚未确认' }}</code></p>
+    </details>
 
     <!-- 裁定理由上下文输入条 -->
     <div class="adj-reason-bar">
@@ -517,13 +588,14 @@ onMounted(loadAll)
         v-model="reasonInput"
         class="fld"
         style="flex: 1; margin: 0"
-        placeholder="将写入下一条采纳、重标、撤销或确认记录；留空时使用默认说明"
+        placeholder="填写理由，留空使用默认说明"
       />
     </div>
 
+    <div :id="`adj-panel-${tab}`" role="tabpanel" :aria-labelledby="`adj-tab-${tab}`" tabindex="0">
     <!-- 1. 统一切割 -->
     <template v-if="tab === 'segment'">
-      <div class="grid-2">
+      <div class="grid-2 adjudication-split">
         <section class="card">
           <div class="card-head">
             <h2>独立切割提案比较</h2>
@@ -622,23 +694,40 @@ onMounted(loadAll)
         </section>
       </div>
 
-      <section class="card">
+      <section class="card" data-testid="unified-editor">
         <div class="card-head">
           <h2>统一版本草案</h2>
           <span class="spacer"></span>
           <span class="note">共 {{ unifiedSpans.length }} 个片段</span>
         </div>
         <div v-if="unifiedSpans.length === 0" class="empty">先选择提案生成统一草案，再按四项原则逐段调整边界。</div>
-        <div v-else class="seg-list" style="max-height: 360px">
+        <p v-if="unifiedSourceText === null" class="alert alert-warn" data-testid="source-unavailable">
+          当前裁定接口未提供统一前的理由原文；提案仅返回码点边界，无法核对语义或精确拆分。请依据原文核对提案，勿仅凭数字确认；已有统一版本后可显示服务端片段原文。
+        </p>
+        <details v-if="proposalBoundaryPositions.length" class="ref-box" data-testid="boundary-comparison" open>
+          <summary>所选提案边界对照（{{ selectedProposalSources.length }} 份真实提案）</summary>
+          <p v-for="position in proposalBoundaryPositions" :key="position"><b>码点 {{ position }}</b> · {{ boundaryDescription(position) }}</p>
+        </details>
+        <div v-if="unifiedSpans.length" class="seg-list unified-list">
           <div v-for="(span, index) in unifiedSpans" :key="index" class="seg-item">
             <div class="si-head">
               <b>P{{ index + 1 }}</b>
               <span class="len">{{ span.startCp }}–{{ span.endCp }}（{{ span.endCp - span.startCp }} 码点）</span>
             </div>
+            <p v-if="unifiedSourceText !== null" class="unified-quote">{{ sliceCp(unifiedSourceText, span.startCp, span.endCp) }}</p>
+            <p class="boundary-note">{{ boundaryDescription(span.endCp) }}</p>
             <div class="row tight">
               <button type="button" class="btn-mini" :disabled="index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
               <button type="button" class="btn-mini" :disabled="index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
-              <button type="button" class="btn-mini" @click="splitUnified(index)">对半拆分</button>
+              <template v-if="unifiedSourceText !== null">
+                <label class="split-choice">P{{ index + 1 }} 精确拆分位置
+                  <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="!splitOptions(index).length">
+                    <option value="">{{ splitOptions(index).length ? '选择标点后的边界' : '本段无内部标点候选' }}</option>
+                    <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sliceCp(unifiedSourceText, Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
+                  </select>
+                </label>
+                <button type="button" class="btn-mini" :disabled="!splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
+              </template>
             </div>
           </div>
         </div>
@@ -656,45 +745,36 @@ onMounted(loadAll)
 
     <!-- 2. 要素裁定 -->
     <template v-else-if="tab === 'element'">
-      <section class="card">
-        <div class="card-head">
-          <h2>独立提交来源与对照</h2>
-          <span class="spacer"></span>
-          <span class="note">
-            {{ comparison?.submissions.length ?? 0 }} 份提交 ·
-            要素分歧 {{ diffSegmentIds.size }} 项 ·
-            关系差异 {{ relationDiffs.length }} 项
+      <section class="card source-summary">
+        <div class="card-head"><h2>提交快照来源</h2><span class="note">{{ draft?.submissions.length ?? 0 }} 份真实提交</span></div>
+        <p v-if="comparisonPair" data-testid="comparison-source" class="comparison-source">
+          <b>当前自动差异报告：</b>{{ sourceName(comparisonPair.snapshotA) }} ↔ {{ sourceName(comparisonPair.snapshotB) }}
+          <span class="note">要素分歧 {{ diffSegmentIds.size }} 项 · 关系差异 {{ relationDiffs.length }} 项</span>
+        </p>
+        <p v-else class="note">服务端尚未返回可用比较对；不会把未提交成员生成对照列。</p>
+        <details v-if="comparisonPair" class="ref-box">
+          <summary>当前比较对的快照详情</summary>
+          <p>来源 A · {{ sourceName(comparisonPair.snapshotA) }} · <code>{{ comparisonPair.snapshotA }}</code></p>
+          <p>来源 B · {{ sourceName(comparisonPair.snapshotB) }} · <code>{{ comparisonPair.snapshotB }}</code></p>
+        </details>
+        <p class="note">下方保持现有前两份提交采纳入口；自动差异仅针对上方服务端报告的快照对，不代表全部提交均已比较。</p>
+        <div class="source-strip">
+          <span v-for="(submission, idx) in primarySources" :key="submission.snapshotId">
+            <b>{{ idx === 0 ? '①' : '②' }} {{ submission.ownerName }}</b> · {{ formatDate(submission.submittedAt) }}
+            <span class="pill" :class="submission.valid ? 'pill-ok' : 'pill-off'">{{ submission.valid ? '有效' : '历史失效' }}</span>
           </span>
         </div>
-        <div v-if="!draft?.submissions.length" class="empty">尚无真实提交。未提交成员不生成对照列。</div>
-        <div v-else class="adj-columns">
-          <div v-for="(submission, idx) in draft.submissions" :key="submission.snapshotId" class="adj-card">
-            <h4>
-              <span>{{ ['①', '②', '③', '④'][idx] ?? `#${idx + 1}` }}</span>
-              {{ submission.ownerName }}
-              <span v-if="submission.valid" class="pill pill-ok">有效</span>
-              <span v-else class="pill pill-off">历史失效</span>
-            </h4>
-            <div class="snap">快照 {{ submission.snapshotId.slice(0, 8) }} · {{ formatDate(submission.submittedAt) }}</div>
-            <div v-for="segment in segments" :key="segment.segmentId" class="adj-line">
-              <b>P{{ segment.ordinal }}</b>
-              <LabelBadge :code="submission.labels[segment.segmentId]" />
-              <span v-if="diffSegmentIds.has(segment.segmentId)" class="pill pill-demo" style="font-size: 10px; padding: 0 5px">分歧</span>
-            </div>
+        <details class="ref-box" data-testid="source-details">
+          <summary>查看全部 {{ draft?.submissions.length ?? 0 }} 份快照、来源与标注详情</summary>
+          <div v-for="submission in draft?.submissions" :key="submission.snapshotId" class="source-detail">
+            <h3>{{ submission.ownerName }} · {{ submission.valid ? '有效' : '历史失效' }}</h3>
+            <p>{{ formatDate(submission.submittedAt) }}</p>
+            <p>快照：<code>{{ submission.snapshotId }}</code></p>
+            <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
+            <div class="source-labels"><span v-for="segment in segments" :key="segment.segmentId">P{{ segment.ordinal }} <LabelBadge :code="submission.labels[segment.segmentId]" /></span></div>
+            <p v-for="(expression, index) in submission.expressions" :key="index"><code>{{ expression }}</code></p>
           </div>
-        </div>
-
-        <div v-if="comparison?.differences?.[0]?.report.elementDiffs?.length" class="mt">
-          <h4>要素差异定位（半自动识别，不构成自动裁定）</h4>
-          <div v-for="(diff, index) in comparison.differences[0].report.elementDiffs" :key="index" class="diff-row">
-            <b>{{ segmentLabel(diff.segmentId) }}</b>
-            <span v-if="diff.kind === 'DIFFERENT'">
-              第一份为 <LabelBadge :code="diff.labelA" /> ，第二份为 <LabelBadge :code="diff.labelB" />
-            </span>
-            <span v-else-if="diff.kind === 'ONLY_A'">仅第一份标注为 <LabelBadge :code="diff.labelA" /></span>
-            <span v-else>仅第二份标注为 <LabelBadge :code="diff.labelB" /></span>
-          </div>
-        </div>
+        </details>
       </section>
 
       <section class="card">
@@ -712,7 +792,7 @@ onMounted(loadAll)
           <span class="note">「采纳」绑定原始提交快照；「裁定者重标」明确记录为裁定者独立输入</span>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap element-comparison">
           <table class="tbl">
             <thead>
               <tr>
@@ -733,16 +813,16 @@ onMounted(loadAll)
                 <td>
                   <b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b>
                   <div v-if="diffSegmentIds.has(segment.segmentId)" class="mt-sm">
-                    <span class="pill pill-demo" style="font-size: 10px; padding: 0 5px">分歧</span>
+                    <span class="pill pill-demo" style="padding: 0 5px">分歧</span>
                   </div>
                 </td>
-                <td class="small">{{ segment.quote }}</td>
-                <td><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[0]?.snapshotId ?? '')" /></td>
-                <td><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[1]?.snapshotId ?? '')" /></td>
-                <td>
+                <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
+                <td :data-column="`① ${primarySources[0]?.ownerName ?? '无来源'}`"><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[0]?.snapshotId ?? '')" /></td>
+                <td :data-column="`② ${primarySources[1]?.ownerName ?? '无来源'}`"><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[1]?.snapshotId ?? '')" /></td>
+                <td data-column="当前裁定">
                   <LabelBadge :code="currentElement(segment.segmentId)?.labelCode" />
                   <div v-if="elementDecision(segment.segmentId)" class="note mt-sm">
-                    {{ actionLabel(elementDecision(segment.segmentId)!.action) }}
+                    {{ elementSourceText(segment.segmentId) }}
                   </div>
                 </td>
                 <td>
@@ -754,7 +834,7 @@ onMounted(loadAll)
                       :disabled="busy || !labelOf(segment.segmentId, draft!.submissions[0].snapshotId)"
                       @click="adoptElement(draft!.submissions[0].snapshotId, segment.segmentId)"
                     >
-                      采纳①
+                      采纳① {{ primarySources[0]?.ownerName }}
                     </button>
                     <button
                       v-if="draft!.submissions[1]"
@@ -763,17 +843,17 @@ onMounted(loadAll)
                       :disabled="busy || !labelOf(segment.segmentId, draft!.submissions[1].snapshotId)"
                       @click="adoptElement(draft!.submissions[1].snapshotId, segment.segmentId)"
                     >
-                      采纳②
+                      采纳② {{ primarySources[1]?.ownerName }}
                     </button>
                     <select
                       class="relabel-select"
-                      aria-label="裁定者重标"
+                      :aria-label="`P${segment.ordinal} 裁定者重标`"
                       :value="''"
                       :disabled="busy"
                       @change="relabelElement(segment.segmentId, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
                     >
                       <option value="">裁定者重标…</option>
-                      <option v-for="code in labelOptions" :key="code" :value="code">{{ code }}</option>
+                      <option v-for="label in ruleSet?.labels" :key="label.code" :value="label.code">{{ label.code }} · {{ label.definition }}</option>
                     </select>
                     <button
                       v-if="elementDecisionId(segment.segmentId)"
@@ -799,6 +879,7 @@ onMounted(loadAll)
     <!-- 3. 关系裁定 -->
     <template v-else-if="tab === 'relation'">
       <section v-if="relationDiffs.length" class="card">
+        <p v-if="comparisonPair" class="comparison-source">差异来源：{{ sourceName(comparisonPair.snapshotA) }} ↔ {{ sourceName(comparisonPair.snapshotB) }}</p>
         <div class="card-head">
           <h2>关系差异识别（方向、成员与嵌套差异）</h2>
           <span class="spacer"></span>
@@ -806,18 +887,19 @@ onMounted(loadAll)
         </div>
         <div v-for="(diff, index) in relationDiffs" :key="index" class="diff-row">
           <div class="row tight">
-            <span class="pill pill-err" style="font-size: 10.5px">{{ diff.kind }}</span>
+            <span class="pill pill-err" style="">{{ diff.kind }}</span>
             <span>{{ diff.detail }}</span>
           </div>
           <div v-if="diff.expressionA || diff.expressionB" class="row mt-sm small">
-            <span v-if="diff.expressionA">提交①：<code class="mono">{{ diff.expressionA }}</code></span>
-            <span v-if="diff.expressionB">提交②：<code class="mono">{{ diff.expressionB }}</code></span>
+            <span v-if="diff.expressionA">{{ comparisonPair ? sourceName(comparisonPair.snapshotA) : '报告来源 A' }}：<code class="mono">{{ diff.expressionA }}</code></span>
+            <span v-if="diff.expressionB">{{ comparisonPair ? sourceName(comparisonPair.snapshotB) : '报告来源 B' }}：<code class="mono">{{ diff.expressionB }}</code></span>
           </div>
         </div>
       </section>
 
       <section class="card">
         <div class="card-head"><h2>各份提交的顶层关系子树</h2></div>
+        <p class="note">当前页面按整棵根子树采纳或撤销，尚无结构化关系重标入口。两份结构均不适用时，请登记专家复核事项。</p>
         <div v-if="!draft?.submissions.length" class="empty">尚无真实提交。</div>
         <div v-else class="adj-columns">
           <div v-for="submission in draft.submissions" :key="submission.snapshotId" class="adj-card">
@@ -826,7 +908,12 @@ onMounted(loadAll)
               <span v-if="submission.valid" class="pill pill-ok">有效</span>
               <span v-else class="pill pill-off">历史失效</span>
             </h4>
-            <div class="snap">快照 {{ submission.snapshotId.slice(0, 8) }} · {{ formatDate(submission.submittedAt) }}</div>
+            <div class="snap">{{ formatDate(submission.submittedAt) }}</div>
+            <details class="snapshot-details">
+              <summary>快照来源详情</summary>
+              <p>快照：<code>{{ submission.snapshotId }}</code></p>
+              <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
+            </details>
             <div v-if="submission.expressions.length === 0" class="note">该提交没有关系结构（可合法为空）。</div>
             <div
               v-for="(expression, index) in submission.expressions"
@@ -860,9 +947,12 @@ onMounted(loadAll)
             <thead><tr><th>目标结构</th><th>动作</th><th>来源快照</th><th>裁定理由</th><th style="width: 80px">操作</th></tr></thead>
             <tbody>
               <tr v-for="decision in effectiveRelationDecisions" :key="decision.id">
-                <td class="mono small">{{ decision.targetKey }}</td>
+                <td class="mono small">
+                  <span data-testid="relation-expression">{{ readableRelationKey(decision.targetKey) }}</span>
+                  <details data-testid="relation-target-details"><summary>结构技术详情</summary><code>{{ decision.targetKey }}</code></details>
+                </td>
                 <td><span class="pill pill-formal">{{ actionLabel(decision.action) }}</span></td>
-                <td class="mono small">{{ decision.sourceSnapshotId?.slice(0, 8) ?? '—' }}</td>
+                <td class="mono small">{{ decision.sourceSnapshotId ? sourceName(decision.sourceSnapshotId) : '裁定者独立重标' }}</td>
                 <td class="small">{{ decision.reason }}</td>
                 <td>
                   <button type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="revoke(decision.id)">撤销</button>
@@ -884,7 +974,7 @@ onMounted(loadAll)
 
     <!-- 4. 图示与最终确认 -->
     <template v-else-if="tab === 'graph'">
-      <div class="grid-2">
+      <div class="grid-2 graph-final-grid">
         <section class="card">
           <div class="card-head">
             <h2>裁定论证图预览</h2>
@@ -1033,9 +1123,10 @@ onMounted(loadAll)
       </section>
     </template>
 
+    </div>
     <!-- 裁定历史与留痕（始终可展开查看） -->
     <section v-if="draft && draft.decisions.length > 0" class="card mt">
-      <details class="ref-box" open>
+      <details class="ref-box">
         <summary>裁定历史与依据留痕（共 {{ draft.decisions.length }} 条决定记录）</summary>
         <div class="table-wrap">
           <table class="tbl">
@@ -1069,8 +1160,17 @@ onMounted(loadAll)
                   </span>
                 </td>
                 <td class="mono small">{{ decisionTargetText(dec.targetKind, dec.targetKey) }}</td>
-                <td class="mono small">{{ dec.sourceSnapshotId ? dec.sourceSnapshotId.slice(0, 8) : '裁定者独立输入' }}</td>
-                <td class="small">{{ dec.reason }}</td>
+                <td class="mono small">{{ dec.sourceSnapshotId ? sourceName(dec.sourceSnapshotId) : '裁定者独立输入' }}<details v-if="dec.sourceSnapshotId"><summary>来源快照详情</summary><code>{{ dec.sourceSnapshotId }}</code></details></td>
+                <td class="small">{{ dec.reason }}
+                  <details><summary>决定记录详情</summary>
+                    <p>决定编号：<code>{{ dec.id }}</code></p>
+                    <p>目标规范键：<code>{{ dec.targetKey }}</code></p>
+                    <p>决定人：<code>{{ dec.decidedBy }}</code></p>
+                    <p v-if="dec.sourceItemId">来源条目：<code>{{ dec.sourceItemId }}</code></p>
+                    <p v-if="dec.decidedValue">决定内容：<code>{{ dec.decidedValue }}</code></p>
+                    <p v-if="dec.previousDecisionId">原决定：<code>{{ dec.previousDecisionId }}</code></p>
+                  </details>
+                </td>
                 <td>
                   <span v-if="revokedIds.has(dec.id)" class="chip chip-wait">已被撤销</span>
                   <span v-else-if="dec.action === 'REVOKE'" class="chip chip-bad">撤销记录</span>
@@ -1088,4 +1188,95 @@ onMounted(loadAll)
       <router-link class="btn btn-ghost sm" to="/tasks">返回任务列表</router-link>
     </div>
   </template>
+  </div>
 </template>
+
+<style scoped>
+.adjudication-page { min-width: 0; font-size: 16px; }
+.adjudication-page :deep(.small), .adjudication-page :deep(.note), .adjudication-page :deep(.snap),
+.adjudication-page :deep(.pill), .adjudication-page :deep(.chip), .adjudication-page :deep(.lbl),
+.adjudication-page :deep(.len), .adjudication-page :deep(.legend) { font-size: 14px; }
+.adjudication-page :deep(button), .adjudication-page :deep(summary) { font-size: 14px; }
+.adjudication-page :deep(input), .adjudication-page :deep(select), .adjudication-page :deep(textarea) { font-size: 16px; min-width: 0; max-width: 100%; }
+.adjudication-page :deep(.btn-mini), .adjudication-page :deep(.relabel-select) { min-height: 38px; padding: 8px 12px; }
+.adjudication-page :deep(.tbl) { font-size: 15px; }
+.adjudication-page :deep(.tbl th) { font-size: 15px; }
+.adjudication-page :deep(.tbl td) { vertical-align: top; }
+.adjudication-page :deep(.card), .adjudication-page :deep(.row), .adjudication-page :deep(.fld) { min-width: 0; }
+.adjudication-page :deep(.card-head) { flex-wrap: wrap; gap: 12px; }
+.adjudication-page :deep(.card-head h2) { font-size: 20px; }
+.adjudication-page :deep(code) { overflow-wrap: anywhere; white-space: normal; }
+.adjudication-page :deep(summary) { cursor: pointer; padding-block: 9px; }
+.adjudication-page :deep(button:focus-visible), .adjudication-page :deep(select:focus-visible),
+.adjudication-page :deep(summary:focus-visible), .adjudication-page :deep(a:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+.wb-title-line { flex-wrap: wrap; }
+.wb-title h1 { font-size: 22px; font-weight: 700; line-height: 1.4; margin: 0; }
+.wb-title em { font-size: 14px; font-style: normal; line-height: 1.7; }
+.tabs { margin: 0; display: flex; flex-wrap: nowrap; gap: 4px; max-width: 100%; overflow-x: auto; }
+.tabs .tab { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; font-size: 15px; min-height: 44px; white-space: nowrap; }
+.tabs .pill { padding: 2px 7px; }
+.adj-technical { margin: 10px 0; color: var(--ink-2); font-size: 14px; }
+.adj-technical p { margin: 8px 0; }
+.adj-reason-bar { margin-bottom: 20px; gap: 12px; }
+.adj-reason-bar label { font-size: 15px; }
+.source-summary { border-left: 3px solid var(--accent); }
+.comparison-source { font-size: 16px; line-height: 1.8; margin: 8px 0 12px; }
+.comparison-source .note { display: inline-block; margin-left: 12px; }
+.source-strip { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 14px 0; }
+.source-strip > span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 14px; }
+.source-detail { padding: 16px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.source-detail h3 { font-size: 16px; margin: 0; }
+.source-labels { display: flex; flex-wrap: wrap; gap: 12px; }
+.source-labels > span { display: inline-flex; align-items: center; gap: 6px; }
+.element-comparison table { width: 100%; }
+.element-comparison .segment-quote { font-size: 17px; line-height: 1.9; min-width: 180px; white-space: pre-wrap; }
+.element-comparison .row-diff { border-left: 3px solid var(--warn); }
+.element-comparison .row.tight { align-items: stretch; flex-wrap: wrap; gap: 8px; }
+.element-comparison .relabel-select { width: 100%; margin-top: 4px; }
+.unified-list { max-height: none; overflow: visible; }
+.unified-list .seg-item { padding: 20px 16px; border-bottom: 1px solid var(--line); }
+.unified-quote { font-size: 18px; line-height: 1.9; white-space: pre-wrap; margin: 12px 0; }
+.boundary-note { font-size: 14px; line-height: 1.7; color: var(--ink-2); }
+.split-choice { display: grid; gap: 6px; font-size: 14px; min-width: 0; flex: 1 1 240px; max-width: 440px; }
+.unified-list .row { align-items: end; flex-wrap: wrap; }
+.adjudication-page :deep(.diff-row) { font-size: 16px; line-height: 1.8; }
+.adjudication-page :deep(.adj-columns) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.adjudication-page :deep(.adj-card) { min-width: 0; }
+.adjudication-page :deep(.adj-line) { flex-wrap: wrap; gap: 12px; font-size: 16px; }
+.adjudication-page :deep(.expr-panel code) { font-size: 16px; }
+.adjudication-page :deep(.checklist) { font-size: 16px; line-height: 1.8; }
+.graph-final-grid { grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); align-items: start; }
+@media (max-width: 1200px) {
+  .element-comparison { overflow: visible; }
+  .element-comparison table, .element-comparison tbody { display: block; }
+  .element-comparison thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .element-comparison tbody { display: grid; gap: 18px; }
+  .element-comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .element-comparison td { display: block; min-width: 0; border: 0; padding: 12px 16px; }
+  .element-comparison td:first-child, .element-comparison .segment-quote, .element-comparison td:nth-child(5), .element-comparison td:last-child { grid-column: 1 / -1; }
+  .element-comparison td[data-column]::before { content: attr(data-column); display: block; font-weight: 600; font-size: 14px; color: var(--ink-2); margin-bottom: 8px; }
+  .element-comparison .segment-quote { padding-top: 0; }
+  .element-comparison .segment-quote::before { display: none; }
+  .element-comparison td:first-child { display: flex; gap: 12px; align-items: center; padding-bottom: 4px; }
+  .element-comparison .relabel-select { width: auto; flex: 1 1 220px; }
+}
+@media (max-width: 1000px) {
+  .adjudication-split, .graph-final-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .wb-toolbar { position: static; }
+  .wb-toolbar-top { flex-wrap: wrap; }
+  .wb-title { width: 100%; }
+  .wb-title h1 { font-size: 20px; }
+  .tabs { gap: 4px; }
+  .tabs .tab { padding-inline: 10px; }
+  .adj-reason-bar { flex-direction: column; align-items: stretch; }
+  .source-strip > span { display: block; line-height: 1.9; }
+  .comparison-source .note { display: block; margin-left: 0; }
+  .adjudication-page :deep(.btn-mini), .adjudication-page :deep(button), .adjudication-page :deep(select) { min-height: 44px; }
+  .element-comparison td { padding-inline: 12px; }
+  .element-comparison tr { grid-template-columns: minmax(0, 1fr); }
+  .element-comparison td { grid-column: 1; }
+  .adjudication-page :deep(.tbl th), .adjudication-page :deep(.tbl td) { word-break: normal; overflow-wrap: anywhere; }
+}
+</style>

@@ -17,7 +17,7 @@
   /* 文字层级（WCAG AA+ 对比度） */
   --ink: #172033;
   --ink-2: #3d485c;
-  --ink-3: #647084;
+  --ink-3: #596579;
 
   /* 权威主强调色：深法学蓝 / 藏青 */
   --accent: #1e3a5f;
@@ -101,11 +101,20 @@
   --font-serif: 'Songti SC', 'Noto Serif CJK SC', 'SimSun', Georgia, serif;
   --mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace;
 
-  --text-xs: 11.5px;
-  --text-sm: 12.5px;
-  --text-base: 14px;
-  --text-md: 15px;
-  --text-lg: 17px;
-  --text-xl: 21px;
-  --text-2xl: 25px;
+  --text-caption: 14px;
+  --text-ui: 15px;
+  --text-body: 16px;
+  --text-reading: 17px;
+  --text-reading-lg: 18px;
+  --text-h3: 18px;
+  --text-h2: 20px;
+  --text-h1: 24px;
+  --text-display: 28px;
+  --text-xs: 14px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-md: 18px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --text-2xl: 28px;
 }

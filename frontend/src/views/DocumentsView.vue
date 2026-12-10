@@ -58,6 +58,9 @@ const reasonPreview = computed(() => {
   return sliceCp(imported.value.frozenText, scopeStart.value, scopeEnd.value)
 })
 
+const beforeReason = computed(() => imported.value ? sliceCp(imported.value.frozenText, Math.max(0, scopeStart.value - 32), scopeStart.value) : '')
+const afterReason = computed(() => imported.value ? sliceCp(imported.value.frozenText, scopeEnd.value, scopeEnd.value + 32) : '')
+
 const canFormal = computed(() => imported.value !== null && !imported.value.answerPublic)
 
 const canCreate = computed(() => {
@@ -282,50 +285,53 @@ onMounted(async () => {
           该案例已公开完整标准答案（仅可用于 DEMO 示范与教学试标，不能建立正式盲标任务）
         </label>
 
-        <h4 class="mt">案件元数据（可选，未填保留为空，不推测补全）</h4>
-        <div v-if="form.documentType === 'ORDINARY'" class="form-grid">
-          <label class="fld">案号<input v-model="metadata.caseNo" /></label>
-          <label class="fld">裁判法院<input v-model="metadata.courtName" /></label>
-          <label class="fld">
-            法院层级
-            <select v-model="metadata.courtLevel">
-              <option value="">未填写</option>
-              <option value="基层">基层</option>
-              <option value="中级">中级</option>
-              <option value="高级">高级</option>
-              <option value="最高">最高</option>
-            </select>
-          </label>
-          <label class="fld">
-            审级
-            <select v-model="metadata.trialLevel">
-              <option value="">未填写</option>
-              <option value="一审">一审</option>
-              <option value="二审">二审</option>
-              <option value="再审">再审</option>
-            </select>
-          </label>
-          <label class="fld">裁判日期<input v-model="metadata.judgmentDate" type="date" /></label>
-          <label class="fld">案件性质<input v-model="metadata.caseNature" placeholder="民事 / 刑事 / 行政" /></label>
-          <label class="fld">案由<input v-model="metadata.causeOfAction" /></label>
-          <label class="fld">裁判结果类型<input v-model="metadata.resultType" placeholder="全部支持 / 部分支持 / 驳回" /></label>
-        </div>
-        <div v-else-if="form.documentType === 'GUIDING'" class="form-grid">
-          <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
-          <label class="fld">发布时间<input v-model="metadata.publicationDate" type="date" /></label>
-          <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
-          <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
-          <label class="fld" style="grid-column: 1 / -1">裁判要点<textarea v-model="metadata.keyPoints" rows="2"></textarea></label>
-        </div>
-        <div v-else class="form-grid">
-          <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
-          <label class="fld">入库编号<input v-model="metadata.repositoryNo" /></label>
-          <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
-          <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
-          <label class="fld" style="grid-column: 1 / -1">裁判要旨<textarea v-model="metadata.holdingSummary" rows="2"></textarea></label>
-        </div>
+        <details class="metadata-details ref-box mt">
+          <summary>填写案件元数据（可选，未填保留为空）</summary>
+          <div v-if="form.documentType === 'ORDINARY'" class="form-grid">
+            <label class="fld">案号<input v-model="metadata.caseNo" /></label>
+            <label class="fld">裁判法院<input v-model="metadata.courtName" /></label>
+            <label class="fld">
+              法院层级
+              <select v-model="metadata.courtLevel">
+                <option value="">未填写</option>
+                <option value="基层">基层</option>
+                <option value="中级">中级</option>
+                <option value="高级">高级</option>
+                <option value="最高">最高</option>
+              </select>
+            </label>
+            <label class="fld">
+              审级
+              <select v-model="metadata.trialLevel">
+                <option value="">未填写</option>
+                <option value="一审">一审</option>
+                <option value="二审">二审</option>
+                <option value="再审">再审</option>
+              </select>
+            </label>
+            <label class="fld">裁判日期<input v-model="metadata.judgmentDate" type="date" /></label>
+            <label class="fld">案件性质<input v-model="metadata.caseNature" placeholder="民事 / 刑事 / 行政" /></label>
+            <label class="fld">案由<input v-model="metadata.causeOfAction" /></label>
+            <label class="fld">裁判结果类型<input v-model="metadata.resultType" placeholder="全部支持 / 部分支持 / 驳回" /></label>
+          </div>
+          <div v-else-if="form.documentType === 'GUIDING'" class="form-grid">
+            <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
+            <label class="fld">发布时间<input v-model="metadata.publicationDate" type="date" /></label>
+            <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
+            <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
+            <label class="fld" style="grid-column: 1 / -1">裁判要点<textarea v-model="metadata.keyPoints" rows="2"></textarea></label>
+          </div>
+          <div v-else class="form-grid">
+            <label class="fld">案件名称<input v-model="metadata.caseName" /></label>
+            <label class="fld">入库编号<input v-model="metadata.repositoryNo" /></label>
+            <label class="fld">案件类型<input v-model="metadata.caseType" /></label>
+            <label class="fld">相关法条<input v-model="metadata.relatedArticles" /></label>
+            <label class="fld" style="grid-column: 1 / -1">裁判要旨<textarea v-model="metadata.holdingSummary" rows="2"></textarea></label>
+          </div>
 
-        <button type="button" class="btn btn-primary" :disabled="busy" @click="doImport">导入并识别范围</button>
+        </details>
+
+        <button type="button" class="btn btn-primary mt" :disabled="busy" @click="doImport">导入并识别范围</button>
       </div>
     </div>
 
@@ -363,7 +369,9 @@ onMounted(async () => {
             <span class="spacer"></span>
             <span class="note">当前选区 {{ Math.max(0, scopeEnd - scopeStart) }} 码点</span>
           </div>
-          <div class="text-frame" style="max-height: 240px">{{ reasonPreview || '（当前范围为空）' }}</div>
+          <p v-if="beforeReason" class="reason-context reason-before"><span>选区起点前文</span>{{ beforeReason }}</p>
+          <div class="text-frame reason-preview">{{ reasonPreview || '（当前范围为空）' }}</div>
+          <p v-if="afterReason" class="reason-context reason-after"><span>选区终点后文</span>{{ afterReason }}</p>
 
           <div class="row mt">
             <button type="button" class="btn btn-primary" :disabled="busy || scopeEnd <= scopeStart" @click="confirmScope">
@@ -397,7 +405,7 @@ onMounted(async () => {
             指南版本
             <select v-model="taskForm.guideVersionId">
               <option v-for="version in guideVersions" :key="version.id" :value="version.id">
-                {{ version.versionCode }}（{{ version.state }}）
+                {{ version.versionCode }}（{{ version.state === 'ACTIVE' ? '当前生效' : version.state === 'DRAFT' ? '待启用草稿' : '历史归档' }}）
               </option>
             </select>
           </label>
@@ -460,7 +468,7 @@ onMounted(async () => {
       <div v-else-if="(!documentsError || documentsLoaded) && myDocuments.length === 0" class="empty">暂无文书。</div>
       <div v-else-if="!documentsError || documentsLoaded" class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>文档 ID</th></tr></thead>
+          <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>技术详情</th></tr></thead>
           <tbody>
             <tr v-for="document in myDocuments" :key="document.id">
               <td><b>{{ document.title }}</b></td>
@@ -470,7 +478,7 @@ onMounted(async () => {
                   {{ document.answerPublic ? '是（仅示范/试标）' : '否' }}
                 </span>
               </td>
-              <td class="mono small">{{ document.id }}</td>
+              <td><details class="document-technical"><summary>文档标识</summary><code>{{ document.id }}</code></details></td>
             </tr>
           </tbody>
         </table>
@@ -478,3 +486,16 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.metadata-details { padding: 14px; }
+.metadata-details summary { font-size: 16px; cursor: pointer; }
+.metadata-details[open] summary { margin-bottom: 16px; }
+.reason-context { margin: 12px 0; padding: 12px 14px; background: var(--surface-2); color: var(--ink-2); font-size: 17px; line-height: 1.85; overflow-wrap: anywhere; }
+.reason-context span { display: block; color: var(--ink-3); font-size: 14px; margin-bottom: 6px; }
+.reason-preview { max-height: 320px; font-size: 17px; line-height: 1.85; white-space: pre-wrap; }
+.document-technical { font-size: 14px; }
+.document-technical summary { cursor: pointer; white-space: nowrap; }
+.document-technical code { display: block; margin-top: 10px; overflow-wrap: anywhere; font-size: 14px; }
+.member-row b, .member-row .mono { font-size: 16px; }
+</style>

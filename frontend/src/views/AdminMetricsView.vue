@@ -47,15 +47,15 @@ onMounted(load)
 
 <template>
   <PageHeader
-    title="一致性口径"
-    subtitle="指南要求双人切割一致性“超过 80%”，但正式计算口径仍为待确认项（TBD-01）。系统只登记可版本化的指标定义；未经确认的 PROPOSED 口径不能用于正式统一确认。"
+    title="一致性口径核验与批准"
+
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '一致性口径' }]"
   >
     <template #actions><button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button></template>
   </PageHeader>
 
   <StatusBanner kind="info" title="正式统一确认门槛">
-    必须同时满足：指标口径处于 CONFIRMED（已确认）状态 + 指标记录绑定本次实际提案 + 计算值严格大于 0.80（正好 0.80 不通过）。
+    口径已获项目负责人批准，指标绑定本次实际提案，且计算值严格大于 0.80，才可确认正式任务的统一切割。
   </StatusBanner>
 
   <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
@@ -65,24 +65,22 @@ onMounted(load)
     <div class="card-head">
       <h2>指标定义</h2>
       <span class="spacer"></span>
-      <span class="note">PROPOSED 仅代表候选草案，不代表已正式批准</span>
+
     </div>
     <div v-if="definitions.length === 0" class="empty">尚未登记任何口径。</div>
     <div v-else class="table-wrap">
       <table class="tbl">
         <thead>
-          <tr><th>版本码</th><th>阶段</th><th>计算单位</th><th>公式</th><th>缺失值策略</th><th>状态</th><th>操作</th></tr>
+          <tr><th>口径名称与编码</th><th>适用阶段</th><th>计算详情</th><th>批准状态</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="definition in definitions" :key="definition.id">
             <td class="mono"><b>{{ definition.versionCode }}</b></td>
-            <td>{{ definition.stage }}</td>
-            <td>{{ definition.unit }}</td>
-            <td class="small">{{ definition.formula }}</td>
-            <td class="small">{{ definition.missingPolicy }}</td>
+            <td>{{ ['SCOPING', 'SEGMENTATION'].includes(definition.stage) ? '统一切割' : definition.stage }}</td>
+<td><details><summary>公式与缺失值策略</summary><p>{{ definition.formula }}</p><p>{{ definition.missingPolicy }}</p><p>计算单位：{{ definition.unit }}</p></details></td>
             <td>
               <span :class="definition.state === 'CONFIRMED' ? 'chip chip-ok' : 'pill pill-demo'">
-                {{ definition.state === 'CONFIRMED' ? 'CONFIRMED（已确认）' : `${definition.state}（待确认）` }}
+                {{ definition.state === 'CONFIRMED' ? '已批准生效' : '待批准候选草案' }}
               </span>
               <div v-if="definition.confirmedAt" class="note mt-sm">{{ formatDate(definition.confirmedAt) }}</div>
             </td>

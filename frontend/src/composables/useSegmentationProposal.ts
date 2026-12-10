@@ -11,6 +11,8 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
   const selectedSpanIndex = ref<number | null>(null)
   const splitMode = ref(false)
   const proposalDirty = ref(false)
+  const saveError = ref('')
+  const saveConflict = ref(false)
   const reasonText = computed(() => proposal.value?.reasonText ?? '')
   const canEditProposal = computed(() => Boolean(task.value?.canAnnotate) && !busy.value && proposal.value?.state !== 'SUBMITTED')
 
@@ -24,6 +26,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     } else {
       spans.value = [{ startCp: 0, endCp: data.reasonLengthCp }]
     }
+    if (selectedSpanIndex.value === null || selectedSpanIndex.value >= spans.value.length) selectedSpanIndex.value = 0
     proposalDirty.value = false
   }
 
@@ -98,7 +101,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   function resetSpans() {
     if (!canEditProposal.value) return
-    selectedSpanIndex.value = null
+    selectedSpanIndex.value = 0
     splitMode.value = false
     spans.value = [{ startCp: 0, endCp: proposal.value?.reasonLengthCp ?? 0 }]
     proposalDirty.value = true
@@ -114,11 +117,15 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
         { spans: JSON.parse(sentSpans) },
         proposal.value.revision
       )
+      saveError.value = ''
+      saveConflict.value = false
       proposal.value = result
       toastOk(`切割提案已保存（修订号 ${result.revision}）`)
       proposalDirty.value = JSON.stringify(spans.value) !== sentSpans
     } catch (e) {
-      toastError(errorMessage(e))
+      saveError.value = errorMessage(e)
+      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && e.status === 409)
+      toastError(saveError.value)
     } finally {
       busy.value = false
     }
@@ -147,6 +154,6 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
   }
 
 
-  return { proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
+  return { saveError, saveConflict, proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
     loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
 }

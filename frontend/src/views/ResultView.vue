@@ -8,6 +8,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { documentTypeLabel } from '@/utils/presentation'
 import { formatDate, taskKindLabel } from '@/utils/task'
 
 interface SnapshotSummary {
@@ -33,6 +34,7 @@ interface ExportRecordView {
 
 const route = useRoute()
 const taskId = String(route.params.id)
+const requestedSnapshot = typeof route.query?.snapshot === 'string' ? route.query.snapshot : ''
 
 const task = ref<TaskView | null>(null)
 const snapshots = ref<SnapshotSummary[]>([])
@@ -57,6 +59,7 @@ const elements = computed<any[]>(() => result.value?.elements ?? [])
 const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
+const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId && result.value?.provenance?.sourceKind === 'FINAL'))
 
 const labelBySegment = computed(() => {
   const map = new Map<string, string>()
@@ -90,12 +93,13 @@ async function loadAll() {
     task.value = await api.get<TaskView>(`/tasks/${taskId}`)
     snapshots.value = await api.get<SnapshotSummary[]>(`/tasks/${taskId}/snapshots`)
     const preferred =
-      snapshots.value.find((s) => s.sourceKind === 'FINAL' && s.valid) ??
+      snapshots.value.find((s) => s.snapshotId === task.value?.currentFinalId && s.valid) ??
       snapshots.value.find((s) => s.sourceKind === 'FINAL') ??
       snapshots.value[0]
-    if (preferred) {
-      selected.value = preferred.snapshotId
-      await loadResult(preferred.snapshotId)
+    const snapshotId = requestedSnapshot || preferred?.snapshotId
+    if (snapshotId) {
+      selected.value = snapshotId
+      await loadResult(snapshotId)
     }
     exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
   } catch (e) {
@@ -121,6 +125,13 @@ async function loadResult(snapshotId: string) {
   } finally {
     if (selected.value === snapshotId) resultLoading.value = false
   }
+}
+
+async function copyProvenance() {
+  try {
+    await navigator.clipboard.writeText(JSON.stringify({ snapshotId: selected.value, provenance: result.value?.provenance, reasonScope: result.value?.reasonScope }, null, 2))
+    toastOk('溯源信息已复制')
+  } catch { toastError('复制失败，请从技术详情选择复制') }
 }
 
 async function choose(snapshotId: string) {
@@ -201,7 +212,7 @@ onMounted(loadAll)
         </div>
         <div v-if="snapshots.length === 0" class="empty">尚无提交或最终结果。</div>
         <div v-else class="seg-list" style="max-height: 270px">
-          <div
+          <button type="button"
             v-for="snapshot in snapshots"
             :key="snapshot.snapshotId"
             class="seg-item"
@@ -215,9 +226,8 @@ onMounted(loadAll)
               </span>
               <span class="len">{{ formatDate(snapshot.submittedAt) }}</span>
             </div>
-            <p>{{ snapshot.ownerName }} · <code class="mono">{{ snapshot.snapshotId.slice(0, 8) }}</code></p>
-            <p class="note mono">{{ snapshot.contentHash.slice(0, 24) }}…</p>
-          </div>
+            <p>{{ snapshot.ownerName }}</p>
+          </button>
         </div>
       </section>
 
@@ -226,7 +236,7 @@ onMounted(loadAll)
           <h2>成果导出</h2>
           <span class="spacer"></span>
           <span v-if="bundle" :class="bundle.valid ? 'pill pill-ok' : 'pill pill-err'">
-            {{ bundle.valid ? '当前有效 · 允许导出' : '历史失效 · 禁止导出' }}
+            {{ bundle.valid ? (currentFinal ? '当前有效最终成果 · 允许导出' : '有效个人提交 · 允许导出') : '历史失效 · 禁止导出' }}
           </span>
         </div>
         <div class="row">
@@ -239,7 +249,7 @@ onMounted(loadAll)
           <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
         </div>
         <p class="note mt">
-          仅支持 JSON 与 SVG；Excel / PNG / JPG 未实现。无关系时 JSON 输出空 roots，SVG 返回 NO_GRAPH。历史失效版本导出将被服务端拒绝并留痕。
+          支持 JSON 与 SVG 同源导出；无关系结构时不生成 SVG 图形。
         </p>
 
         <h4 class="mt">导出记录</h4>
@@ -254,10 +264,11 @@ onMounted(loadAll)
                 <td><b>{{ record.format }}</b></td>
                 <td>
                   <span :class="record.state === 'SUCCESS' ? 'chip chip-ok' : 'chip chip-bad'">
-                    {{ record.state }}{{ record.errorCode ? ' · ' + record.errorCode : '' }}
+                    {{ ['SUCCESS', 'SUCCEEDED'].includes(record.state) ? '成功' : '失败' }}{{ record.errorCode ? ' · ' + record.errorCode : '' }}
                   </span>
+                  <details class="technical-details"><summary>技术详情</summary>{{ record.state }}</details>
                 </td>
-                <td class="mono small">{{ record.snapshotId.slice(0, 8) }}</td>
+                <td><button type="button" class="btn-mini" @click="choose(record.snapshotId)">查阅快照</button></td>
                 <td class="note">{{ formatDate(record.createdAt) }}</td>
               </tr>
             </tbody>
@@ -278,17 +289,21 @@ onMounted(loadAll)
         <section class="card">
           <div class="card-head"><h2>结构化结果摘要</h2></div>
           <dl class="kv">
-            <dt>文书类型</dt><dd>{{ result.document?.documentType }} · {{ result.document?.title }}</dd>
-            <dt>理由范围</dt>
-            <dd>{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</dd>
+            <dt>文书类型</dt><dd>{{ documentTypeLabel(result.document?.documentType) }} · {{ result.document?.title }}</dd>
             <dt>片段数</dt><dd>{{ segments.length }}</dd>
             <dt>要素数</dt><dd>{{ elements.length }}</dd>
             <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
             <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
-            <dt>来源</dt><dd>{{ result.provenance?.sourceKind }} · {{ selectedSnapshot?.ownerName }}</dd>
-            <dt>内容哈希</dt><dd class="mono small">{{ result.provenance?.contentHash }}</dd>
+            <dt>来源</dt><dd>{{ result.provenance?.sourceKind === 'FINAL' ? '最终裁定成果' : '个人独立提交' }} · {{ selectedSnapshot?.ownerName }}</dd>
           </dl>
 
+          <details class="ref-box technical-details mt">
+            <summary>溯源与哈希校验信息</summary>
+            <p>快照：<code>{{ selected }}</code></p>
+            <p>内容哈希：<code>{{ result.provenance?.contentHash }}</code></p>
+            <p>理由范围：{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</p>
+            <button type="button" class="btn-mini" @click="copyProvenance">复制溯源信息</button>
+          </details>
           <h4 class="mt">形式化表达式</h4>
           <div class="expr-panel">
             <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
@@ -326,19 +341,21 @@ onMounted(loadAll)
         <div class="table-wrap">
           <table class="tbl">
             <thead>
-              <tr><th style="width: 56px">序号</th><th style="width: 120px">区间（码点）</th><th>原文</th><th style="width: 110px">要素类型</th><th>命题表达</th></tr>
+              <tr><th style="width: 56px">序号</th><th>原文</th><th style="width: 110px">要素类型</th><th>命题表达</th></tr>
             </thead>
             <tbody>
               <tr
                 v-for="segment in segments"
                 :key="segment.segmentId"
                 :class="{ 'row-diff': activeSegmentId === segment.segmentId }"
+                tabindex="0"
                 style="cursor: pointer"
+                @keydown.enter="activeSegmentId = segment.segmentId"
+                @keydown.space.prevent="activeSegmentId = segment.segmentId"
                 @click="activeSegmentId = segment.segmentId"
               >
                 <td><b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b></td>
-                <td class="mono small">{{ segment.startCp }}–{{ segment.endCp }}</td>
-                <td>{{ segment.quote }}</td>
+                <td class="reading-evidence">{{ segment.quote }}<details class="technical-details"><summary>位置</summary>{{ segment.startCp }}–{{ segment.endCp }}（码点）</details></td>
                 <td><LabelBadge :code="labelBySegment.get(segment.segmentId)" /></td>
                 <td class="small">{{ elements.find((e) => e.segmentId === segment.segmentId)?.propositionText ?? '—' }}</td>
               </tr>

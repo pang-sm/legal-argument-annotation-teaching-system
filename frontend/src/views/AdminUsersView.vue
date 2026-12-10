@@ -5,6 +5,7 @@ import type { AdminUser, RoleApplication } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { accountRoleLabel } from '@/utils/presentation'
 import { formatDate } from '@/utils/task'
 
 const roles = ['ADMIN', 'CREATOR', 'ANNOTATOR', 'ADJUDICATOR', 'TEACHER', 'STUDENT'] as const
@@ -19,6 +20,15 @@ const busy = ref(false)
 const createForm = ref({ loginName: '', displayName: '', password: '', roles: [] as string[] })
 const resetTarget = ref<string | null>(null)
 const resetPassword = ref('')
+const showCreate = ref(false)
+const roleTarget = ref<string | null>(null)
+const roleDraft = ref<string[]>([])
+const roleBaseline = ref<string[]>([])
+function configureRoles(user: AdminUser) {
+  roleTarget.value = user.id
+  roleDraft.value = [...user.roles]
+  roleBaseline.value = [...user.roles]
+}
 
 const pending = computed(() => applications.value.filter((application) => application.state === 'PENDING'))
 
@@ -53,17 +63,18 @@ async function createUser() {
   }
 }
 
-async function changeRoles(user: AdminUser, role: string, grant: boolean) {
+async function saveRoles(user: AdminUser) {
   busy.value = true
   try {
-    await api.patch(`/admin/users/${user.id}/roles`, grant ? { grant: [role], revoke: [] } : { grant: [], revoke: [role] })
-    toastOk(grant ? '角色已授予' : '角色已撤销（历史数据保留）')
+    await api.patch(`/admin/users/${user.id}/roles`, {
+      grant: roleDraft.value.filter(role => !roleBaseline.value.includes(role)),
+      revoke: roleBaseline.value.filter(role => !roleDraft.value.includes(role))
+    })
+    roleTarget.value = null
+    toastOk('角色变更已保存，历史记录保留')
     await load()
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+  } catch (e) { toastError(errorMessage(e)) }
+  finally { busy.value = false }
 }
 
 async function toggleStatus(user: AdminUser) {
@@ -122,6 +133,7 @@ onMounted(load)
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '用户与角色' }]"
   >
     <template #actions>
+      <button type="button" class="btn btn-primary sm" @click="showCreate = !showCreate">创建账号</button>
       <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button>
     </template>
   </PageHeader>
@@ -143,7 +155,7 @@ onMounted(load)
           <tbody>
             <tr v-for="application in pending" :key="application.id">
               <td class="mono">{{ users.find((u) => u.id === application.userId)?.loginName ?? application.userId }}</td>
-              <td><span class="pill pill-role">{{ application.requestedRole }}</span></td>
+              <td><span class="pill pill-role">{{ accountRoleLabel(application.requestedRole) }}</span></td>
               <td class="small">{{ application.reason || '—' }}</td>
               <td class="note">{{ formatDate(application.createdAt) }}</td>
               <td>
@@ -158,18 +170,17 @@ onMounted(load)
       </div>
     </section>
 
-    <section class="card">
+    <section v-if="showCreate" class="card">
       <div class="card-head"><h2>创建账号</h2></div>
       <div class="form-grid">
         <label class="fld">账号<input v-model="createForm.loginName" placeholder="登录名" /></label>
         <label class="fld">显示名称<input v-model="createForm.displayName" /></label>
         <label class="fld">初始口令<input v-model="createForm.password" type="password" placeholder="至少 8 位" /></label>
-        <label class="fld">
-          初始角色（按住 Ctrl 可多选）
-          <select v-model="createForm.roles" multiple size="3">
-            <option v-for="role in roles" :key="role" :value="role">{{ role }}</option>
-          </select>
-        </label>
+        <fieldset class="role-picker"><legend>初始角色</legend>
+          <label v-for="role in roles" :key="role" class="chk">
+            <input v-model="createForm.roles" type="checkbox" :value="role" />{{ accountRoleLabel(role) }}
+          </label>
+        </fieldset>
       </div>
       <button type="button" class="btn btn-primary sm" :disabled="busy || loading || !!error" @click="createUser">创建账号</button>
     </section>
@@ -187,8 +198,8 @@ onMounted(load)
           </thead>
           <tbody>
             <tr v-for="user in users" :key="user.id">
-              <td><b>{{ user.displayName }}</b></td>
-              <td class="mono">{{ user.loginName }}</td>
+              <td class="person-name"><b>{{ user.displayName }}</b></td>
+              <td class="person-name mono">{{ user.loginName }}</td>
               <td>
                 <span :class="user.status === 'ACTIVE' ? 'chip chip-ok' : 'chip chip-bad'">
                   {{ user.status === 'ACTIVE' ? '启用' : '已停用' }}
@@ -196,19 +207,23 @@ onMounted(load)
               </td>
               <td>
                 <div class="row tight">
-                  <label v-for="role in roles" :key="role" class="chk" style="padding: 2px 6px 2px 0; font-size: 12px">
-                    <input
-                      type="checkbox"
-                      :checked="user.roles.includes(role)"
-                      :disabled="busy || loading || !!error"
-                      @change="changeRoles(user, role, ($event.target as HTMLInputElement).checked)"
-                    />
-                    {{ role }}
-                  </label>
+                  <span v-for="role in user.roles" :key="role" class="pill pill-role">{{ accountRoleLabel(role) }}</span>
+                  <span v-if="!user.roles.length" class="note">普通用户</span>
                 </div>
+                <fieldset v-if="roleTarget === user.id" class="role-picker mt">
+                  <legend>{{ user.displayName }} · 角色配置</legend>
+                  <label v-for="role in roles" :key="role" class="chk">
+                    <input v-model="roleDraft" type="checkbox" :value="role" :disabled="busy" />
+                    {{ accountRoleLabel(role) }}
+                  </label>
+                  <p class="note">保存后授予或撤销对应访问权限，历史记录保留。</p>
+                  <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error" @click="saveRoles(user)">保存角色变更</button>
+                  <button type="button" class="btn" :disabled="busy" @click="roleTarget = null">取消配置</button>
+                </fieldset>
               </td>
               <td>
                 <div class="row tight">
+                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="configureRoles(user)">配置角色</button>
                   <button
                     type="button"
                     class="btn-mini"
@@ -221,7 +236,7 @@ onMounted(load)
                   <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user.id">重置口令</button>
                 </div>
                 <div v-if="resetTarget === user.id" class="row tight mt-sm">
-                  <input v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
+                  <input aria-label="新口令" v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="doReset">确认</button>
                   <button type="button" class="btn-mini" @click="resetTarget = null">取消</button>
                 </div>

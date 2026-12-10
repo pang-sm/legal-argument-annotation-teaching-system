@@ -5,6 +5,7 @@ import type { RoleApplication, TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
+import { accountRoleLabel } from '@/utils/presentation'
 import { toastError, toastOk } from '@/stores/toast'
 import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
 
@@ -145,14 +146,9 @@ onMounted(load)
 </script>
 
 <template>
-  <PageHeader :title="`欢迎，${session.user?.displayName ?? ''}`">
-    <template #meta>
-      <p class="row tight" style="margin-top: 4px">
-        <span class="note">账号 <code class="mono">{{ session.user?.loginName }}</code></span>
-        <span class="note">·</span>
-        <span v-if="!session.user?.roles.length" class="note">暂无业务角色（可在右侧申请学生或标注员）</span>
-        <span v-for="role in session.user?.roles" :key="role" class="pill pill-role">{{ role }}</span>
-      </p>
+  <PageHeader :title="`欢迎回来，${session.user?.displayName ?? ''}`">
+    <template v-if="!session.user?.roles.length" #meta>
+      <p class="note">当前为普通账号，可在下方申请学生或标注员权限。</p>
     </template>
     <template #actions>
       <router-link v-if="hasRole('CREATOR')" class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
@@ -170,11 +166,10 @@ onMounted(load)
         <div class="card-head">
           <h2>待处理事项</h2>
           <span class="spacer"></span>
-          <span class="note">依据当前账号权限与真实任务状态生成</span>
         </div>
         <div v-if="loading" class="empty">加载中…</div>
         <div v-else-if="error && !loaded" class="note">待处理事项未能加载。</div>
-        <div v-else-if="todo.length === 0" class="empty">
+        <div v-else-if="todo.length === 0" class="home-empty">
           当前没有待处理的标注或裁定事项。
           <template v-if="hasRole('TEACHER', 'STUDENT') && !hasRole('ANNOTATOR', 'ADJUDICATOR')">
             可前往「教学活动」或「DEMO 示范学习」开展课程学习。
@@ -194,7 +189,6 @@ onMounted(load)
         <div class="card-head">
           <h2>我的任务</h2>
           <span class="spacer"></span>
-          <span class="note">仅显示本人创建或被分配的任务</span>
           <router-link class="btn btn-ghost sm" to="/tasks">查看全部</router-link>
         </div>
         <div v-if="loading" class="empty">加载中…</div>
@@ -205,7 +199,7 @@ onMounted(load)
         <div v-else>
           <div v-for="task in tasks.slice(0, 5)" :key="task.id" class="task-row">
             <div class="row">
-              <b style="font-size: 14.5px">{{ task.name }}</b>
+              <b style="font-size: 18px">{{ task.name }}</b>
               <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
               <span v-if="task.demoState" class="pill pill-off">{{ demoStateLabel(task.demoState) }}</span>
               <span class="spacer"></span>
@@ -225,7 +219,6 @@ onMounted(load)
       <section class="section-block">
         <div class="section-title-bar">
           <h3>业务入口</h3>
-          <span class="note">仅展示当前角色可进入的功能模块</span>
         </div>
         <div class="entry-grid">
           <router-link v-for="entry in roleEntries" :key="entry.to + entry.title" class="entry" :to="entry.to">
@@ -239,10 +232,8 @@ onMounted(load)
 
     <!-- 侧栏：角色申请与权限说明 -->
     <aside>
-      <section class="card">
-        <div class="card-head">
-          <h2>角色自助申请</h2>
-        </div>
+      <details class="card role-request" :open="!hasRole('STUDENT') || !hasRole('ANNOTATOR')">
+        <summary>角色自助申请</summary>
         <p class="note">
           普通用户可申请「学生」或「标注员」，经系统管理员批准后生效；审批前不会获得对应数据权限。
         </p>
@@ -275,7 +266,7 @@ onMounted(load)
               </thead>
               <tbody>
                 <tr v-for="app in applications" :key="app.id">
-                  <td>{{ app.requestedRole }}</td>
+                  <td>{{ accountRoleLabel(app.requestedRole) }}</td>
                   <td>
                     <span :class="app.state === 'PENDING' ? 'chip chip-half' : app.state === 'APPROVED' ? 'chip chip-ok' : 'chip chip-bad'">
                       {{ app.state === 'PENDING' ? '待审批' : app.state === 'APPROVED' ? '已批准' : '已拒绝' }}
@@ -287,14 +278,15 @@ onMounted(load)
             </table>
           </div>
         </div>
-      </section>
-
-      <div class="rule-inline">
-        <p><b>数据隔离说明</b></p>
-        <p>
-          任务列表只显示本人创建、被分配或经授权管理的任务；管理员身份不会自动获得正式任务、个人标注或学生记录访问资格。
-        </p>
-      </div>
+      </details>
     </aside>
   </div>
 </template>
+
+<style scoped>
+.home-empty { padding: 12px 0; font-size: 16px; line-height: 1.8; }
+.role-request summary { cursor: pointer; font-size: 18px; font-weight: 600; padding: 4px 0; }
+.role-request[open] summary { margin-bottom: 16px; }
+.entry b { font-size: 17px; }
+.entry em { font-size: 14px; line-height: 1.65; }
+</style>

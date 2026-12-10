@@ -316,6 +316,41 @@ class SegmentationIT extends AbstractFlowIT {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void proposalPersistsCompleteReversedInputInOriginalUnicodeOrder() {
+        var world = worldWithText("source-order", "𠀀😀甲乙");
+        UUID task = UUID.fromString(createFormalTask(world, "逆序个人提案").get("id").toString());
+        var ordered = spans(1, 2, 4);
+        var saved = saveProposal(world.annotatorALogin(), task, ordered.reversed(), 0);
+
+        assertSpansInSourceOrder((List<Map<String, Object>>) saved.get("spans"), List.of("𠀀", "😀", "甲乙"));
+        var restored = getProposal(world.annotatorALogin(), task);
+        assertSpansInSourceOrder((List<Map<String, Object>>) restored.get("spans"), List.of("𠀀", "😀", "甲乙"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unifiedVersionPersistsCompleteReversedInputInOriginalOrder() {
+        Prepared p = prepare("unified-order", spans(20, 100), spans(20, 100), true);
+        List<String> sources = List.of(p.proposalA(), p.proposalB());
+        var metric = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(), sources);
+        assertThat(metric.getStatusCode().value()).isEqualTo(200);
+        var confirmed = confirmUnified(p.adjudicator(), p.taskId(), sources, spans(20, 100).reversed(),
+                UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(confirmed.getStatusCode().value()).isEqualTo(200);
+        String path = "/api/v1/tasks/" + p.taskId() + "/unified-segments";
+        var restored = api().get(p.adjudicator(), path, List.class);
+        assertThat(restored.getStatusCode().value()).isEqualTo(200);
+        assertSpansInSourceOrder(restored.getBody(), List.of("甲".repeat(20), "甲".repeat(80)));
+    }
+
+    private void assertSpansInSourceOrder(List<Map<String, Object>> segments, List<String> quotes) {
+        assertThat(segments).extracting(segment -> segment.get("quote")).containsExactlyElementsOf(quotes);
+        assertThat(segments).extracting(segment -> ((Number) segment.get("ordinal")).intValue())
+                .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, quotes.size()).boxed().toList());
+    }
+
+    @Test
     void coverageGapIsRejectedBeforeSaving() {
         World world = world("gap");
         Map<String, Object> task = createFormalTask(world, "切割校验");

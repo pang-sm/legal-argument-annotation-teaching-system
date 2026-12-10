@@ -7,6 +7,7 @@ import com.nju.lawarg.guide.domain.GuideVersion;
 import com.nju.lawarg.guide.domain.LabelDefinition;
 import com.nju.lawarg.identity.application.AuthorizationPolicy;
 import com.nju.lawarg.identity.application.CurrentUser;
+import com.nju.lawarg.identity.domain.RoleCode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.ResponseEntity;
@@ -47,8 +48,10 @@ public class GuideController {
 
     @GetMapping("/guides")
     public List<VersionView> versions() {
-        auth.requireAuthenticated();
-        return guides.listVersions().stream().map(this::view).toList();
+        boolean canReadDraft = auth.requireAuthenticated().has(RoleCode.ADMIN);
+        return guides.listVersions().stream()
+                .filter(guide -> canReadDraft || !"DRAFT".equals(guide.state()))
+                .map(this::view).toList();
     }
 
     @GetMapping("/guides/active")
@@ -59,8 +62,8 @@ public class GuideController {
 
     @GetMapping("/guides/{id}")
     public RuleSetView byId(@PathVariable UUID id) {
-        auth.requireAuthenticated();
-        return ruleSetView(guides.ruleSet(id));
+        boolean canReadDraft = auth.requireAuthenticated().has(RoleCode.ADMIN);
+        return ruleSetView(guides.readRuleSet(id, canReadDraft));
     }
 
     @PostMapping("/admin/guides")

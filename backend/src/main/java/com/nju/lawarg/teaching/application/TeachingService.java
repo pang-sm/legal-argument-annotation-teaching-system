@@ -381,7 +381,7 @@ public class TeachingService {
     // ------------------------------------------------------------ 试标
 
     public AttemptView getOwnAttempt(UUID activityId) {
-        CurrentUser user = requireLearner(activityId);
+        CurrentUser user = requireLearner(activityId, true);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         var attempt = repository.findAttempt(activityId, user.userId()).orElse(null);
@@ -405,7 +405,7 @@ public class TeachingService {
     @Transactional
     public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision, UUID segVersionId) {
         repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        CurrentUser user = requireLearner(activityId);
+        CurrentUser user = requireLearner(activityId, false);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
@@ -432,7 +432,7 @@ public class TeachingService {
     @Transactional
     public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId, UUID segVersionId) {
         repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        CurrentUser user = requireLearner(activityId);
+        CurrentUser user = requireLearner(activityId, false);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         var attempt = repository.lockAttempt(activityId, user.userId())
@@ -510,7 +510,7 @@ public class TeachingService {
         if (teacher) {
             requireTeacherOwns(activity.id());
         } else {
-            requireLearner(activity.id());
+            requireLearner(activity.id(), false);
         }
         return recordedFeedback(snapshot, activity).items();
     }
@@ -641,9 +641,23 @@ public class TeachingService {
         if (content == null || content.isBlank()) {
             throw ApiException.invalid(ErrorCodes.EMPTY_NOTE, "内容不能为空");
         }
+        var sourceIds = new java.util.LinkedHashSet<UUID>();
+        for (String rawId : safe(sourceFeedbackIds)) {
+            try {
+                if (rawId == null) {
+                    throw new IllegalArgumentException();
+                }
+                sourceIds.add(UUID.fromString(rawId));
+            } catch (IllegalArgumentException invalidId) {
+                throw ApiException.unprocessable("INVALID_NOTE_FEEDBACK_SOURCE", "教学笔记须引用本活动已有的分项反馈");
+            }
+        }
+        String sources = Json.write(sourceIds);
+        if (!sourceIds.isEmpty() && repository.countFeedbackSources(activityId, sources) != sourceIds.size()) {
+            throw ApiException.unprocessable("INVALID_NOTE_FEEDBACK_SOURCE", "教学笔记须引用本活动已有的分项反馈");
+        }
         UUID id = UUID.randomUUID();
-        repository.insertNote(id, activityId, Json.write(sourceFeedbackIds == null ? List.of()
-                : sourceFeedbackIds), kind, content.trim(), teacher.userId());
+        repository.insertNote(id, activityId, sources, kind, content.trim(), teacher.userId());
         return Map.of("id", id.toString(), "noteKind", kind);
     }
 
@@ -716,14 +730,13 @@ public class TeachingService {
         return segments;
     }
 
-    private CurrentUser requireLearner(UUID activityId) {
+    private CurrentUser requireLearner(UUID activityId, boolean allowTeacherPreview) {
         CurrentUser user = auth.requireAuthenticated();
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        if (activity.teacherId().equals(user.userId()) && user.roles().contains("TEACHER")) {
-            return user;
-        }
-        if (!hasLearningEligibility(activityId, user)) {
+        boolean teacherPreview = allowTeacherPreview && activity.teacherId().equals(user.userId())
+                && user.roles().contains("TEACHER");
+        if (!teacherPreview && !hasLearningEligibility(activityId, user)) {
             throw ApiException.forbidden("当前账号已不具备该活动所需学习角色");
         }
         return user;

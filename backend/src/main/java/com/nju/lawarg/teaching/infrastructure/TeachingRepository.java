@@ -360,9 +360,22 @@ public class TeachingRepository {
     }
 
     public int countAttempts(UUID activityId, String state) {
-        Integer n = jdbc.queryForObject("select count(*) from training_attempt where activity_id = ? "
-                + "and state = ?", Integer.class, activityId, state);
+        Integer n = jdbc.queryForObject("""
+                select count(*) from training_attempt a where a.activity_id = ? and a.state = ?
+                  and exists(select 1 from activity_member m where m.activity_id = a.activity_id
+                             and m.learner_id = a.learner_id)
+                """, Integer.class, activityId, state);
         return n == null ? 0 : n;
+    }
+
+    public int countFeedbackSources(UUID activityId, String sourceIds) {
+        return jdbc.queryForObject("""
+                select count(*) from training_feedback f
+                join training_snapshot s on s.id = f.training_snapshot_id
+                join training_attempt a on a.id = s.attempt_id
+                where a.activity_id = ?
+                  and f.id in (select value::uuid from jsonb_array_elements_text(?::jsonb))
+                """, Integer.class, activityId, sourceIds);
     }
 
     public void insertNote(UUID id, UUID activityId, String sourceFeedbackIds, String kind, String content,

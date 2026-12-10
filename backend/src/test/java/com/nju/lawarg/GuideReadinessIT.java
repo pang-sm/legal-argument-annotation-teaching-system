@@ -35,6 +35,32 @@ class GuideReadinessIT extends AbstractFlowIT {
     }
 
     @Test
+    void guideDraftsAreVisibleOnlyToAdministratorsUntilActivated() throws Exception {
+        var admin = admin();
+        World world = world("guide-visible");
+        var reader = login(world.annotatorALogin());
+        var created = api().post(admin, "/api/v1/admin/guides", completeGuide(), Map.class);
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        String draftId = created.getBody().get("id").toString();
+
+        var ordinaryList = api().get(reader, "/api/v1/guides", List.class);
+        var ordinaryDetail = api().get(reader, "/api/v1/guides/" + draftId, Map.class);
+        org.assertj.core.api.SoftAssertions.assertSoftly(softly -> {
+            softly.assertThat(ordinaryList.getStatusCode().value()).isEqualTo(200);
+            softly.assertThat(ordinaryList.getBody().toString())
+                    .contains(world.guideId().toString()).doesNotContain(draftId);
+            softly.assertThat(ordinaryDetail.getStatusCode().value()).isEqualTo(404);
+            softly.assertThat(ordinaryDetail.getBody()).doesNotContainKeys("sections", "labels");
+        });
+        assertThat(api().get(admin, "/api/v1/guides", List.class).getBody().toString()).contains(draftId);
+        assertThat(api().get(admin, "/api/v1/guides/" + draftId, Map.class).getBody()).containsKeys("sections", "labels");
+        assertThat(api().post(admin, "/api/v1/admin/guides/" + draftId + "/activate", Map.of(), Map.class)
+                .getStatusCode().value()).isEqualTo(200);
+        assertThat(api().get(reader, "/api/v1/guides/" + draftId, Map.class).getBody()).containsKeys("sections", "labels");
+        assertThat(api().get(reader, "/api/v1/guides/" + world.guideId(), Map.class).getBody()).containsKeys("sections", "labels");
+    }
+
+    @Test
     void databaseRejectsASecondActiveGuide() throws Exception {
         var admin = admin();
         UUID original = fixtures.guide(UUID.fromString(admin.userId()));

@@ -19,65 +19,57 @@ const applyReason = ref('')
 const applying = ref(false)
 
 const roleEntries = computed(() => {
-  const entries: { title: string; desc: string; to: string; badge: string }[] = []
+  const entries: { title: string; desc: string; to: string }[] = []
   if (hasRole('CREATOR')) {
     entries.push({
       title: '文书导入与任务创建',
-      desc: '导入裁判文书、确认裁判理由范围、分配双人标注员与指定裁定者',
-      to: '/documents',
-      badge: '创'
+      desc: '导入裁判文书、确认理由范围、分配标注与裁定成员',
+      to: '/documents'
     })
   }
   if (hasRole('ANNOTATOR')) {
     entries.push({
       title: '我的标注任务',
-      desc: '按统一切割完成要素与关系标注，并提交本人独立结果',
-      to: '/tasks',
-      badge: '标'
+      desc: '按统一切割完成要素与关系标注并提交独立结果',
+      to: '/tasks'
     })
   }
   if (hasRole('ADJUDICATOR')) {
     entries.push({
       title: '我的裁定任务',
-      desc: '比较真实独立提交、确认统一切割、裁定并最终确认论证结构',
-      to: '/tasks',
-      badge: '裁'
+      desc: '比较真实提交、统一切割、裁定分歧并最终确认',
+      to: '/tasks'
     })
   }
   if (hasRole('TEACHER')) {
     entries.push({
       title: '教学活动管理',
-      desc: '基于已发布示范建课、配置标准题目、查看学生试标汇总',
-      to: '/activities',
-      badge: '教'
+      desc: '基于已发布示范建课、配置标准答案与查看试标汇总',
+      to: '/activities'
     })
   } else if (hasRole('STUDENT', 'ANNOTATOR')) {
     entries.push({
       title: '我的教学活动',
-      desc: '进入本人所属活动，完成独立试标并查看分项反馈',
-      to: '/activities',
-      badge: '学'
+      desc: '进入所属活动完成独立试标并核对分项反馈',
+      to: '/activities'
     })
   }
   if (hasRole('ADMIN')) {
     entries.push({
       title: '用户与角色管理',
-      desc: '审批角色申请、管理账号状态与角色授权',
-      to: '/admin/users',
-      badge: '管'
+      desc: '审批角色申请、维护账号状态与权限授权',
+      to: '/admin/users'
     })
   }
   entries.push({
     title: 'DEMO 示范学习',
-    desc: '按原文、切割、类型、关系、图示逐步学习已审核发布的示范案例',
-    to: '/demo',
-    badge: '示'
+    desc: '按切割、要素、关系、图示逐步研读已发布示范案例',
+    to: '/demo'
   })
   entries.push({
     title: '标注指南',
-    desc: '查阅 v1.2 修订版指南：颗粒度、命题类型、五种关系与图示规范',
-    to: '/guide',
-    badge: '指'
+    desc: '查阅 v1.2 修订版颗粒度、15 类标签与五种关系规范',
+    to: '/guide'
   })
   return entries
 })
@@ -148,7 +140,7 @@ onMounted(load)
 <template>
   <PageHeader :title="`欢迎回来，${session.user?.displayName ?? ''}`">
     <template v-if="!session.user?.roles.length" #meta>
-      <p class="note">当前为普通账号，可在下方申请学生或标注员权限。</p>
+      <p class="note">当前为普通账号，可在右侧申请学生或标注员权限。</p>
     </template>
     <template v-if="hasRole('CREATOR')" #actions>
       <router-link class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
@@ -158,104 +150,105 @@ onMounted(load)
   <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
 
   <div class="home-layout">
-    <!-- 主栏：待处理事项与我的任务 -->
-    <div>
-      <section class="card">
-        <div class="card-head">
+    <!-- 主工作区：待处理队列、任务台账与常用入口 -->
+    <div class="home-main">
+      <section class="home-section">
+        <div class="home-section-head">
           <h2>待处理事项</h2>
-          <span class="spacer"></span>
+          <span v-if="!loading && todo.length" class="home-count">{{ todo.length }} 项</span>
         </div>
-        <div v-if="loading" class="empty">加载中…</div>
-        <div v-else-if="error && !loaded" class="note">待处理事项未能加载。</div>
-        <div v-else-if="todo.length === 0" class="home-empty">
+
+        <div v-if="loading" class="home-quiet">正在同步工作区…</div>
+        <div v-else-if="error && !loaded" class="home-quiet">待处理事项未能加载。</div>
+        <p v-else-if="todo.length === 0" class="home-empty">
           当前没有待处理的标注或裁定事项。
           <template v-if="hasRole('TEACHER', 'STUDENT') && !hasRole('ANNOTATOR', 'ADJUDICATOR')">
             可前往「教学活动」或「DEMO 示范学习」开展课程学习。
           </template>
-        </div>
-        <ul v-else class="stage-list">
+        </p>
+        <ul v-else class="stage-list home-todo-list">
           <li v-for="(item, index) in todo" :key="index">
             <span class="dot" aria-hidden="true"></span>
             <span :class="item.kind === 'demo' ? 'pill pill-demo' : 'pill pill-formal'">{{ item.tag }}</span>
-            <router-link :to="item.to" style="flex: 1; font-weight: 500">{{ item.label }}</router-link>
-            <router-link class="btn-mini" :to="item.to">前往处理</router-link>
+            <router-link class="todo-link" :to="item.to">{{ item.label }}</router-link>
+            <router-link class="todo-go" :to="item.to">前往处理 →</router-link>
           </li>
         </ul>
       </section>
 
-      <section v-if="hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')" class="card">
-        <div class="card-head">
+      <section v-if="hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')" class="home-section">
+        <div class="home-section-head">
           <h2>我的任务</h2>
           <span class="spacer"></span>
-          <router-link class="btn btn-ghost sm" to="/tasks">查看全部</router-link>
+          <router-link class="section-more" to="/tasks">全部任务 →</router-link>
         </div>
-        <div v-if="loading" class="empty">加载中…</div>
-        <div v-else-if="error && !loaded" class="note">任务未能加载。</div>
-        <div v-else-if="tasks.length === 0" class="empty">
-          暂无任务。任务创建者可在「文书与任务」中导入文书并创建正式任务或示范任务。
-        </div>
-        <div v-else>
+
+        <div v-if="loading" class="home-quiet">正在加载任务…</div>
+        <div v-else-if="error && !loaded" class="home-quiet">任务未能加载。</div>
+        <p v-else-if="tasks.length === 0" class="home-empty">
+          暂无任务。任务创建者可在「文书与任务」中导入文书并创建正式或示范任务。
+        </p>
+        <div v-else class="home-sheet">
           <div v-for="task in tasks.slice(0, 5)" :key="task.id" class="task-row">
-            <div class="row">
-              <b style="font-size: 18px">{{ task.name }}</b>
+            <div class="task-row-top">
+              <router-link class="task-title-link" :to="taskEntryLink(task)">{{ task.name }}</router-link>
               <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
-              <span v-if="task.demoState" class="pill pill-off">{{ demoStateLabel(task.demoState) }}</span>
+              <span v-if="task.demoState" class="note">{{ demoStateLabel(task.demoState) }}</span>
               <span class="spacer"></span>
-              <span class="note">身份：{{ roleLabel(task.myRole) }}</span>
+              <span class="note">{{ roleLabel(task.myRole) }}</span>
             </div>
-            <div class="row tight mt-sm">
-              <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-                {{ stage.label }}
-              </span>
-              <span class="spacer"></span>
+            <div class="task-row-bottom">
+              <div class="stage-inline">
+                <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
+                  {{ stage.label }}
+                </span>
+              </div>
               <router-link class="btn-mini" :to="taskEntryLink(task)">进入任务</router-link>
             </div>
           </div>
         </div>
       </section>
 
-      <section class="section-block">
-        <div class="section-title-bar">
-          <h3>业务入口</h3>
+      <section class="home-section">
+        <div class="home-section-head">
+          <h2>业务入口</h2>
         </div>
-        <div class="entry-grid">
-          <router-link v-for="entry in roleEntries" :key="entry.to + entry.title" class="entry" :to="entry.to">
-            <span class="entry-badge" aria-hidden="true">{{ entry.badge }}</span>
-            <b>{{ entry.title }}</b>
-            <em>{{ entry.desc }}</em>
+        <div class="directory-grid">
+          <router-link v-for="entry in roleEntries" :key="entry.to + entry.title" class="directory-item" :to="entry.to">
+            <span class="directory-title">{{ entry.title }}</span>
+            <span class="directory-desc">{{ entry.desc }}</span>
           </router-link>
         </div>
       </section>
     </div>
 
-    <!-- 侧栏：角色申请与权限说明 -->
-    <aside>
-      <details class="card role-request" :open="!hasRole('STUDENT') || !hasRole('ANNOTATOR')">
+    <!-- 侧栏：角色自助申请与状态记录 -->
+    <aside class="home-aside">
+      <details class="role-request" :open="!hasRole('STUDENT') || !hasRole('ANNOTATOR')">
         <summary>角色自助申请</summary>
         <p class="note">
-          普通用户可申请「学生」或「标注员」，经系统管理员批准后生效；审批前不会获得对应数据权限。
+          普通用户可申请「学生」或「标注员」，经管理员批准后生效；审批前不会获得对应数据权限。
         </p>
-        <div class="row mt-sm">
-          <label class="fld inline">
+        <div class="role-form">
+          <label class="fld">
             申请角色
             <select v-model="applyRole">
               <option value="STUDENT">学生</option>
               <option value="ANNOTATOR">标注员</option>
             </select>
           </label>
+          <input
+            v-model="applyReason"
+            class="fld"
+            placeholder="申请理由（可选）"
+            aria-label="申请理由"
+          />
           <button type="button" class="btn btn-primary sm" :disabled="applying" @click="submitApplication">
             提交申请
           </button>
         </div>
-        <input
-          v-model="applyReason"
-          class="fld mt-sm"
-          style="margin-bottom: 0"
-          placeholder="申请理由（可选）"
-          aria-label="申请理由"
-        />
 
-        <div v-if="applications.length" class="mt">
+        <div v-if="applications.length" class="role-history">
           <h4>我的申请记录</h4>
           <div class="table-wrap">
             <table class="tbl">
@@ -282,19 +275,199 @@ onMounted(load)
 </template>
 
 <style scoped>
-.home-empty { padding: 8px 0; font-size: 16px; line-height: 1.8; color: var(--ink-2); }
-.task-row {
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
-  margin-bottom: 0;
-  padding: 14px 0;
-  background: transparent;
+.home-main {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
 }
-.task-row:first-child { border-top: 0; padding-top: 2px; }
-.task-row:last-child { padding-bottom: 2px; }
-.role-request summary { cursor: pointer; font-size: 18px; font-weight: 600; padding: 4px 0; }
-.role-request[open] summary { margin-bottom: 16px; }
-.entry b { font-size: 17px; }
-.entry em { font-size: 14px; line-height: 1.65; }
+
+.home-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.home-section-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.home-count {
+  font-size: 14px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.section-more {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.home-quiet {
+  padding: 16px 0;
+  color: var(--ink-3);
+  font-size: 15px;
+  border-top: 1px solid var(--line);
+}
+
+.home-empty {
+  padding: 14px 0;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--ink-2);
+  border-top: 1px solid var(--line);
+}
+
+.home-todo-list {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px 20px;
+}
+
+.todo-link {
+  flex: 1 1 240px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.todo-link:hover {
+  color: var(--accent);
+}
+
+.todo-go {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.home-sheet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px 20px;
+}
+
+.task-row-top {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.task-title-link {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.task-title-link:hover {
+  color: var(--accent);
+}
+
+.task-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.stage-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.directory-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.directory-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px 16px 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  transition: background-color 0.14s ease, padding-left 0.14s ease;
+}
+
+.directory-item:hover {
+  background: var(--surface);
+  padding-left: 12px;
+}
+
+.directory-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.directory-item:hover .directory-title {
+  color: var(--accent);
+}
+
+.directory-desc {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.role-request {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+}
+
+.role-request summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  min-height: 28px;
+}
+
+.role-request[open] summary {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.role-form {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.role-form .fld {
+  margin-bottom: 0;
+}
+
+.role-history {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 720px) {
+  .directory-grid {
+    grid-template-columns: 1fr;
+  }
+}
 </style>

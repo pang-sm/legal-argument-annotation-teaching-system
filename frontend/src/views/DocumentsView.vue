@@ -486,14 +486,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.metadata-details { padding: 14px; }
-.metadata-details summary { font-size: 16px; cursor: pointer; }
-.metadata-details[open] summary { margin-bottom: 16px; }
-.reason-context { margin: 12px 0; padding: 12px 14px; background: var(--surface-2); color: var(--ink-2); font-size: 17px; line-height: 1.85; overflow-wrap: anywhere; }
-.reason-context span { display: block; color: var(--ink-3); font-size: 14px; margin-bottom: 6px; }
-.reason-preview { max-height: 320px; font-size: 17px; line-height: 1.85; white-space: pre-wrap; }
+.metadata-details { padding: 14px 16px; }
+.metadata-details summary { font-size: 15px; cursor: pointer; }
+.metadata-details[open] summary { margin-bottom: 14px; }
+.reason-context { margin: 10px 0; padding: 12px 16px; background: var(--surface-2); color: var(--ink-2); font-family: var(--font-serif); font-size: 16px; line-height: 1.85; border-radius: var(--radius-xs); overflow-wrap: anywhere; }
+.reason-context span { display: block; font-family: var(--font); color: var(--ink-3); font-size: 14px; margin-bottom: 4px; }
+.reason-preview { max-height: 320px; font-family: var(--font-serif); font-size: 17px; line-height: 1.9; white-space: pre-wrap; }
 .document-technical { font-size: 14px; }
 .document-technical summary { cursor: pointer; white-space: nowrap; }
-.document-technical code { display: block; margin-top: 10px; overflow-wrap: anywhere; font-size: 14px; }
-.member-row b, .member-row .mono { font-size: 16px; }
+.document-technical code { display: block; margin-top: 8px; overflow-wrap: anywhere; font-size: 14px; }
+.member-row b, .member-row .mono { font-size: 15px; }
 </style>

@@ -55,11 +55,18 @@ describe('GraphCanvas 交互与视觉增强', () => {
     const mCircle = wrapper.get('[data-node="r-m"] circle')
     const iRect = wrapper.get('[data-node="r-i"] rect')
 
-    expect(sCircle.attributes('fill')).toBe('#1e3a5f')
+    expect(sCircle.attributes('fill')).toBe('#1b574e')
     expect(aCircle.attributes('fill')).toBe('#ffffff')
-    expect(aCircle.attributes('stroke')).toBe('#9c2829')
-    expect(jCircle.attributes('stroke')).toBe('#1a606e')
-    expect(mCircle.attributes('stroke')).toBe('#8a5308')
-    expect(iRect.attributes('stroke')).toBe('#4b4278')
+    expect(aCircle.attributes('stroke')).toBe('#a42828')
+    expect(jCircle.attributes('stroke')).toBe('#244a78')
+    expect(mCircle.attributes('stroke')).toBe('#8c500a')
+    expect(iRect.attributes('stroke')).toBe('#4a3f78')
+    expect(new Set([
+      sCircle.attributes('stroke'),
+      aCircle.attributes('stroke'),
+      jCircle.attributes('stroke'),
+      mCircle.attributes('stroke'),
+      iRect.attributes('stroke')
+    ]).size).toBe(5)
   })
 })

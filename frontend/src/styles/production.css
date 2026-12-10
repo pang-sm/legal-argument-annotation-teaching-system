@@ -1,127 +1,13 @@
-/* Approved production reading system. Keep existing component class contracts. */
-:root { --shell-offset: 60px; }
-html { scroll-padding-top: calc(var(--shell-offset) + 24px); }
-body { overflow-wrap: anywhere; }
-.main { width: 100%; max-width: 1360px; min-width: 0; margin: 0 auto; padding: 24px 28px 40px; }
-.main.wide { max-width: 1800px; }
-.main.narrow { max-width: 1080px; }
-.main :where(section, article, aside, nav, .row, .fld, .card, .grid-2, .grid-3, .home-layout) { min-width: 0; }
-.topbar { min-height: 56px; padding: 6px 20px; gap: 16px; }
-.topbar .brand { flex: 0 1 330px; }
-.topbar .brand-text b { font-size: 16px; }
-.topbar .navbar { order: 1; flex: 1 1 auto; position: static; top: auto; padding: 0; border: 0; min-width: 0; }
-.topbar-right { order: 2; margin-left: auto; flex-shrink: 0; gap: 8px; }
-.topbar-right .pill-role { max-width: 210px; white-space: normal; }
-.user-chip { border: 0; padding: 4px; }
-.user-chip b { font-size: 14px; }
-.nav-item { font-size: 15px; padding: 10px 9px; min-height: 42px; }
-.card { border-radius: 4px; box-shadow: none; }
-.card-head { background: transparent; }
-.card-head h2, .card-head h3 { font-size: 18px; }
-.page-head p, .empty, .status-banner, .alert, .rule-inline { font-size: 16px; }
-.btn, .btn.sm { font-size: 15px; min-height: 40px; }
-.btn-mini { font-size: 14px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; }
-.tab, .step-chip, .fld, .chk { font-size: 15px; }
-.fld input, .fld select, .fld textarea, input, select, textarea { font-size: 16px; max-width: 100%; min-width: 0; }
-input:not([type='checkbox']):not([type='radio']), select { min-height: 42px; }
-input[type='checkbox'], input[type='radio'] { width: 18px; height: 18px; flex: none; }
-.fld.inline { max-width: 100%; }
-.fld.inline select { min-width: 0; max-width: 560px; width: 100%; text-overflow: ellipsis; }
-.text-frame, .seg-item p { font-size: 17px; line-height: 1.9; }
-.seg-item { text-align: left; font-family: inherit; width: 100%; }
-.tseg { font-size: inherit; }
-.tbl { font-size: 16px; }
-.tbl th { font-size: 15px; white-space: nowrap; }
-.tbl th, .tbl td { padding: 12px 14px; }
-.table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
-.person-name { min-width: 150px; white-space: nowrap; }
-.tbl td:has(.person-name) { white-space: nowrap; }
-.role-picker { margin: 0; border: 1px solid var(--line-2); padding: 12px; min-width: 260px; }
-.role-picker legend { font-weight: 600; font-size: 15px; }
-.role-picker .chk { padding: 6px 0; }
-.role-picker .btn { margin: 4px; }
-.graph-toolbar { flex-wrap: wrap; padding: 10px 0; gap: 8px; }
-.graph-zoom-group { flex-wrap: wrap; }
-.svg-wrap { max-width: 100%; overflow: auto; max-height: 68vh; min-height: 240px; overscroll-behavior: contain; }
-.arg-svg { flex: none; max-width: none; }
-.arg-svg .node:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-.expr-panel code { font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.kv { font-size: 16px; }
-.ref-box summary { font-size: 15px; min-height: 30px; }
-.pill, .chip, .lbl, .rel-badge { font-size: 14px; }
-.auth-wrap { grid-template-columns: minmax(0,1fr) minmax(360px,460px); gap: 40px; align-items: start; padding: 42px 0; }
-.auth-brand { padding: 24px 0; }
-.auth-brand h1 { font-size: 28px; margin-top: 28px; }
-.auth-sub { font-size: 16px; max-width: 36em; }
-.auth-card { padding: 28px; position: static; }
-.auth-card .tabs { margin-bottom: 24px; }
-.auth-card .tab { font-size: 16px; min-height: 44px; }
-.auth-card button[type='submit'] { min-height: 46px; font-size: 16px; }
-.demo-user { padding: 12px; }
-.demo-user b { font-size: 15px; }
-.guide-layout { display: grid; grid-template-columns: 260px minmax(0,1fr); gap: 36px; align-items: start; }
-.guide-sidebar { position: sticky; top: calc(var(--shell-offset) + 16px); max-height: calc(100vh - var(--shell-offset) - 32px); overflow: auto; }
-.guide-nav { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 0 0; margin: 0; background: transparent; border: 0; }
-.guide-nav-item { text-align: left; min-height: 38px; font-size: 15px; padding: 8px 12px; border: 0; background: transparent; color: var(--ink-2); }
-.guide-nav-item:hover { background: var(--accent-bg); }
-.guide-toc-toggle { display: none; }
-.guide-document { background: var(--surface); padding: 28px 32px; }
-.guide-section { scroll-margin-top: calc(var(--shell-offset) + 20px); margin-bottom: 40px; }
-.guide-section .card-head { padding: 0 0 12px; margin: 0 0 16px; border-radius: 0; background: transparent; }
-.guide-section .card-head h2 { font-size: 22px; }
-.guide-section pre, .guide-section .ul { max-width: 72ch; font: 17px/1.9 var(--font); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 16px; }
-.guide-section .tbl { font-size: 16px; }
-.guide-section .tbl td:has(.lbl) { white-space: nowrap; }
-.technical-details code { overflow-wrap: anywhere; white-space: pre-wrap; }
-@media(min-width:1600px) { .text-frame, .guide-section pre { font-size: 18px; } }
-@media(max-width:1280px) {
-  :root { --shell-offset: 108px; }
-  .topbar { flex-wrap: wrap; gap: 4px 12px; }
-  .topbar .brand { flex-basis: auto; }
-  .topbar .navbar { order: 3; flex-basis: 100%; }
+/* Production readability & accessibility guardrails (unified with app.css). */
+.main input,
+.main select,
+.main textarea {
+  font-size: 16px;
 }
-@media(max-width:1023px) {
-  .guide-layout { display: block; }
-  .guide-sidebar { top: var(--shell-offset); z-index: 12; background: var(--bg); max-height: 55vh; margin-bottom: 12px; }
-  .guide-toc-toggle { display: flex; width: 100%; }
-  .guide-nav { display: none; padding-top: 8px; }
-  .guide-nav.open { display: flex; }
-  .auth-wrap { grid-template-columns: minmax(0,1fr) minmax(320px,420px); gap: 24px; }
-}
-@media(max-width:900px) {
-  .auth-wrap { display: flex; flex-direction: column; gap: 18px; padding-top: 12px; }
-  .auth-card { order: -1; width: 100%; max-width: 500px; margin: 0 auto; }
-  .auth-brand { padding: 0; width: 100%; max-width: 500px; margin: 0 auto; }
-  .auth-brand h1 { margin-top: 18px; font-size: 24px; }
-}
-@media(max-width:640px) {
-  :root { --shell-offset: 108px; }
-  .topbar { padding: 6px 12px; }
-  .topbar .brand { flex: 1 1 180px; }
-  .topbar .brand-text b { white-space: normal; font-size: 14px; line-height: 1.4; }
-  .brand-mark { width: 30px; height: 30px; }
-  .topbar-right { gap: 4px; }
-  .user-chip { display: none; }
-  .nav-item { font-size: 15px; min-height: 44px; }
-  .main, .main.wide, .main.narrow { padding: 14px 12px 32px; }
-  .page-head h1 { font-size: 22px; }
-  .page-head-main { flex-basis: 100%; }
-  .btn, .btn.sm, .btn-mini, .tab, .step-chip { min-height: 44px; }
-  .fld.inline { display: flex; flex-direction: column; align-items: stretch; width: 100%; }
-  .fld.inline select { max-width: 100%; width: 100%; }
-  .guide-document { padding: 20px 16px; }
-  .guide-section .card-head h2 { font-size: 20px; }
-  .auth-card { padding: 22px; }
-  .card-head { margin: -13px -14px 14px; }
-  .role-picker { min-width: 260px; }
-  .graph-stats { flex-basis: 100%; }
-  .legend { gap: 10px; }
-}
-@media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior: auto !important; transition: none !important; } }
 
-.tbl .person-name:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
-.reading-evidence { font-size: 17px; line-height: 1.9; }
-
-.main input, .main select, .main textarea { font-size: 16px; }
-
-.tseg i { background: var(--ink-3); }
+@media (min-width: 1600px) {
+  .text-frame,
+  .guide-section pre {
+    font-size: 18px;
+  }
+}

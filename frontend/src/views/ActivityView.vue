@@ -9,6 +9,7 @@ import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
+import { groupLabelsByGuide } from '@/utils/labelGuide'
 
 const route = useRoute()
 const activityId = String(route.params.id)
@@ -38,7 +39,9 @@ const addMemberId = ref('')
 const candidates = ref<{ id: string; displayName: string; loginName: string; roles: string[] }[]>([])
 
 const isTeacher = computed(() => activity.value?.myRole === 'TEACHER')
-const labelOptions = computed(() => ruleSet.value?.labels ?? [])
+const labelOptions = computed(() =>
+  groupLabelsByGuide(ruleSet.value?.labels ?? []).flatMap((group) => group.labels)
+)
 const filteredCandidates = computed(() => candidates.value.filter(user => `${user.displayName} ${user.loginName}`.toLocaleLowerCase().includes(memberSearch.value.trim().toLocaleLowerCase()) && !activity.value?.members.some(member => member.userId === user.id && member.active)))
 const selectedCandidateValid = computed(() => filteredCandidates.value.some(user => user.id === addMemberId.value))
 watch(filteredCandidates, () => { if (!selectedCandidateValid.value) addMemberId.value = '' })

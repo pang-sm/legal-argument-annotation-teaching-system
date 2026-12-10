@@ -9,6 +9,7 @@ import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
+import { groupLabelsByGuide } from '@/utils/labelGuide'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 
 const route = useRoute()
@@ -39,7 +40,9 @@ const score = computed(() => {
   if (!attempt.value?.comparable || attempt.value.correct == null) return null
   return `${attempt.value.correct} / ${attempt.value.comparable}`
 })
-const labelOptions = computed(() => ruleSet.value?.labels ?? [])
+const labelOptions = computed(() =>
+  groupLabelsByGuide(ruleSet.value?.labels ?? []).flatMap((group) => group.labels)
+)
 function feedbackQuote(item: FeedbackView) {
   const keys = item.dimension === 'ELEMENT_LABEL' ? [item.itemKey] : [...new Set((`${item.expected} ${item.itemKey}`.match(/P:([^,()]+)/g) ?? []).map(key => key.slice(2)))]
   return activity.value?.segments.filter(segment => keys.includes(segment.key)) ?? []
@@ -245,13 +248,11 @@ onMounted(loadAll)
       ]"
     >
     </PageHeader>
-    <div class="attempt-actionbar" role="region" aria-label="试标提交操作">
-        <span v-if="submitted" class="pill pill-ok">已提交</span>
-        <span v-else-if="dirty" class="pill pill-demo">有未保存修改</span>
+    <div v-if="!submitted" class="attempt-actionbar" role="region" aria-label="试标提交操作">
+        <span v-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
-        <button v-if="!submitted" type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
-        <button v-if="!submitted" type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
-
+        <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
+        <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
     </div>
 
     <div v-if="saveError && !submitted" class="alert alert-error" role="alert">

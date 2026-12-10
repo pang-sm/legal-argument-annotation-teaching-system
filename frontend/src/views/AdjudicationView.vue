@@ -814,58 +814,75 @@ onMounted(loadAll)
       <button type="button" class="btn btn-ghost" @click="tab = 'review'">处理专家复核</button>
     </StatusBanner>
 
-    <details class="adj-technical">
-      <summary>任务与切割版本详情</summary>
-      <p>任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
-      <template v-if="segmentationComparison">
-        <p>文书修订：<code>{{ segmentationComparison.documentRevisionId }}</code> · 理由范围：<code>{{ segmentationComparison.scopeId }}</code>
-          （文书码点 {{ segmentationComparison.scopeStartCp }}–{{ segmentationComparison.scopeEndCp }}）</p>
-        <p>理由范围哈希：<code>{{ segmentationComparison.scopeHash }}</code> · 指南版本：<code>{{ segmentationComparison.guideVersionId }}</code></p>
-      </template>
-      <p>统一切割版本：<code>{{ draft?.segVersionId ?? '尚未确认' }}</code></p>
-    </details>
-
-    <!-- 裁定理由上下文输入条 -->
-    <div class="adj-reason-bar">
-      <label for="adj-reason-input">本次裁定理由</label>
-      <input
-        id="adj-reason-input"
-        v-model="reasonInput"
-        class="fld"
-        style="flex: 1; margin: 0"
-        placeholder="填写理由，留空使用默认说明"
-      />
+    <div class="adj-context-strip">
+      <div class="adj-reason-inline">
+        <label for="adj-reason-input">本次裁定理由</label>
+        <input
+          id="adj-reason-input"
+          v-model="reasonInput"
+          class="fld"
+          style="flex: 1; margin: 0"
+          placeholder="填写裁定理由（留空使用默认说明）"
+        />
+      </div>
+      <details class="adj-technical">
+        <summary>任务与切割版本详情</summary>
+        <div class="adj-technical-body">
+          <p>任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
+          <template v-if="segmentationComparison">
+            <p>文书修订：<code>{{ segmentationComparison.documentRevisionId }}</code> · 理由范围：<code>{{ segmentationComparison.scopeId }}</code>
+              （文书码点 {{ segmentationComparison.scopeStartCp }}–{{ segmentationComparison.scopeEndCp }}）</p>
+            <p>理由范围哈希：<code>{{ segmentationComparison.scopeHash }}</code> · 指南版本：<code>{{ segmentationComparison.guideVersionId }}</code></p>
+          </template>
+          <p>统一切割版本：<code>{{ draft?.segVersionId ?? '尚未确认' }}</code></p>
+        </div>
+      </details>
     </div>
 
     <section v-if="rounds && task.kind === 'FORMAL' && ['element', 'relation', 'graph'].includes(tab)"
-      class="card round-card" aria-label="比较轮与冻结来源">
-      <div class="card-head">
-        <h2>{{ rounds.currentRound ? `比较轮 v${rounds.currentRound.revision}` : '选择比较来源' }}</h2>
-        <span v-if="rounds.currentRound" class="pill" :class="roundEditBlocked ? 'pill-err' : 'pill-ok'">
-          {{ roundEditBlocked ? '来源失效或轮次已更新' : '来源已冻结' }}
-        </span>
-        <span class="spacer"></span>
-        <button v-if="rounds.currentRound" type="button" class="btn btn-ghost sm" :aria-expanded="showRoundSelection"
-           :disabled="busy" @click="toggleNextRound">{{ showRoundSelection ? '收起来源选择' : '创建下一比较轮' }}</button>
+      class="round-strip" aria-label="比较轮与冻结来源">
+      <div class="round-strip-head">
+        <div class="round-strip-title">
+          <h2>{{ rounds.currentRound ? `比较轮 v${rounds.currentRound.revision}` : '选择比较来源' }}</h2>
+          <span v-if="rounds.currentRound" class="pill" :class="roundEditBlocked ? 'pill-err' : 'pill-ok'">
+            {{ roundEditBlocked ? '来源失效或轮次已更新' : '来源已冻结' }}
+          </span>
+          <span v-if="rounds.newerSubmissionCount" class="note">有 {{ rounds.newerSubmissionCount }} 份更新的合格提交，可在下一轮选择。</span>
+        </div>
+        <div class="round-strip-actions">
+          <details v-if="rounds.currentRound" class="inline-disclosure">
+            <summary>已冻结的 {{ rounds.currentRound.members.length }} 份来源</summary>
+            <ul class="round-source-list">
+              <li v-for="source in rounds.currentRound.members" :key="source.snapshotId">
+                <b>{{ source.ownerName }}</b> · {{ authorStates[source.authorState] ?? source.authorState }}
+                <span v-if="source.valid === false" class="chip chip-bad">来源失效</span>
+                <details><summary>快照详情</summary>
+                  <p><code>{{ source.snapshotId }}</code></p>
+                  <button v-if="source.valid !== false" type="button" class="btn-mini btn-mini-danger"
+                    :disabled="busy" @click="invalidateSource(source.snapshotId)">判定来源失效</button>
+                </details>
+              </li>
+            </ul>
+          </details>
+          <details v-if="rounds.history?.length || rounds.historicalSubmissions?.length" class="inline-disclosure">
+            <summary>历史比较轮与个人提交</summary>
+            <details v-for="old in rounds.history" :key="old.id">
+              <summary>比较轮 v{{ old.revision }} · {{ old.members.length }} 份来源</summary>
+              <ul class="round-source-list"><li v-for="source in old.members" :key="source.snapshotId">{{ source.ownerName }} · <code>{{ source.snapshotId }}</code></li></ul>
+            </details>
+            <ul class="round-source-list">
+              <li v-for="source in rounds.historicalSubmissions" :key="source.snapshotId">
+                {{ source.ownerName }} · {{ source.valid ? '历史提交' : '历史失效' }} · <code>{{ source.snapshotId }}</code>
+              </li>
+            </ul>
+          </details>
+          <button v-if="rounds.currentRound" type="button" class="btn btn-ghost sm" :aria-expanded="showRoundSelection"
+            :disabled="busy" @click="toggleNextRound">{{ showRoundSelection ? '收起来源选择' : '创建下一比较轮' }}</button>
+        </div>
       </div>
-      <p v-if="rounds.newerSubmissionCount" class="note">有 {{ rounds.newerSubmissionCount }} 份更新的合格提交，可在下一轮选择。</p>
       <p v-if="rounds.currentRound && roundEditBlocked" class="alert alert-warn" role="status">
         当前比较轮无法继续裁定或确认成果。请核对来源并选择有效提交创建新轮。
       </p>
-      <details v-if="rounds.currentRound" class="ref-box">
-        <summary>已冻结的 {{ rounds.currentRound.members.length }} 份来源</summary>
-        <ul class="round-source-list">
-          <li v-for="source in rounds.currentRound.members" :key="source.snapshotId">
-            <b>{{ source.ownerName }}</b> · {{ authorStates[source.authorState] ?? source.authorState }}
-            <span v-if="source.valid === false" class="chip chip-bad">来源失效</span>
-            <details><summary>快照详情</summary>
-              <p><code>{{ source.snapshotId }}</code></p>
-              <button v-if="source.valid !== false" type="button" class="btn-mini btn-mini-danger"
-                :disabled="busy" @click="invalidateSource(source.snapshotId)">判定来源失效</button>
-            </details>
-          </li>
-        </ul>
-      </details>
       <div v-if="showRoundSelection" class="round-selection mt">
         <p>每位合格标注员可选一份当前版本的最新有效提交。请选择至少两位作者并确认来源。</p>
         <p v-if="rounds.currentRound" class="note">换轮后原决定和最终成果进入历史，新轮从空白裁定草稿开始。</p>
@@ -884,18 +901,6 @@ onMounted(loadAll)
           {{ rounds.currentRound ? '确认来源并创建新轮' : '确认并冻结来源' }}
         </button>
       </div>
-      <details v-if="rounds.history?.length || rounds.historicalSubmissions?.length" class="ref-box mt">
-        <summary>历史比较轮与个人提交</summary>
-        <details v-for="old in rounds.history" :key="old.id">
-          <summary>比较轮 v{{ old.revision }} · {{ old.members.length }} 份来源</summary>
-          <ul class="round-source-list"><li v-for="source in old.members" :key="source.snapshotId">{{ source.ownerName }} · <code>{{ source.snapshotId }}</code></li></ul>
-        </details>
-        <ul class="round-source-list">
-          <li v-for="source in rounds.historicalSubmissions" :key="source.snapshotId">
-            {{ source.ownerName }} · {{ source.valid ? '历史提交' : '历史失效' }} · <code>{{ source.snapshotId }}</code>
-          </li>
-        </ul>
-      </details>
     </section>
 
     <div :id="`adj-panel-${tab}`" role="tabpanel" :aria-labelledby="`adj-tab-${tab}`" tabindex="0">
@@ -1084,30 +1089,36 @@ onMounted(loadAll)
 
     <!-- 2. 要素裁定 -->
     <template v-else-if="tab === 'element'">
-      <section class="card source-summary">
-        <div class="card-head"><h2>提交快照来源</h2><span class="note">{{ draft?.submissions.length ?? 0 }} 份真实提交</span></div>
-        <div v-if="comparisonPairs.length" data-testid="comparison-source" class="comparison-source">
-          <b>当前自动差异报告</b>
-          <span class="note">要素分歧 {{ diffSegmentIds.size }} 项 · 关系差异 {{ relationDiffs.length }} 项</span>
-          <details class="ref-box">
-            <summary>查看 {{ comparisonPairs.length }} 对比较及证据</summary>
-            <p v-for="pair in comparisonPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`">
-              {{ sourceName(pair.snapshotA) }} ↔ {{ sourceName(pair.snapshotB) }} · {{ pair.report.totalDifferences ?? 0 }} 项差异
-              <br /><code>{{ pair.snapshotA }}</code> · <code>{{ pair.snapshotB }}</code>
-            </p>
+      <section class="source-summary-strip">
+        <div class="source-summary-head">
+          <div v-if="comparisonPairs.length" data-testid="comparison-source" class="comparison-source">
+            <b>当前自动差异报告</b>
+            <span class="note">要素分歧 {{ diffSegmentIds.size }} 项 · 关系差异 {{ relationDiffs.length }} 项</span>
+            <details class="inline-disclosure">
+              <summary>查看 {{ comparisonPairs.length }} 对比较及证据</summary>
+              <div class="disclosure-body">
+                <p v-for="pair in comparisonPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`">
+                  {{ sourceName(pair.snapshotA) }} ↔ {{ sourceName(pair.snapshotB) }} · {{ pair.report.totalDifferences ?? 0 }} 项差异
+                  <br /><code>{{ pair.snapshotA }}</code> · <code>{{ pair.snapshotB }}</code>
+                </p>
+              </div>
+            </details>
+          </div>
+          <span v-else class="note">提交快照来源：{{ draft?.submissions.length ?? 0 }} 份真实提交</span>
+          <details class="inline-disclosure" data-testid="source-details">
+            <summary>查看全部 {{ draft?.submissions.length ?? 0 }} 份快照、来源与标注详情</summary>
+            <div class="disclosure-body">
+              <div v-for="submission in draft?.submissions" :key="submission.snapshotId" class="source-detail">
+                <h3>{{ submission.ownerName }} · {{ submission.valid ? '有效' : '历史失效' }}</h3>
+                <p>{{ formatDate(submission.submittedAt) }}</p>
+                <p>快照：<code>{{ submission.snapshotId }}</code></p>
+                <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
+                <div class="source-labels"><span v-for="segment in segments" :key="segment.segmentId">P{{ segment.ordinal }} <LabelBadge :code="submission.labels[segment.segmentId]" /></span></div>
+                <p v-for="(expression, index) in submission.expressions" :key="index"><code>{{ expression }}</code></p>
+              </div>
+            </div>
           </details>
         </div>
-        <details class="ref-box" data-testid="source-details">
-          <summary>查看全部 {{ draft?.submissions.length ?? 0 }} 份快照、来源与标注详情</summary>
-          <div v-for="submission in draft?.submissions" :key="submission.snapshotId" class="source-detail">
-            <h3>{{ submission.ownerName }} · {{ submission.valid ? '有效' : '历史失效' }}</h3>
-            <p>{{ formatDate(submission.submittedAt) }}</p>
-            <p>快照：<code>{{ submission.snapshotId }}</code></p>
-            <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
-            <div class="source-labels"><span v-for="segment in segments" :key="segment.segmentId">P{{ segment.ordinal }} <LabelBadge :code="submission.labels[segment.segmentId]" /></span></div>
-            <p v-for="(expression, index) in submission.expressions" :key="index"><code>{{ expression }}</code></p>
-          </div>
-        </details>
       </section>
 
       <section class="card">
@@ -1559,12 +1570,130 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
-.round-card { margin-block: 16px; }
-.round-source-list { list-style: none; margin: 8px 0 12px; padding: 0; }
+.adj-context-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.adj-reason-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.adj-reason-inline label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.adj-technical {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+.adj-technical summary {
+  cursor: pointer;
+  padding-block: 4px;
+  white-space: nowrap;
+}
+.adj-technical-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.adj-technical p { margin: 6px 0; }
+
+.round-strip {
+  margin-bottom: 14px;
+  padding: 12px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.round-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+.round-strip-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.round-strip-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.round-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.inline-disclosure {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.inline-disclosure > summary {
+  cursor: pointer;
+  padding-block: 4px;
+  color: var(--accent);
+  font-weight: 500;
+}
+.disclosure-body {
+  margin-top: 8px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+}
+
+.source-summary-strip {
+  margin-bottom: 14px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.source-summary-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+}
+.comparison-source {
+  display: flex;
+  align-items: baseline;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.comparison-source b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.round-source-list { list-style: none; margin: 8px 0 10px; padding: 0; }
 .round-source-list li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .round-source-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .round-source-list code, .relation-target-key { overflow-wrap: anywhere; white-space: normal; }
-.element-source-cell { min-width: 132px; }
+.element-source-cell { min-width: 136px; }
 .element-source-cell button { display: block; margin-top: 8px; }
 .adjudication-page { min-width: 0; font-size: 16px; }
 .adjudication-page :deep(.small), .adjudication-page :deep(.note), .adjudication-page :deep(.snap),
@@ -1572,67 +1701,59 @@ onMounted(loadAll)
 .adjudication-page :deep(.len), .adjudication-page :deep(.legend) { font-size: 14px; }
 .adjudication-page :deep(button), .adjudication-page :deep(summary) { font-size: 14px; }
 .adjudication-page :deep(input), .adjudication-page :deep(select), .adjudication-page :deep(textarea) { font-size: 16px; min-width: 0; max-width: 100%; }
-.adjudication-page :deep(.btn-mini), .adjudication-page :deep(.relabel-select) { min-height: 38px; padding: 8px 12px; }
+.adjudication-page :deep(.btn-mini), .adjudication-page :deep(.relabel-select) { min-height: 36px; padding: 6px 11px; }
 .adjudication-page :deep(.tbl) { font-size: 15px; }
-.adjudication-page :deep(.tbl th) { font-size: 15px; }
+.adjudication-page :deep(.tbl th) { font-size: 14px; }
 .adjudication-page :deep(.tbl td) { vertical-align: top; }
 .adjudication-page :deep(.card), .adjudication-page :deep(.row), .adjudication-page :deep(.fld) { min-width: 0; }
 .adjudication-page :deep(.card-head) { flex-wrap: wrap; gap: 12px; }
-.adjudication-page :deep(.card-head h2) { font-size: 20px; }
+.adjudication-page :deep(.card-head h2) { font-size: 18px; }
 .adjudication-page :deep(code) { overflow-wrap: anywhere; white-space: normal; }
-.adjudication-page :deep(summary) { cursor: pointer; padding-block: 9px; }
+.adjudication-page :deep(summary) { cursor: pointer; padding-block: 6px; }
 .adjudication-page :deep(button:focus-visible), .adjudication-page :deep(select:focus-visible),
-.adjudication-page :deep(summary:focus-visible), .adjudication-page :deep(a:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+.adjudication-page :deep(summary:focus-visible), .adjudication-page :deep(a:focus-visible) { outline: none; box-shadow: var(--focus-ring); }
 .wb-title-line { flex-wrap: wrap; }
-.wb-title h1 { font-size: 22px; font-weight: 700; line-height: 1.4; margin: 0; }
-.wb-title em { font-size: 14px; font-style: normal; line-height: 1.7; }
-.tabs { margin: 0; display: flex; flex-wrap: nowrap; gap: 4px; max-width: 100%; overflow-x: auto; }
-.tabs .tab { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; font-size: 15px; min-height: 44px; white-space: nowrap; }
-.tabs .pill { padding: 2px 7px; }
-.adj-technical { margin: 10px 0; color: var(--ink-2); font-size: 14px; }
-.adj-technical p { margin: 8px 0; }
-.adj-reason-bar { margin-bottom: 20px; gap: 12px; }
-.adj-reason-bar label { font-size: 15px; }
-.source-summary { border-left: 3px solid var(--accent); }
-.comparison-source { font-size: 16px; line-height: 1.8; margin: 8px 0 12px; }
-.comparison-source .note { display: inline-block; margin-left: 12px; }
-.source-strip { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 14px 0; }
-.source-strip > span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 14px; }
-.source-detail { padding: 16px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.source-detail h3 { font-size: 16px; margin: 0; }
-.source-labels { display: flex; flex-wrap: wrap; gap: 12px; }
+.wb-title h1 { font-family: var(--font-serif); font-size: 20px; font-weight: 600; line-height: 1.4; margin: 0; }
+.wb-title em { font-size: 14px; font-style: normal; line-height: 1.6; }
+.tabs { margin: 0; display: inline-flex; flex-wrap: nowrap; gap: 4px; max-width: 100%; overflow-x: auto; }
+.tabs .tab { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; font-size: 15px; min-height: 38px; white-space: nowrap; }
+.tabs .pill { padding: 1px 6px; }
+.source-detail { padding: 14px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.source-detail:last-child { border-bottom: 0; }
+.source-detail h3 { font-size: 16px; margin: 0 0 4px; }
+.source-labels { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
 .source-labels > span { display: inline-flex; align-items: center; gap: 6px; }
 .element-comparison table { width: 100%; }
-.element-comparison .segment-quote { font-size: 17px; line-height: 1.9; min-width: 180px; white-space: pre-wrap; }
+.element-comparison .segment-quote { font-family: var(--font-serif); font-size: 17px; line-height: 1.9; min-width: 200px; white-space: pre-wrap; color: var(--ink); }
 .element-comparison .row-diff { border-left: 3px solid var(--warn); }
 .element-comparison .row.tight { align-items: stretch; flex-wrap: wrap; gap: 8px; }
-.element-comparison .relabel-select { width: 100%; margin-top: 4px; }
-.source-passage { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 2.2; }
-.boundary-marker { padding: 2px 6px; margin-inline: 3px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-2); background: var(--surface-2); cursor: pointer; }
-.boundary-marker.disputed { border-color: var(--warn); }
-.boundary-marker[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.element-comparison .relabel-select { width: 100%; margin-top: 0; }
+.source-passage { font-family: var(--font-serif); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 2.2; padding: 16px 20px; background: #fcfbf8; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.boundary-marker { font-family: var(--font); padding: 2px 7px; margin-inline: 3px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--ink-2); background: var(--surface); cursor: pointer; }
+.boundary-marker.disputed { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); }
+.boundary-marker[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 .unified-list { max-height: none; overflow: visible; }
-.unified-list .seg-item { padding: 20px 16px; border-bottom: 1px solid var(--line); }
-.unified-quote { font-size: 18px; line-height: 1.9; white-space: pre-wrap; margin: 12px 0; }
-.boundary-note { font-size: 14px; line-height: 1.7; color: var(--ink-2); }
+.unified-list .seg-item { padding: 18px 16px; border-bottom: 1px solid var(--line); }
+.unified-quote { font-family: var(--font-serif); font-size: 18px; line-height: 1.9; white-space: pre-wrap; margin: 10px 0; }
+.boundary-note { font-size: 14px; line-height: 1.7; color: var(--ink-3); }
 .split-choice { display: grid; gap: 6px; font-size: 14px; min-width: 0; flex: 1 1 240px; max-width: 440px; }
 .unified-list .row { align-items: end; flex-wrap: wrap; }
-.adjudication-page :deep(.diff-row) { font-size: 16px; line-height: 1.8; }
+.adjudication-page :deep(.diff-row) { font-size: 15px; line-height: 1.75; }
 .adjudication-page :deep(.adj-columns) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
 .adjudication-page :deep(.adj-card) { min-width: 0; }
-.adjudication-page :deep(.adj-line) { flex-wrap: wrap; gap: 12px; font-size: 16px; }
-.adjudication-page :deep(.expr-panel code) { font-size: 16px; }
-.adjudication-page :deep(.checklist) { font-size: 16px; line-height: 1.8; }
+.adjudication-page :deep(.adj-line) { flex-wrap: wrap; gap: 12px; font-size: 15px; }
+.adjudication-page :deep(.expr-panel code) { font-size: 15px; }
+.adjudication-page :deep(.checklist) { font-size: 15px; line-height: 1.75; }
 .graph-final-grid { grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); align-items: start; }
 @media (max-width: 1200px) {
   .element-comparison { overflow: visible; }
   .element-comparison table, .element-comparison tbody { display: block; }
   .element-comparison thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .element-comparison tbody { display: grid; gap: 18px; }
-  .element-comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .element-comparison tbody { display: grid; gap: 14px; }
+  .element-comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
   .element-comparison td { display: block; min-width: 0; border: 0; padding: 12px 16px; }
   .element-comparison td:first-child, .element-comparison .segment-quote, .element-comparison td[data-column="当前裁定"], .element-comparison td:last-child { grid-column: 1 / -1; }
-  .element-comparison td[data-column]::before { content: attr(data-column); display: block; font-weight: 600; font-size: 14px; color: var(--ink-2); margin-bottom: 8px; }
+  .element-comparison td[data-column]::before { content: attr(data-column); display: block; font-weight: 500; font-size: 14px; color: var(--ink-3); margin-bottom: 6px; }
   .element-comparison .segment-quote { padding-top: 0; }
   .element-comparison .segment-quote::before { display: none; }
   .element-comparison td:first-child { display: flex; gap: 12px; align-items: center; padding-bottom: 4px; }
@@ -1645,12 +1766,10 @@ onMounted(loadAll)
   .wb-toolbar { position: static; }
   .wb-toolbar-top { flex-wrap: wrap; }
   .wb-title { width: 100%; }
-  .wb-title h1 { font-size: 20px; }
+  .wb-title h1 { font-size: 19px; }
   .tabs { gap: 4px; }
-  .tabs .tab { padding-inline: 10px; }
-  .adj-reason-bar { flex-direction: column; align-items: stretch; }
-  .source-strip > span { display: block; line-height: 1.9; }
-  .comparison-source .note { display: block; margin-left: 0; }
+  .tabs .tab { padding-inline: 10px; min-height: 44px; }
+  .adj-reason-inline { flex-direction: column; align-items: stretch; }
   .adjudication-page :deep(.btn-mini), .adjudication-page :deep(button), .adjudication-page :deep(select) { min-height: 44px; }
   .element-comparison td { padding-inline: 12px; }
   .element-comparison tr { grid-template-columns: minmax(0, 1fr); }

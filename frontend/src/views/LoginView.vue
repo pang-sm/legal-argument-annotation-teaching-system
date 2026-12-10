@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '@/stores/session'
 import { errorMessage } from '@/api/client'
 import { toastError, toastOk } from '@/stores/toast'
+import BrandMark from '@/components/BrandMark.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -60,165 +61,258 @@ async function submit() {
 </script>
 
 <template>
-  <div class="auth-shell">
-    <header class="auth-header">
-      <div class="brand auth-brand-row">
-        <div class="brand-mark auth-brand-mark" aria-hidden="true">法</div>
-        <div class="brand-text">
-          <h1 class="auth-title">法律论证标注与教学支持系统</h1>
-          <p class="auth-meta">指南 v1.2 修订版 · 课程标注与教学支持</p>
-        </div>
-      </div>
-    </header>
-
-    <section class="card auth-card">
-      <div class="tabs">
-        <button
-          type="button"
-          class="tab"
-          :class="{ on: mode === 'login' }"
-          :aria-pressed="mode === 'login'"
-          @click="mode = 'login'"
-        >
-          账号登录
-        </button>
-        <button
-          type="button"
-          class="tab"
-          :class="{ on: mode === 'register' }"
-          :aria-pressed="mode === 'register'"
-          @click="mode = 'register'"
-        >
-          注册普通账号
-        </button>
-      </div>
-
-      <form @submit.prevent="submit">
-        <label class="fld">
-          账号
-          <input v-model="loginName" autocomplete="username" placeholder="请输入登录账号" required />
-        </label>
-        <label v-if="mode === 'register'" class="fld">
-          显示名称
-          <input v-model="displayName" placeholder="真实姓名或称呼" required />
-        </label>
-        <label class="fld">
-          口令
-          <input
-            v-model="password"
-            type="password"
-            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
-            placeholder="至少 8 位字符"
-            required
-          />
-        </label>
-
-        <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
-
-        <button type="submit" class="btn btn-primary" style="width: 100%" :disabled="busy">
-          {{ busy ? '处理中…' : mode === 'login' ? '登录系统' : '创建普通账号' }}
-        </button>
-      </form>
-
-      <div v-if="mode === 'register'" class="rule-inline mt">
-        <p>注册后可申请学生或标注员角色，由管理员审批。</p>
-      </div>
-    </section>
-
-    <details v-if="showDemoAccounts" class="ref-box demo-accounts">
-      <summary>本地课程演示账号（点击展开）</summary>
-      <p class="note">仅限演示环境，口令 demo1234。</p>
-      <div class="demo-users">
-        <button
-          v-for="demo in demos"
-          :key="demo.login"
-          class="demo-user"
-          type="button"
-          @click="fill(demo.login)"
-        >
-          <div class="row tight" style="justify-content: space-between">
-            <b>{{ demo.name }}</b>
-            <span class="pill pill-off">{{ demo.role.split(' + ').map(accountRoleLabel).join(' · ') }}</span>
+  <div class="auth-page">
+    <div class="auth-shell">
+      <header class="auth-header">
+        <div class="auth-brand-row">
+          <BrandMark :size="40" />
+          <div class="auth-brand-copy">
+            <h1 class="auth-title">法律论证标注与教学支持系统</h1>
+            <p class="auth-meta">中文裁判文书说理分析 · 指南 v1.2 修订版</p>
           </div>
-        </button>
-      </div>
-    </details>
+        </div>
+      </header>
+
+      <section class="auth-sheet">
+        <div class="auth-switch" role="tablist" aria-label="登录或注册">
+          <button
+            type="button"
+            class="auth-tab"
+            :class="{ on: mode === 'login' }"
+            :aria-pressed="mode === 'login'"
+            @click="mode = 'login'"
+          >
+            账号登录
+          </button>
+          <button
+            type="button"
+            class="auth-tab"
+            :class="{ on: mode === 'register' }"
+            :aria-pressed="mode === 'register'"
+            @click="mode = 'register'"
+          >
+            注册普通账号
+          </button>
+        </div>
+
+        <form class="auth-form" @submit.prevent="submit">
+          <label class="fld">
+            账号
+            <input v-model="loginName" autocomplete="username" placeholder="请输入登录账号" required />
+          </label>
+          <label v-if="mode === 'register'" class="fld">
+            显示名称
+            <input v-model="displayName" placeholder="真实姓名或称呼" required />
+          </label>
+          <label class="fld">
+            口令
+            <input
+              v-model="password"
+              type="password"
+              :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+              placeholder="至少 8 位字符"
+              required
+            />
+          </label>
+
+          <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+
+          <button type="submit" class="btn btn-primary auth-submit" :disabled="busy">
+            {{ busy ? '处理中…' : mode === 'login' ? '登录系统' : '创建普通账号' }}
+          </button>
+        </form>
+
+        <p v-if="mode === 'register'" class="auth-footnote">
+          注册后可在首页申请学生或标注员角色，经管理员审批生效。
+        </p>
+      </section>
+
+      <details v-if="showDemoAccounts" class="demo-accounts">
+        <summary>本地课程演示账号</summary>
+        <p class="note">仅限本地课程演示环境，默认口令 demo1234。</p>
+        <div class="demo-users">
+          <button
+            v-for="demo in demos"
+            :key="demo.login"
+            class="demo-user"
+            type="button"
+            @click="fill(demo.login)"
+          >
+            <div class="demo-user-row">
+              <b>{{ demo.name }}</b>
+              <span class="demo-role">{{ demo.role.split(' + ').map(accountRoleLabel).join(' · ') }}</span>
+            </div>
+          </button>
+        </div>
+      </details>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.auth-page {
+  min-height: calc(100vh - 96px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 0 36px;
+}
+
 .auth-shell {
   width: 100%;
-  max-width: 460px;
+  max-width: 456px;
   margin: 0 auto;
-  padding: 40px 0 32px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 22px;
 }
 
 .auth-header {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  padding: 0 2px;
 }
 
 .auth-brand-row {
-  gap: 12px;
+  display: flex;
   align-items: center;
+  gap: 14px;
 }
 
-.auth-brand-mark {
-  width: 44px;
-  height: 44px;
-  font-size: 21px;
+.auth-brand-copy {
+  min-width: 0;
 }
 
 .auth-title {
   margin: 0;
-  font-size: 22px;
-  line-height: 1.35;
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.32;
   color: var(--ink);
-  white-space: normal;
+  letter-spacing: -0.01em;
 }
 
 .auth-meta {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   font-size: 14px;
   line-height: 1.5;
   color: var(--ink-3);
 }
 
-.auth-card {
-  margin-bottom: 0;
-  padding: 26px;
-  order: 0;
-  max-width: none;
+.auth-sheet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 28px 30px 30px;
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-switch {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 24px;
+}
+
+.auth-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 0 2px 11px;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ink-3);
+  cursor: pointer;
+  min-height: 40px;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.auth-tab:hover {
+  color: var(--ink);
+}
+
+.auth-tab.on {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+
+.auth-form .fld {
+  margin-bottom: 18px;
+}
+
+.auth-submit {
   width: 100%;
+  min-height: 46px;
+  font-size: 16px;
+  margin-top: 6px;
+}
+
+.auth-footnote {
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--ink-3);
 }
 
 .demo-accounts {
-  width: 100%;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.demo-accounts summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-3);
+  min-height: 32px;
+}
+
+.demo-accounts summary:hover {
+  color: var(--accent);
+}
+
+.demo-accounts[open] summary {
+  margin-bottom: 8px;
+  color: var(--ink-2);
+}
+
+.demo-user-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.demo-role {
+  font-size: 14px;
+  color: var(--ink-3);
 }
 
 @media (max-width: 640px) {
-  .auth-shell {
-    padding: 10px 0 24px;
-    gap: 14px;
+  .auth-page {
+    min-height: auto;
+    align-items: flex-start;
+    padding: 4px 0 20px;
   }
 
-  .auth-brand-mark {
-    width: 38px;
-    height: 38px;
-    font-size: 19px;
+  .auth-shell {
+    gap: 16px;
   }
 
   .auth-title {
     font-size: 20px;
   }
 
-  .auth-card {
-    padding: 20px;
+  .auth-sheet {
+    padding: 20px 18px 22px;
+  }
+
+  .auth-switch {
+    margin-bottom: 18px;
   }
 }
 </style>

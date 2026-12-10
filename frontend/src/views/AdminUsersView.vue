@@ -194,7 +194,7 @@ onMounted(load)
       <div class="table-wrap">
         <table class="tbl">
           <thead>
-            <tr><th>显示名</th><th>账号</th><th>状态</th><th>角色授权</th><th style="width: 240px">操作</th></tr>
+            <tr><th>显示名</th><th>账号</th><th>状态</th><th>角色授权</th><th style="width: 286px">操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="user in users" :key="user.id">

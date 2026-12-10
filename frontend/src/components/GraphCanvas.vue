@@ -105,11 +105,11 @@ function edgeTone(edge: GraphEdge): 'default' | 'A' | 'M' {
 }
 
 function edgeStroke(edge: GraphEdge): string {
-  if (!edgeActive(edge)) return '#bcc4d2'
+  if (!edgeActive(edge)) return '#c8c2b6'
   const tone = edgeTone(edge)
-  if (tone === 'A') return '#9c2829'
-  if (tone === 'M') return '#8a5308'
-  return '#263956'
+  if (tone === 'A') return '#a42828'
+  if (tone === 'M') return '#8c500a'
+  return '#2a3d39'
 }
 
 function edgeMarker(edge: GraphEdge): string | undefined {
@@ -124,17 +124,17 @@ function edgeMarker(edge: GraphEdge): string | undefined {
 function relStroke(relation?: string | null): string {
   switch (relation) {
     case 'S':
-      return '#1e3a5f'
+      return '#1b574e'
     case 'A':
-      return '#9c2829'
+      return '#a42828'
     case 'J':
-      return '#1a606e'
+      return '#244a78'
     case 'M':
-      return '#8a5308'
+      return '#8c500a'
     case 'I':
-      return '#4b4278'
+      return '#4a3f78'
     default:
-      return '#1e3a5f'
+      return '#1b574e'
   }
 }
 
@@ -216,7 +216,7 @@ function clearHighlight() {
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M0,0 L10,5 L0,10 z" fill="#263956" />
+            <path d="M0,0 L10,5 L0,10 z" fill="#2a3d39" />
           </marker>
           <marker
             :id="`${markerId}-A`"
@@ -227,7 +227,7 @@ function clearHighlight() {
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M0,0 L10,5 L0,10 z" fill="#9c2829" />
+            <path d="M0,0 L10,5 L0,10 z" fill="#a42828" />
           </marker>
           <marker
             :id="`${markerId}-M`"
@@ -238,7 +238,7 @@ function clearHighlight() {
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M0,0 L10,5 L0,10 z" fill="#8a5308" />
+            <path d="M0,0 L10,5 L0,10 z" fill="#8c500a" />
           </marker>
           <marker
             :id="`${markerId}-dim`"
@@ -249,7 +249,7 @@ function clearHighlight() {
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M0,0 L10,5 L0,10 z" fill="#bcc4d2" />
+            <path d="M0,0 L10,5 L0,10 z" fill="#c8c2b6" />
           </marker>
         </defs>
 
@@ -292,17 +292,17 @@ function clearHighlight() {
                   :width="node.width"
                   :height="node.height"
                   rx="5"
-                  fill="#ffffff"
-                  stroke="#1e3a5f"
-                  stroke-width="1.65"
+                  fill="#fffefc"
+                  stroke="#2a3d39"
+                  stroke-width="1.6"
                 />
                 <text
                   :x="node.x"
                   :y="node.y + 5"
                   text-anchor="middle"
                   font-size="15"
-                  font-weight="700"
-                  fill="#172033"
+                  font-weight="600"
+                  fill="#1b1a17"
                 >
                   {{ node.label }}
                 </text>

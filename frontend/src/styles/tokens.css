@@ -1,81 +1,86 @@
 /* =========================================================================
  * 设计令牌系统 (Design Tokens)
- * 视觉定位：专业法律研究与法律论证分析平台
- * 关键词：Academic · Professional · Minimal · Precise · Structured
+ * 视觉定位：「素宣研读」现代法律学术研究工作台
+ * 原则：纸张感 · 中文法学排版 · 克制细线 · 零模板噪点 · 全站离线可用
  * ========================================================================= */
 
 :root {
-  /* 基础中性色：暖白底色 + 纯白内容面 + 石墨灰墨色 */
-  --bg: #f5f5f2;
-  --surface: #ffffff;
-  --surface-2: #f9f9f7;
-  --surface-3: #efefe9;
-  --line: #e2e5ea;
-  --line-2: #c7ced8;
-  --line-strong: #a7b1c2;
+  /* 基础纸面与墨色体系（温润素宣 + 收敛侧栏 + 松烟墨） */
+  --bg: #f6f4ef;
+  --chrome: #efece5;
+  --chrome-hover: #e6e1d7;
+  --surface: #fffefc;
+  --surface-2: #f4f1ea;
+  --surface-3: #ebe7de;
+  --line: #e4dfd5;
+  --line-2: #d3ccc0;
+  --line-strong: #b6aea0;
 
-  /* 文字层级（WCAG AA+ 对比度） */
-  --ink: #172033;
-  --ink-2: #3d485c;
-  --ink-3: #596579;
+  /* 文字层级（WCAG AA+ 对比度，温暖碳墨） */
+  --ink: #1b1a17;
+  --ink-2: #46423a;
+  --ink-3: #6b655a;
 
-  /* 权威主强调色：深法学蓝 / 藏青 */
-  --accent: #1e3a5f;
-  --accent-2: #2a4f80;
-  --accent-deep: #142843;
-  --accent-bg: #eef3f9;
-  --accent-bg-strong: #dfeaf6;
-  --accent-line: #c4d5ea;
+  /* 主操作色（松烟墨）与学术强调色（黛青玉） */
+  --ink-action: #1f2422;
+  --ink-action-hover: #303835;
 
-  /* 语义状态色（低饱和度、清晰可辨） */
-  --ok: #196449;
-  --ok-bg: #e7f4ee;
-  --ok-line: #b2dbc9;
+  --accent: #1b574e;
+  --accent-2: #246c61;
+  --accent-deep: #133f38;
+  --accent-bg: #ebf3f1;
+  --accent-bg-strong: #dcebe7;
+  --accent-line: #b7d3cd;
 
-  --warn: #8a5308;
-  --warn-bg: #fbf3e3;
-  --warn-line: #e8cfa1;
+  /* 语义状态色（低饱和度学术色系，与强调色明确区隔） */
+  --ok: #1d6647;
+  --ok-bg: #eaf4ee;
+  --ok-line: #b7dac8;
 
-  --err: #9c2829;
-  --err-bg: #fceeee;
-  --err-line: #e8bdbe;
+  --warn: #8c500a;
+  --warn-bg: #faf2e2;
+  --warn-line: #e4c998;
 
-  --info: #1e4b7a;
-  --info-bg: #edf4fb;
-  --info-line: #c0d7ee;
+  --err: #a42828;
+  --err-bg: #fbeded;
+  --err-line: #e6baba;
 
-  /* 要素标签色标体系 */
-  --sf: #1a606e;
-  --sf-bg: #e5f2f4;
-  --sf-line: #b5d9df;
+  --info: #244b75;
+  --info-bg: #edf3f9;
+  --info-line: #bfd4e9;
 
-  --gf: #22664a;
-  --gf-bg: #e6f3ec;
-  --gf-line: #b6dcc8;
+  /* 要素标签学术色标体系（温和、可辨、不刺眼） */
+  --sf: #195d69;
+  --sf-bg: #e9f3f5;
+  --sf-line: #b9d7dc;
 
-  --sm: #3b428a;
-  --sm-bg: #eceef9;
-  --sm-line: #c4c9e8;
+  --gf: #226448;
+  --gf-bg: #eaf4ee;
+  --gf-line: #b7d9c6;
 
-  --gm: #224880;
-  --gm-bg: #e8eff9;
-  --gm-line: #bdd0eb;
+  --sm: #4a3f78;
+  --sm-bg: #f0eef7;
+  --sm-line: #cbc4e3;
 
-  --np: #505868;
-  --np-bg: #eef0f3;
-  --np-line: #cdd3dc;
+  --gm: #244a78;
+  --gm-bg: #ecf2f9;
+  --gm-line: #bed1e8;
+
+  --np: #5a544b;
+  --np-bg: #f0ede7;
+  --np-line: #d4cec3;
 
   /* 五种论证关系视觉编码 */
-  --rel-s: #1e3a5f;
-  --rel-s-bg: #edf3f9;
-  --rel-a: #9c2829;
-  --rel-a-bg: #fceeee;
-  --rel-j: #1a606e;
-  --rel-j-bg: #e5f2f4;
-  --rel-m: #8a5308;
-  --rel-m-bg: #fbf3e3;
-  --rel-i: #4b4278;
-  --rel-i-bg: #efedf8;
+  --rel-s: #1b574e;
+  --rel-s-bg: #ebf3f1;
+  --rel-a: #a42828;
+  --rel-a-bg: #fbeded;
+  --rel-j: #244a78;
+  --rel-j-bg: #ecf2f9;
+  --rel-m: #8c500a;
+  --rel-m-bg: #faf2e2;
+  --rel-i: #4a3f78;
+  --rel-i-bg: #f0eef7;
 
   /* 间距尺度 */
   --space-1: 4px;
@@ -85,22 +90,30 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
+  --space-10: 40px;
 
-  /* 圆角与阴影（克制、锐利、无装饰性模糊） */
+  /* 布局尺寸 */
+  --rail-width: 244px;
+  --shell-offset: 54px;
+
+  /* 圆角与克制阴影 */
   --radius: 8px;
-  --radius-sm: 5px;
-  --radius-xs: 3px;
-  --shadow-sm: 0 1px 2px rgba(23, 32, 51, 0.04);
-  --shadow: 0 1px 2px rgba(23, 32, 51, 0.05), 0 4px 12px rgba(23, 32, 51, 0.04);
-  --shadow-lg: 0 12px 32px rgba(23, 32, 51, 0.16);
-  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px rgba(30, 58, 95, 0.42);
+  --radius-sm: 6px;
+  --radius-xs: 4px;
+  --shadow-xs: 0 1px 2px rgba(27, 26, 23, 0.035);
+  --shadow-sm: 0 1px 2px rgba(27, 26, 23, 0.045), 0 4px 12px rgba(27, 26, 23, 0.03);
+  --shadow: 0 2px 6px rgba(27, 26, 23, 0.06), 0 10px 24px rgba(27, 26, 23, 0.05);
+  --shadow-lg: 0 12px 32px rgba(27, 26, 23, 0.14);
+  --focus-ring: 0 0 0 2px #fffefc, 0 0 0 4px rgba(27, 87, 78, 0.42);
 
-  /* 字体与字号 */
-  --font: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', 'Source Han Sans SC',
-    'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
-  --font-serif: 'Songti SC', 'Noto Serif CJK SC', 'SimSun', Georgia, serif;
-  --mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace;
+  /* 中文字体体系（Windows 与离线环境原生友好，无境外 CDN 依赖） */
+  --font: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', 'Hiragino Sans GB', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'STZhongsong', 'Songti SC',
+    'STSong', 'SimSun', Georgia, serif;
+  --mono: 'Cascadia Mono', 'SF Mono', Consolas, Menlo, monospace;
 
+  /* 字号层级（硬底线：常规界面文字 >= 14px，正文 16px，法律原文与指南 17–18px） */
   --text-caption: 14px;
   --text-ui: 15px;
   --text-body: 16px;
@@ -108,13 +121,15 @@
   --text-reading-lg: 18px;
   --text-h3: 18px;
   --text-h2: 20px;
-  --text-h1: 24px;
-  --text-display: 28px;
+  --text-h1: 26px;
+  --text-display: 30px;
+
+  /* 向后兼容别名 */
   --text-xs: 14px;
   --text-sm: 14px;
   --text-base: 16px;
   --text-md: 18px;
   --text-lg: 20px;
-  --text-xl: 24px;
-  --text-2xl: 28px;
+  --text-xl: 26px;
+  --text-2xl: 30px;
 }

@@ -105,7 +105,7 @@ onMounted(load)
     </template>
   </PageHeader>
 
-  <div class="row" style="margin-bottom: 14px">
+  <div class="task-filter-bar">
     <div class="tabs" style="margin: 0" role="group" aria-label="任务性质筛选">
       <button type="button" class="tab" :aria-pressed="filter === 'ALL'" :class="{ on: filter === 'ALL' }" @click="filter = 'ALL'">
         全部（{{ counts.all }}）
@@ -123,24 +123,31 @@ onMounted(load)
 
   <div v-if="loading" class="empty">加载中…</div>
   <div v-else-if="(!error || loaded) && filtered.length === 0" class="empty">暂无符合条件的任务。</div>
-  <div v-else-if="!error || loaded">
-    <article v-for="task in filtered" :key="task.id" class="card">
-      <div class="row">
-        <b style="font-size: 18px">{{ task.name }}</b>
-        <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
-        <span v-if="task.demoState" class="pill pill-off">{{ demoStateLabel(task.demoState) }}</span>
-        <span v-if="task.answerPublic" class="pill pill-demo">公开答案</span>
-        <span v-if="task.pendingReviews > 0" class="pill pill-err">待专家复核 {{ task.pendingReviews }}</span>
-        <span class="spacer"></span>
-        <router-link class="btn btn-primary sm" :to="primaryLink(task)">{{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}</router-link>
+  <div v-else-if="!error || loaded" class="task-ledger">
+    <article v-for="task in filtered" :key="task.id" class="task-entry">
+      <div class="task-entry-head">
+        <div class="task-entry-title">
+          <h2 class="task-name">{{ task.name }}</h2>
+          <div class="task-tags">
+            <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
+            <span v-if="task.demoState" class="task-meta-text">{{ demoStateLabel(task.demoState) }}</span>
+            <span v-if="task.answerPublic" class="task-meta-text">公开答案</span>
+            <span v-if="task.pendingReviews > 0" class="pill pill-err">待专家复核 {{ task.pendingReviews }}</span>
+          </div>
+        </div>
+        <router-link class="btn btn-primary sm" :to="primaryLink(task)">
+          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}
+        </router-link>
       </div>
 
-      <div class="row tight task-meta-row">
-        <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-          {{ stage.label }}
-        </span>
-        <span class="note">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}</span>
-        <span class="spacer"></span>
+      <div class="task-entry-meta">
+        <div class="task-stages">
+          <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
+            {{ stage.label }}
+          </span>
+          <span class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}</span>
+        </div>
+
         <div class="row tight task-secondary-actions">
           <router-link v-if="task.canAnnotate && task.myRole !== 'ANNOTATOR'" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
           <router-link v-if="task.canAdjudicate && task.myRole !== 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
@@ -161,11 +168,11 @@ onMounted(load)
         </div>
       </div>
 
-      <details class="task-details mt-sm">
+      <details class="task-details">
         <summary>文书信息与任务成员（{{ task.members.length }} 人）</summary>
         <p class="note mt-sm">{{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 指南 {{ task.guideVersionCode }} · 本人身份：{{ roleLabel(task.myRole) }}</p>
         <p class="note">裁判理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）</p>
-        <div class="table-wrap">
+        <div class="table-wrap mt-sm">
           <table class="tbl">
             <thead><tr><th>成员</th><th>账号</th><th>任务身份</th><th>状态</th></tr></thead>
             <tbody>
@@ -188,20 +195,106 @@ onMounted(load)
 </template>
 
 <style scoped>
-.task-meta-row {
-  margin: 12px 0 4px;
+.task-filter-bar {
+  margin-bottom: 18px;
+}
+
+.task-ledger {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.task-entry {
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.task-entry:last-child {
+  border-bottom: 0;
+}
+
+.task-entry-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.task-entry-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.task-name {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.task-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.task-meta-text {
+  font-size: 14px;
+  color: var(--ink-3);
+}
+
+.task-entry-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.task-stages {
+  display: flex;
+  align-items: center;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+}
+
+.task-sub-count {
+  font-size: 14px;
+  color: var(--ink-3);
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .task-details {
-  border-top: 1px solid var(--line);
+  margin-top: 12px;
   padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .task-details summary {
   cursor: pointer;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink-2);
-  min-height: 30px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-3);
+  min-height: 28px;
+}
+
+.task-details summary:hover {
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .task-entry {
+    padding: 16px;
+  }
 }
 </style>

@@ -159,13 +159,13 @@ onMounted(load)
       <div v-if="activities.length === 0" class="empty">暂无教学活动。</div>
       <div v-else class="grid-3">
         <router-link v-for="activity in activities" :key="activity.id" class="entry" :to="`/activities/${activity.id}`">
-          <span class="entry-badge" aria-hidden="true">{{ activity.myRole === 'TEACHER' ? '教' : '学' }}</span>
           <b>{{ activity.name }}</b>
           <em>{{ activity.documentTitle }}</em>
           <div class="row tight mt-sm">
-            <span class="pill pill-off">当前成员 {{ activity.memberCount }} 人</span>
-            <span class="pill pill-ok">累计已提交 {{ activity.submittedCount }} 人</span>
-            <span :class="activity.answerPublished ? 'pill pill-formal' : 'pill pill-demo'">
+            <span class="note">当前成员 {{ activity.memberCount }} 人 · 累计已提交 {{ activity.submittedCount }} 人</span>
+          </div>
+          <div class="mt-sm">
+            <span :class="activity.answerPublished ? 'chip chip-ok' : 'chip chip-half'">
               {{ activity.answerPublished ? `标准答案已发布${activity.answerVersion == null ? '' : ` v${activity.answerVersion}`}` : '待配置标准答案' }}
             </span>
           </div>

@@ -233,7 +233,7 @@ onMounted(loadAll)
   <template v-else-if="task">
     <PageHeader
       title="成果与导出"
-      :subtitle="`${task.name} · ${taskKindLabel(task.kind)} · 指南 ${task.guideVersionCode}。页面展示与 JSON/SVG 导出均源自服务端同一快照与投影规则，已失效版本不可作为当前成果导出。`"
+      :subtitle="`${task.name} · ${taskKindLabel(task.kind)} · 指南 ${task.guideVersionCode}`"
       :breadcrumbs="[{ label: '首页', to: '/' }, { label: '我的任务', to: '/tasks' }, { label: '成果与导出' }]"
     >
       <template #actions>
@@ -460,7 +460,10 @@ onMounted(loadAll)
                 @click="activeSegmentId = segment.segmentId"
               >
                 <td><b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b></td>
-                <td class="reading-evidence">{{ segment.quote }}<details class="technical-details"><summary>位置</summary>{{ segment.startCp }}–{{ segment.endCp }}（码点）</details></td>
+                <td class="reading-evidence">
+                  <span>{{ segment.quote }}</span>
+                  <details class="technical-details inline-pos"><summary>位置</summary>{{ segment.startCp }}–{{ segment.endCp }}（码点）</details>
+                </td>
                 <td><LabelBadge :code="labelBySegment.get(segment.segmentId)" /></td>
                 <td class="small">{{ elements.find((e) => e.segmentId === segment.segmentId)?.propositionText ?? '—' }}</td>
               </tr>
@@ -496,3 +499,16 @@ onMounted(loadAll)
     </div>
   </template>
 </template>
+
+<style scoped>
+.inline-pos {
+  display: inline-block;
+  margin-left: 10px;
+  font-family: var(--font);
+  vertical-align: baseline;
+}
+.inline-pos summary {
+  display: inline;
+  color: var(--ink-3);
+}
+</style>

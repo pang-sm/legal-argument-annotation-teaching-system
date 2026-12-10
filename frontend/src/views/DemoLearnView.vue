@@ -267,12 +267,12 @@ onMounted(load)
 .demo-selector { flex: 1 1 340px; min-width: 0; max-width: 100%; }
 .demo-selector > span { flex-shrink: 0; }
 .demo-selector select { width: 100%; max-width: 560px; min-width: 0; font-size: 16px; text-overflow: ellipsis; }
-.demo-summary { margin-top: 12px; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
+.demo-summary { margin-top: 10px; font-size: 15px; line-height: 1.75; color: var(--ink-2); overflow-wrap: anywhere; }
 .tseg { font: inherit; color: inherit; text-align: left; }
-.tseg:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-.text-frame { font-size: 17px; line-height: 1.9; }
-.step-chip { font-size: 15px; min-height: 42px; }
-.tbl td:nth-child(2) { font-size: 17px; line-height: 1.8; }
+.tseg:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.text-frame { font-family: var(--font-serif); font-size: var(--text-reading); line-height: 2; }
+.step-chip { font-size: 15px; min-height: 38px; }
+.tbl td:nth-child(2) { font-family: var(--font-serif); font-size: var(--text-reading); line-height: 1.85; }
 @media(max-width:640px) {
   .demo-selector { width: 100%; flex-basis: 100%; flex-direction: column; align-items: stretch; }
   .demo-selector select { max-width: 100%; }

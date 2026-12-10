@@ -114,7 +114,7 @@ onMounted(load)
 <template>
   <PageHeader
     title="指南版本"
-    subtitle="启用新版本只影响后续选择；已开始任务继续绑定原版本。导入失败或规则不完整时，上一有效版本保持不变。"
+    subtitle="启用新版本仅影响后续新建任务，已开始任务继续绑定原版本。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '指南版本' }]"
   >
     <template #actions>

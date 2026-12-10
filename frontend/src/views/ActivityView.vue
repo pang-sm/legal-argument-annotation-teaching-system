@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
@@ -19,6 +20,9 @@ const notes = ref<{ id: string; note_kind: string; content: string; created_at: 
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
+const summaryError = ref('')
+const notesError = ref('')
+const notesLoading = ref(false)
 
 const expected = ref<Record<string, string>>({})
 const relationKeys = ref('')
@@ -34,6 +38,8 @@ const labelCodes = computed(() => (ruleSet.value?.labels ?? []).map((label) => l
 async function loadAll() {
   loading.value = true
   error.value = ''
+  summaryError.value = ''
+  notesError.value = ''
   try {
     activity.value = await api.get<ActivityView>(`/activities/${activityId}`)
     ruleSet.value = await api.get<RuleSet>(`/guides/${activity.value.guideVersionId}`)
@@ -41,11 +47,7 @@ async function loadAll() {
       summary.value = await api.get<SummaryView>(`/activities/${activityId}/summary`)
       notes.value = await api.get(`/activities/${activityId}/notes`)
       if (activity.value.answerKeyId) {
-        try {
-          answerKey.value = await api.get<AnswerKeyView>(`/activities/${activityId}/answer-keys/current`)
-        } catch {
-          answerKey.value = null
-        }
+        answerKey.value = await api.get<AnswerKeyView>(`/activities/${activityId}/answer-keys/current`)
       } else {
         answerKey.value = null
       }
@@ -65,8 +67,10 @@ async function refreshSummary() {
   busy.value = true
   try {
     summary.value = await api.get<SummaryView>(`/activities/${activityId}/summary`)
+    summaryError.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    summaryError.value = errorMessage(e)
+    toastError(summaryError.value)
   } finally {
     busy.value = false
   }
@@ -141,6 +145,19 @@ async function publishAnswerKey() {
   }
 }
 
+async function refreshNotes() {
+  notesLoading.value = true
+  try {
+    notes.value = await api.get(`/activities/${activityId}/notes`)
+    notesError.value = ''
+  } catch (e) {
+    notesError.value = errorMessage(e)
+    toastError(notesError.value)
+  } finally {
+    notesLoading.value = false
+  }
+}
+
 async function addNote() {
   if (!noteContent.value.trim()) return
   busy.value = true
@@ -151,7 +168,7 @@ async function addNote() {
       sourceFeedbackIds: []
     })
     noteContent.value = ''
-    notes.value = await api.get(`/activities/${activityId}/notes`)
+    await refreshNotes()
     toastOk('已记录')
   } catch (e) {
     toastError(errorMessage(e))
@@ -165,7 +182,7 @@ onMounted(loadAll)
 
 <template>
   <div v-if="loading" class="empty">加载活动详情…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <template v-else-if="activity">
     <PageHeader
       :title="activity.name || '教学活动'"
@@ -247,6 +264,7 @@ onMounted(loadAll)
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="refreshSummary">刷新汇总</button>
         </div>
+        <LoadError :error="summaryError" :stale="!!summary" :loading="busy" @retry="refreshSummary" />
         <div v-if="!summary" class="empty">加载中…</div>
         <template v-else>
           <div class="table-wrap">
@@ -334,6 +352,8 @@ onMounted(loadAll)
           <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" placeholder="记录教学中的典型分歧与处理建议" />
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
         </div>
+        <LoadError :error="notesError" stale :loading="notesLoading" @retry="refreshNotes" />
+        <div v-if="notesLoading" class="note">刷新教学记录…</div>
         <div v-if="notes.length" class="mt">
           <div v-for="note in notes" :key="note.id" class="adj-line">
             <span :class="note.note_kind === 'DIFFICULT_ITEM' ? 'pill pill-demo' : 'pill pill-formal'">

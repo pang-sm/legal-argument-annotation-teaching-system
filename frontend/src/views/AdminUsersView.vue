@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { AdminUser, RoleApplication } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
@@ -11,6 +12,8 @@ const roles = ['ADMIN', 'CREATOR', 'ANNOTATOR', 'ADJUDICATOR', 'TEACHER', 'STUDE
 const users = ref<AdminUser[]>([])
 const applications = ref<RoleApplication[]>([])
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const busy = ref(false)
 
 const createForm = ref({ loginName: '', displayName: '', password: '', roles: [] as string[] })
@@ -22,10 +25,15 @@ const pending = computed(() => applications.value.filter((application) => applic
 async function load() {
   loading.value = true
   try {
-    users.value = await api.get<AdminUser[]>('/admin/users')
-    applications.value = await api.get<RoleApplication[]>('/admin/role-applications')
+    const loadedUsers = await api.get<AdminUser[]>('/admin/users')
+    const loadedApplications = await api.get<RoleApplication[]>('/admin/role-applications')
+    users.value = loadedUsers
+    applications.value = loadedApplications
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -118,8 +126,10 @@ onMounted(load)
     </template>
   </PageHeader>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载中…</div>
-  <template v-else>
+  <template v-else-if="!error || loaded">
     <section class="card">
       <div class="card-head">
         <h2>待审批角色申请</h2>
@@ -138,8 +148,8 @@ onMounted(load)
               <td class="note">{{ formatDate(application.createdAt) }}</td>
               <td>
                 <div class="row tight">
-                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy" @click="decide(application, 'APPROVE')">批准</button>
-                  <button type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="decide(application, 'REJECT')">拒绝</button>
+                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="decide(application, 'APPROVE')">批准</button>
+                  <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="decide(application, 'REJECT')">拒绝</button>
                 </div>
               </td>
             </tr>
@@ -161,7 +171,7 @@ onMounted(load)
           </select>
         </label>
       </div>
-      <button type="button" class="btn btn-primary sm" :disabled="busy" @click="createUser">创建账号</button>
+      <button type="button" class="btn btn-primary sm" :disabled="busy || loading || !!error" @click="createUser">创建账号</button>
     </section>
 
     <section class="card">
@@ -190,7 +200,7 @@ onMounted(load)
                     <input
                       type="checkbox"
                       :checked="user.roles.includes(role)"
-                      :disabled="busy"
+                      :disabled="busy || loading || !!error"
                       @change="changeRoles(user, role, ($event.target as HTMLInputElement).checked)"
                     />
                     {{ role }}
@@ -203,16 +213,16 @@ onMounted(load)
                     type="button"
                     class="btn-mini"
                     :class="user.status === 'ACTIVE' ? 'btn-mini-danger' : 'btn-mini-ok'"
-                    :disabled="busy"
+                    :disabled="busy || loading || !!error"
                     @click="toggleStatus(user)"
                   >
                     {{ user.status === 'ACTIVE' ? '停用' : '启用' }}
                   </button>
-                  <button type="button" class="btn-mini" :disabled="busy" @click="resetTarget = user.id">重置口令</button>
+                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user.id">重置口令</button>
                 </div>
                 <div v-if="resetTarget === user.id" class="row tight mt-sm">
                   <input v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
-                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy" @click="doReset">确认</button>
+                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="doReset">确认</button>
                   <button type="button" class="btn-mini" @click="resetTarget = null">取消</button>
                 </div>
               </td>

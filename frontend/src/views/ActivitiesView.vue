@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 
@@ -20,6 +21,11 @@ const activities = ref<ActivityView[]>([])
 const samples = ref<TaskView[]>([])
 const students = ref<DirectoryUser[]>([])
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
+const planLoading = ref(false)
+const planError = ref('')
+let planRequest = 0
 const busy = ref(false)
 
 const form = ref({
@@ -34,27 +40,40 @@ const selectedSample = computed(() => samples.value.find((sample) => sample.id =
 async function load() {
   loading.value = true
   try {
-    activities.value = await api.get<ActivityView[]>('/activities')
+    const loadedActivities = await api.get<ActivityView[]>('/activities')
+    let loadedSamples = samples.value
+    let loadedStudents = students.value
     if (hasRole('TEACHER')) {
-      samples.value = await api.get<TaskView[]>('/demo-samples')
-      students.value = await api.get<DirectoryUser[]>('/directory/users?role=STUDENT')
+      loadedSamples = await api.get<TaskView[]>('/demo-samples')
+      loadedStudents = await api.get<DirectoryUser[]>('/directory/users?role=STUDENT')
     }
+    activities.value = loadedActivities
+    samples.value = loadedSamples
+    students.value = loadedStudents
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
 }
 
 async function loadPlan() {
+  const request = ++planRequest
   plan.value = []
+  planError.value = ''
+  planLoading.value = false
   if (!form.value.demoTaskId) return
   const sample = selectedSample.value
   if (!sample) return
+  planLoading.value = true
   try {
     const segments = await api.get<{ segmentId: string; ordinal: number; startCp: number; endCp: number; quote: string }[]>(
       `/tasks/${sample.id}/unified-segments`
     )
+    if (request !== planRequest) return
     plan.value = segments.map((segment) => ({
       key: `S${segment.ordinal}`,
       startCp: segment.startCp,
@@ -68,7 +87,11 @@ async function loadPlan() {
       toastWarn('该示范任务尚无统一切割，不能用于建课')
     }
   } catch (e) {
-    toastError(errorMessage(e))
+    if (request !== planRequest) return
+    planError.value = errorMessage(e)
+    toastError(planError.value)
+  } finally {
+    if (request === planRequest) planLoading.value = false
   }
 }
 
@@ -119,8 +142,10 @@ onMounted(load)
     </template>
   </PageHeader>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载教学活动…</div>
-  <template v-else>
+  <template v-else-if="!error || loaded">
     <section class="section-block">
       <div class="section-title-bar">
         <h2>{{ hasRole('TEACHER') ? '我管理的教学活动' : '我参与的教学活动' }}</h2>
@@ -165,7 +190,9 @@ onMounted(load)
         </label>
       </div>
 
-      <div v-if="plan.length" class="mt">
+      <LoadError :error="planError" :loading="planLoading" @retry="loadPlan" />
+      <div v-if="planLoading" class="empty">加载片段计划…</div>
+      <div v-else-if="plan.length" class="mt">
         <h4>片段计划预览（来自示范任务的统一切割，共 {{ plan.length }} 段）</h4>
         <div class="seg-list" style="max-height: 200px">
           <div v-for="segment in plan" :key="segment.key" class="seg-item">
@@ -196,7 +223,7 @@ onMounted(load)
       </div>
 
       <div class="row mt">
-        <button type="button" class="btn btn-primary" :disabled="busy || !plan.length" @click="createActivity">创建活动</button>
+        <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error || planLoading || !!planError || !plan.length" @click="createActivity">创建活动</button>
         <span class="note">已选 {{ form.memberIds.length }} 名学生</span>
       </div>
     </section>

@@ -50,6 +50,7 @@ const selectedDefinition = ref('')
 const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
 const metricEvidence = ref('两名标注员独立切割边界比对')
+let pendingUnified: { fingerprint: string; body: Record<string, unknown> } | null = null
 
 const reviewQuestion = ref('')
 const reviewTarget = ref('')
@@ -251,13 +252,18 @@ async function confirmUnified() {
   }
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/unified-segmentations`, {
+    const content = {
       proposalIds: selectedProposals.value,
       spans: unifiedSpans.value,
-      metricId: metricRecord.value?.id ?? crypto.randomUUID(),
-      reason: reasonInput.value || '按一致切割、不一致择一、遗漏补充、错误纠正四项原则确定',
-      operationId: crypto.randomUUID()
-    })
+      metricId: metricRecord.value?.id ?? null,
+      reason: reasonInput.value || '按一致切割、不一致择一、遗漏补充、错误纠正四项原则确定'
+    }
+    const fingerprint = JSON.stringify(content)
+    if (!pendingUnified || pendingUnified.fingerprint !== fingerprint) {
+      pendingUnified = { fingerprint, body: { ...JSON.parse(fingerprint), operationId: crypto.randomUUID() } }
+    }
+    await api.post(`/tasks/${taskId}/unified-segmentations`, pendingUnified.body)
+    pendingUnified = null
     toastOk('统一切割已确认，标注员可以开始标注')
     await loadAll()
     tab.value = 'element'
@@ -268,9 +274,21 @@ async function confirmUnified() {
   }
 }
 
-async function reloadDraft() {
-  draft.value = await api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`)
-  reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+async function reloadDraft(structureChanged = false) {
+  // A successful edit has already invalidated the old final on the server. Clear it
+  // before refreshing so even a failed follow-up read cannot advertise it as current.
+  if (structureChanged && task.value) {
+    task.value = { ...task.value, currentFinalId: null, finalExists: false }
+    if (draft.value) draft.value = { ...draft.value, graphConfirmed: false }
+  }
+  const [nextTask, nextDraft, nextReviews] = await Promise.all([
+    api.get<TaskView>(`/tasks/${taskId}`),
+    api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`),
+    api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+  ])
+  task.value = nextTask
+  draft.value = nextDraft
+  reviews.value = nextReviews
 }
 
 async function decide(body: Record<string, unknown>, success: string) {
@@ -278,7 +296,7 @@ async function decide(body: Record<string, unknown>, success: string) {
   busy.value = true
   try {
     await api.post(`/tasks/${taskId}/decisions`, { ...body, expectedRevision: draft.value.revision })
-    await reloadDraft()
+    await reloadDraft(true)
     toastOk(success)
   } catch (e) {
     toastError(errorMessage(e))
@@ -336,7 +354,7 @@ async function revoke(decisionId: string) {
       reason: reasonInput.value || '撤销原裁定并重新核对',
       expectedRevision: draft.value.revision
     })
-    await reloadDraft()
+    await reloadDraft(true)
     toastOk('已追加撤销记录，历史决定保留')
   } catch (e) {
     toastError(errorMessage(e))
@@ -350,7 +368,9 @@ async function confirmGraph() {
   busy.value = true
   try {
     await api.post(`/tasks/${taskId}/graph-confirmation`, {
-      reason: reasonInput.value || '已核对节点、符号、连线与表达式一致性'
+      reason: reasonInput.value || '已核对节点、符号、连线与表达式一致性',
+      expectedRevision: draft.value.revision,
+      expectedSegVersionId: draft.value.segVersionId
     })
     await reloadDraft()
     toastOk('论证图已确认复核')

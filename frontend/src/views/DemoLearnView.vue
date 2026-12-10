@@ -5,6 +5,8 @@ import type { GraphView, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
+import { hasRole } from '@/stores/session'
 import { toastError } from '@/stores/toast'
 import { taskKindLabel } from '@/utils/task'
 
@@ -74,6 +76,7 @@ async function select(sample: TaskView) {
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     samples.value = await api.get<TaskView[]>('/demo-samples')
     if (samples.value.length > 0) {
@@ -95,10 +98,17 @@ onMounted(load)
     title="DEMO 示范学习"
     subtitle="DEMO 示范允许单人准备，但须经指定审核人人工审核后发布。本页仅展示已发布示范的最终结果，演示学习与学生独立试标严格分离。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: 'DEMO 示范学习' }]"
-  />
+  >
+    <template #actions>
+      <router-link v-if="hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')" class="btn btn-ghost sm" to="/activities">前往教学活动与独立试标</router-link>
+    </template>
+  </PageHeader>
+  <div v-if="!hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')" class="alert alert-info">
+    教学活动需要相应角色与活动成员资格。可前往<router-link to="/">首页申请学生或标注员角色</router-link>，教师角色请联系管理员；审批后由教师加入教学活动。
+  </div>
 
   <div v-if="loading" class="empty">加载示范案例…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <LoadError v-else-if="error" :error="error" @retry="load" />
   <div v-else-if="samples.length === 0" class="empty">
     暂无已发布的 DEMO 示范。任务创建者可创建 DEMO 任务，由指定审核人审核后发布。
   </div>
@@ -133,7 +143,7 @@ onMounted(load)
     </div>
 
     <div v-if="sampleLoading" class="empty">正在加载所选示范…</div>
-    <div v-else-if="sampleError" class="alert alert-error" role="alert">{{ sampleError }}</div>
+    <LoadError v-else-if="sampleError" :error="sampleError" @retry="selected && select(selected)" />
     <section v-else class="card">
       <!-- 步骤 1：原文与切割 -->
       <template v-if="step === 0">
@@ -252,7 +262,7 @@ onMounted(load)
       <button type="button" class="btn btn-ghost sm" :disabled="step === 0" @click="step--">上一步</button>
       <button type="button" class="btn btn-primary sm" :disabled="step === steps.length - 1" @click="step++">下一步</button>
       <span class="spacer"></span>
-      <router-link v-if="selected" class="btn btn-ghost sm" to="/activities">前往教学活动与独立试标</router-link>
+      <router-link v-if="hasRole('TEACHER', 'STUDENT', 'ANNOTATOR')" class="btn btn-ghost sm" to="/activities">前往教学活动与独立试标</router-link>
     </div>
   </template>
 </template>

@@ -5,6 +5,7 @@ import com.nju.lawarg.common.ErrorCodes;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.argument.application.RelationValidator;
 import com.nju.lawarg.argument.application.ValidationResult;
+import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
@@ -84,10 +85,11 @@ public class TeachingService {
     private final TeachingRepository repository;
     private final RelationValidator validator;
     private final AnswerComparator comparator;
+    private final ReceiptRepository receipts;
 
     public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users,
                            ScopeReadPort scopes, GuideService guides, TeachingRepository repository,
-                           RelationValidator validator, AnswerComparator comparator) {
+                           RelationValidator validator, AnswerComparator comparator, ReceiptRepository receipts) {
         this.auth = auth;
         this.users = users;
         this.scopes = scopes;
@@ -95,6 +97,7 @@ public class TeachingService {
         this.repository = repository;
         this.validator = validator;
         this.comparator = comparator;
+        this.receipts = receipts;
     }
 
     // ------------------------------------------------------------ 活动
@@ -131,7 +134,7 @@ public class TeachingService {
             repository.activitiesByTeacher(user.userId()).forEach(a -> ids.add(a.id()));
         }
         repository.activitiesForLearner(user.userId()).forEach(a -> {
-            if (!ids.contains(a.id())) {
+            if (hasLearningEligibility(a.id(), user) && !ids.contains(a.id())) {
                 ids.add(a.id());
             }
         });
@@ -142,8 +145,8 @@ public class TeachingService {
         CurrentUser user = auth.requireAuthenticated();
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        boolean isTeacher = activity.teacherId().equals(user.userId());
-        boolean isMember = repository.activeMember(activityId, user.userId()).isPresent();
+        boolean isTeacher = activity.teacherId().equals(user.userId()) && user.roles().contains("TEACHER");
+        boolean isMember = hasLearningEligibility(activityId, user);
         if (!isTeacher && !isMember) {
             throw ApiException.notFound("教学活动不存在");
         }
@@ -354,11 +357,23 @@ public class TeachingService {
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         var attempt = repository.lockAttempt(activityId, user.userId())
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ATTEMPT, "尚未保存试标草稿"));
+        if (operationId == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "提交必须携带 operationId");
+        }
+        String requestHash = Hashes.sha256("TEACHING_SUBMIT:" + revision);
+        var existing = receipts.find(user.userId(), "TEACHING", activityId, operationId);
+        if (!existing.isEmpty()) {
+            var receipt = existing.get(0);
+            if (!requestHash.equals(receipt.requestHash())) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的试标提交请求");
+            }
+            return Json.read(receipt.responseBody(), Map.class);
+        }
         if (attempt.revision() != revision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "试标草稿已更新", attempt.revision());
         }
         if ("SUBMITTED".equals(attempt.state())) {
-            return Map.of("attemptId", attempt.id().toString(), "state", "SUBMITTED");
+            throw ApiException.conflict(ErrorCodes.ATTEMPT_SUBMITTED, "已提交的试标不能使用新操作编号重复提交");
         }
         TeachingAttemptPayload payload = Json.read(attempt.payload(), TeachingAttemptPayload.class);
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
@@ -388,7 +403,10 @@ public class TeachingService {
                         item.guideRef());
             }
         }
-        return Map.of("snapshotId", snapshotId.toString(), "state", "SUBMITTED", "contentHash", hash);
+        Map<String, Object> result = Map.of("snapshotId", snapshotId.toString(), "state", "SUBMITTED", "contentHash", hash);
+        receipts.insert(user.userId(), "TEACHING", activityId, operationId, requestHash, snapshotId,
+                "TRAINING_SNAPSHOT", Json.write(result));
+        return result;
     }
 
     // ------------------------------------------------------------ 反馈与汇总
@@ -558,19 +576,20 @@ public class TeachingService {
         CurrentUser user = auth.requireAuthenticated();
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        if (activity.teacherId().equals(user.userId())) {
-            auth.requireRole(com.nju.lawarg.identity.domain.RoleCode.TEACHER);
+        if (activity.teacherId().equals(user.userId()) && user.roles().contains("TEACHER")) {
             return user;
         }
-        var member = repository.activeMember(activityId, user.userId());
-        if (member.isEmpty()) {
-            throw ApiException.forbidden("不是该教学活动的成员");
-        }
-        if (("STUDENT".equals(member.get().eligibility()) && !user.roles().contains("STUDENT"))
-                || ("TRAINED_ANNOTATOR".equals(member.get().eligibility()) && !user.roles().contains("ANNOTATOR"))) {
+        if (!hasLearningEligibility(activityId, user)) {
             throw ApiException.forbidden("当前账号已不具备该活动所需学习角色");
         }
         return user;
+    }
+
+    private boolean hasLearningEligibility(UUID activityId, CurrentUser user) {
+        return repository.activeMember(activityId, user.userId()).map(member ->
+                ("STUDENT".equals(member.eligibility()) && user.roles().contains("STUDENT"))
+                        || ("TRAINED_ANNOTATOR".equals(member.eligibility()) && user.roles().contains("ANNOTATOR")))
+                .orElse(false);
     }
 
     private TeachingRepository.ActivityRow requireTeacherOwns(UUID activityId) {

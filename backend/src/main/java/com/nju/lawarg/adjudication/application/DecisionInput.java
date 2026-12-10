@@ -15,5 +15,13 @@ public record DecisionInput(
         String reason,
         UUID previousDecisionId,
         Long expectedRevision,
-        UUID operationId) {
+        UUID operationId,
+        UUID expectedSegVersionId) {
+
+    public DecisionInput(String targetKind, String targetKey, UUID sourceSnapshotId, String sourceItemId,
+                         JsonNode newValue, String action, String reason, UUID previousDecisionId,
+                         Long expectedRevision, UUID operationId) {
+        this(targetKind, targetKey, sourceSnapshotId, sourceItemId, newValue, action, reason,
+                previousDecisionId, expectedRevision, operationId, null);
+    }
 }

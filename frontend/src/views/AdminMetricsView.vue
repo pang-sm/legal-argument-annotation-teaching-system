@@ -3,20 +3,26 @@ import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { MetricDefinition } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import StatusBanner from '@/components/StatusBanner.vue'
 import { toastError, toastOk } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
 const definitions = ref<MetricDefinition[]>([])
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const busy = ref(false)
 
 async function load() {
   loading.value = true
   try {
     definitions.value = await api.get<MetricDefinition[]>('/admin/metric-definitions')
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -44,14 +50,18 @@ onMounted(load)
     title="一致性口径"
     subtitle="指南要求双人切割一致性“超过 80%”，但正式计算口径仍为待确认项（TBD-01）。系统只登记可版本化的指标定义；未经确认的 PROPOSED 口径不能用于正式统一确认。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '一致性口径' }]"
-  />
+  >
+    <template #actions><button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button></template>
+  </PageHeader>
 
   <StatusBanner kind="info" title="正式统一确认门槛">
     必须同时满足：指标口径处于 CONFIRMED（已确认）状态 + 指标记录绑定本次实际提案 + 计算值严格大于 0.80（正好 0.80 不通过）。
   </StatusBanner>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载中…</div>
-  <section v-else class="card">
+  <section v-else-if="!error || loaded" class="card">
     <div class="card-head">
       <h2>指标定义</h2>
       <span class="spacer"></span>
@@ -81,7 +91,7 @@ onMounted(load)
                 v-if="definition.state !== 'CONFIRMED'"
                 type="button"
                 class="btn-mini btn-mini-warn"
-                :disabled="busy"
+                :disabled="busy || loading || !!error"
                 @click="confirmDefinition(definition)"
               >
                 确认口径

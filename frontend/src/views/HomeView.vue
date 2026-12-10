@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { RoleApplication, TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
 import { toastError, toastOk } from '@/stores/toast'
 import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
@@ -10,6 +11,8 @@ import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskSt
 const tasks = ref<TaskView[]>([])
 const applications = ref<RoleApplication[]>([])
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const applyRole = ref<'STUDENT' | 'ANNOTATOR'>('STUDENT')
 const applyReason = ref('')
 const applying = ref(false)
@@ -110,10 +113,15 @@ function taskEntryLink(task: TaskView): string {
 async function load() {
   loading.value = true
   try {
-    tasks.value = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR') ? await api.get<TaskView[]>('/tasks') : []
-    applications.value = await api.get<RoleApplication[]>('/role-applications/me')
+    const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR') ? await api.get<TaskView[]>('/tasks') : []
+    const loadedApplications = await api.get<RoleApplication[]>('/role-applications/me')
+    tasks.value = loadedTasks
+    applications.value = loadedApplications
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -125,7 +133,7 @@ async function submitApplication() {
     await api.post('/role-applications', { requestedRole: applyRole.value, reason: applyReason.value })
     toastOk('申请已提交，等待管理员审批')
     applyReason.value = ''
-    applications.value = await api.get<RoleApplication[]>('/role-applications/me')
+    await load()
   } catch (e) {
     toastError(errorMessage(e))
   } finally {
@@ -153,6 +161,8 @@ onMounted(load)
     </template>
   </PageHeader>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div class="home-layout">
     <!-- 主栏：待处理事项与我的任务 -->
     <div>
@@ -163,6 +173,7 @@ onMounted(load)
           <span class="note">依据当前账号权限与真实任务状态生成</span>
         </div>
         <div v-if="loading" class="empty">加载中…</div>
+        <div v-else-if="error && !loaded" class="note">待处理事项未能加载。</div>
         <div v-else-if="todo.length === 0" class="empty">
           当前没有待处理的标注或裁定事项。
           <template v-if="hasRole('TEACHER', 'STUDENT') && !hasRole('ANNOTATOR', 'ADJUDICATOR')">
@@ -187,6 +198,7 @@ onMounted(load)
           <router-link class="btn btn-ghost sm" to="/tasks">查看全部</router-link>
         </div>
         <div v-if="loading" class="empty">加载中…</div>
+        <div v-else-if="error && !loaded" class="note">任务未能加载。</div>
         <div v-else-if="tasks.length === 0" class="empty">
           暂无任务。任务创建者可在「文书与任务」中导入文书并创建正式任务或示范任务。
         </div>

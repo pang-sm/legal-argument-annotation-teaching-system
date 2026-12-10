@@ -5,8 +5,10 @@ import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AttemptView, FeedbackView, RuleSet } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { cpLength } from '@/utils/codepoints'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 
 const route = useRoute()
 const activityId = String(route.params.id)
@@ -24,6 +26,11 @@ const dirty = ref(false)
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
+const pendingSubmit = ref<{ revision: number; operationId: string } | null>(null)
+const submitUncertain = ref(false)
+const submitError = ref('')
+
+useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && relationMembers.value.length > 0) || submitUncertain.value))
 
 const submitted = computed(() => attempt.value?.submitted ?? false)
 const score = computed(() => {
@@ -54,6 +61,9 @@ async function loadAll() {
       feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${attempt.value.snapshotId}/feedback`)
     }
     dirty.value = false
+    pendingSubmit.value = null
+    submitUncertain.value = false
+    submitError.value = ''
   } catch (e) {
     error.value = errorMessage(e)
     toastError(error.value)
@@ -63,7 +73,7 @@ async function loadAll() {
 }
 
 function setLabel(segmentKey: string, code: string) {
-  if (submitted.value || busy.value) return
+  if (submitted.value || busy.value || submitUncertain.value) return
   if (!code) {
     delete labels.value[segmentKey]
   } else {
@@ -73,7 +83,7 @@ function setLabel(segmentKey: string, code: string) {
 }
 
 function toggleMember(segmentKey: string) {
-  if (submitted.value || busy.value) return
+  if (submitted.value || busy.value || submitUncertain.value) return
   const index = relationMembers.value.indexOf(segmentKey)
   if (index >= 0) {
     relationMembers.value.splice(index, 1)
@@ -83,7 +93,7 @@ function toggleMember(segmentKey: string) {
 }
 
 function addRelation() {
-  if (submitted.value || busy.value) return
+  if (submitted.value || busy.value || submitUncertain.value) return
   if (['S', 'A', 'M'].includes(relationKind.value) && relationMembers.value.length !== 2) {
     toastWarn(`${relationKind.value} 关系恰好需要两个参数`)
     return
@@ -105,7 +115,7 @@ function addRelation() {
 }
 
 function removeRelation(id: string) {
-  if (submitted.value || busy.value) return
+  if (submitted.value || busy.value || submitUncertain.value) return
   relations.value = relations.value.filter((relation) => relation.id !== id)
   roots.value = roots.value.filter((root) => root !== id)
   dirty.value = true
@@ -122,17 +132,20 @@ function payload() {
 }
 
 async function save() {
-  if (!attempt.value) return
+  if (!attempt.value || submitted.value || busy.value || submitUncertain.value) return
+  const sentPayload = JSON.stringify(payload())
   busy.value = true
   try {
     const revision = Number(attempt.value.revision)
     const saved = await api.put<AttemptView>(
       `/activities/${activityId}/attempts/me`,
-      { payload: payload(), expectedRevision: revision },
+      { payload: JSON.parse(sentPayload), expectedRevision: revision },
       revision
     )
     attempt.value = saved
-    dirty.value = false
+    dirty.value = JSON.stringify(payload()) !== sentPayload
+    pendingSubmit.value = null
+    submitError.value = ''
     toastOk(`试标草稿已保存（修订号 ${saved.revision}）`)
   } catch (e) {
     toastError(errorMessage(e))
@@ -148,16 +161,43 @@ async function submit() {
     return
   }
   if (!window.confirm('确认提交本次独立试标？提交后将生成快照并显示反馈；取消会保留当前草稿。')) return
+  pendingSubmit.value ??= { revision: Number(attempt.value.revision), operationId: crypto.randomUUID() }
+  const previouslyUncertain = submitUncertain.value
   busy.value = true
+  submitError.value = ''
   try {
-    await api.post(`/activities/${activityId}/attempts/submit`, {
-      revision: Number(attempt.value.revision),
-      operationId: crypto.randomUUID()
-    })
+    await api.post(`/activities/${activityId}/attempts/submit`, { ...pendingSubmit.value })
     toastOk('试标已提交')
     await loadAll()
   } catch (e) {
-    toastError(errorMessage(e))
+    submitError.value = errorMessage(e)
+    toastError(submitError.value)
+    const status = (e as { status?: number } | null)?.status
+    const rejected = Boolean(status && status >= 400 && status < 500 && status !== 408 && status !== 429)
+    // 本次请求被明确拒绝，也不能证明更早失联的请求没有提交。
+    submitUncertain.value = previouslyUncertain || !rejected
+    try {
+      const current = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
+      if (current.submitted) {
+        submitUncertain.value = false
+        attempt.value = current
+        pendingSubmit.value = null
+        if (current.snapshotId) {
+          try {
+            feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${current.snapshotId}/feedback`)
+          } catch (feedbackError) {
+            error.value = errorMessage(feedbackError)
+          }
+        }
+      } else if (Number(current.revision) !== pendingSubmit.value?.revision) {
+        pendingSubmit.value = null
+        submitUncertain.value = false
+        error.value = '草稿修订已变化，请重新加载并核对后提交。'
+      }
+      // 网络失败时 DRAFT 也可能仍有在途提交，继续保留原键与编辑锁。
+    } catch {
+      // 结果仍未知：保留原修订及操作键，只允许查询结果或原键重试。
+    }
   } finally {
     busy.value = false
   }
@@ -168,7 +208,7 @@ onMounted(loadAll)
 
 <template>
   <div v-if="loading" class="empty">加载独立试标…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <template v-else-if="activity && attempt">
     <PageHeader
       :title="`独立试标 · ${activity.name}`"
@@ -184,10 +224,17 @@ onMounted(loadAll)
         <span v-if="submitted" class="pill pill-ok">已提交</span>
         <span v-else-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
-        <button v-if="!submitted" type="button" class="btn btn-ghost sm" :disabled="busy" @click="save">保存草稿</button>
+        <button v-if="!submitted" type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
         <button v-if="!submitted" type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
       </template>
     </PageHeader>
+
+    <div v-if="submitError && !submitUncertain && !submitted" class="alert alert-error" role="alert">
+      提交未完成：{{ submitError }}。请修正后保存，或再次确认提交。
+    </div>
+    <div v-if="submitUncertain" class="alert alert-warn" role="alert">
+      提交结果待确认：服务端可能已完成本次提交。暂时锁定编辑与保存；请点击「确认提交」使用原操作键重试，不会创建另一份提交。
+    </div>
 
     <div v-if="submitted" class="alert alert-ok">
       已提交。评价仅覆盖该活动实际配置的可比项目：<b>{{ score ?? '无可比较项目' }}</b>。未配置题目不计入分母，也不生成百分制总分。
@@ -225,7 +272,7 @@ onMounted(loadAll)
             class="btn-mini mt-sm"
             :aria-label="`${segment.key} 要素类型`"
             :value="labels[segment.key] ?? ''"
-            :disabled="submitted || busy"
+            :disabled="submitted || busy || submitUncertain"
             @change="setLabel(segment.key, ($event.target as HTMLSelectElement).value)"
           >
             <option value="">未标注</option>
@@ -248,7 +295,7 @@ onMounted(loadAll)
               type="button"
               class="kind-btn"
               :class="[`kind-${kind}`, { on: relationKind === kind }]"
-              :disabled="busy"
+              :disabled="busy || submitUncertain"
               @click="relationKind = kind"
             >
               <b>{{ kind }}</b>
@@ -262,14 +309,14 @@ onMounted(loadAll)
               type="button"
               class="btn-mini"
               :class="{ on: relationMembers.includes(segment.key) }"
-              :disabled="busy"
+              :disabled="busy || submitUncertain"
               @click="toggleMember(segment.key)"
             >
               {{ segment.key }}
             </button>
           </div>
           <div class="row mt-sm">
-            <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length < 2" @click="addRelation">添加关系</button>
+            <button type="button" class="btn btn-primary sm" :disabled="busy || submitUncertain || relationMembers.length < 2" @click="addRelation">添加关系</button>
             <span class="note">S/A/M 恰好需两个有序参数，J/I 至少两个成员</span>
           </div>
         </div>
@@ -281,13 +328,13 @@ onMounted(loadAll)
               <span class="rel-badge" :class="`rel-${relation.kind}`">{{ relation.kind }}</span>
               <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey).join(' , ') }}</span>
               <span class="spacer"></span>
-              <button v-if="!submitted" type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="removeRelation(relation.id)">删除</button>
+              <button v-if="!submitted" type="button" class="btn-mini btn-mini-danger" :disabled="busy || submitUncertain" @click="removeRelation(relation.id)">删除</button>
             </div>
           </div>
         </div>
 
         <div v-if="!submitted" class="row mt">
-          <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="save">保存草稿</button>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
           <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
           <span class="note">提交前请先保存；取消确认仅保留当前草稿。</span>
         </div>

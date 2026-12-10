@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { CaseMetadata, GuideVersion, ImportResult, TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { sliceCp } from '@/utils/codepoints'
 
@@ -33,6 +34,12 @@ const scopeId = ref<string | null>(null)
 // 确认只对应一组具体边界，后续编辑必须重新确认。
 watch([scopeStart, scopeEnd], () => { scopeId.value = null })
 
+const documentsLoading = ref(true)
+const documentsLoaded = ref(false)
+const documentsError = ref('')
+const optionsLoading = ref(true)
+const optionsLoaded = ref(false)
+const optionsError = ref('')
 const guideVersions = ref<GuideVersion[]>([])
 const annotators = ref<DirectoryUser[]>([])
 const adjudicators = ref<DirectoryUser[]>([])
@@ -54,6 +61,7 @@ const reasonPreview = computed(() => {
 const canFormal = computed(() => imported.value !== null && !imported.value.answerPublic)
 
 const canCreate = computed(() => {
+  if (optionsLoading.value || optionsError.value) return false
   if (!scopeId.value || !taskForm.guideVersionId || !taskForm.adjudicatorId) return false
   if (taskForm.kind === 'FORMAL') {
     return taskForm.annotatorIds.length >= 2 && !taskForm.annotatorIds.includes(taskForm.adjudicatorId)
@@ -148,25 +156,40 @@ async function createTask() {
 }
 
 async function loadDocuments() {
+  documentsLoading.value = true
   try {
     const data = await api.get<{ items: { id: string; title: string; documentType: string; answerPublic: boolean }[] }>(
       '/documents/mine'
     )
     myDocuments.value = data.items
-  } catch {
-    myDocuments.value = []
+    documentsLoaded.value = true
+    documentsError.value = ''
+  } catch (e) {
+    documentsError.value = errorMessage(e)
+    toastError(documentsError.value)
+  } finally {
+    documentsLoading.value = false
   }
 }
 
 async function loadOptions() {
+  optionsLoading.value = true
   try {
-    guideVersions.value = await api.get<GuideVersion[]>('/guides')
-    const active = guideVersions.value.find((v) => v.state === 'ACTIVE')
-    taskForm.guideVersionId = active?.id ?? guideVersions.value[0]?.id ?? ''
-    annotators.value = await api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
-    adjudicators.value = await api.get<DirectoryUser[]>('/directory/users?role=ADJUDICATOR')
+    const guides = await api.get<GuideVersion[]>('/guides')
+    const active = guides.find((v) => v.state === 'ACTIVE')
+    const loadedAnnotators = await api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
+    const loadedAdjudicators = await api.get<DirectoryUser[]>('/directory/users?role=ADJUDICATOR')
+    guideVersions.value = guides
+    annotators.value = loadedAnnotators
+    adjudicators.value = loadedAdjudicators
+    if (!taskForm.guideVersionId) taskForm.guideVersionId = active?.id ?? guides[0]?.id ?? ''
+    optionsLoaded.value = true
+    optionsError.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    optionsError.value = errorMessage(e)
+    toastError(optionsError.value)
+  } finally {
+    optionsLoading.value = false
   }
 }
 
@@ -218,6 +241,9 @@ onMounted(async () => {
       <span>分配成员并创建任务</span>
     </div>
   </div>
+
+  <LoadError :error="optionsError" :stale="optionsLoaded" :loading="optionsLoading" @retry="loadOptions" />
+  <div v-if="optionsLoading" class="empty">加载指南与任务成员选项…</div>
 
   <div class="grid-2">
     <div class="card">
@@ -429,8 +455,10 @@ onMounted(async () => {
       <span class="note">共 {{ myDocuments.length }} 份（仅本人可见）</span>
     </div>
     <div class="card-body">
-      <div v-if="myDocuments.length === 0" class="empty">暂无文书。</div>
-      <div v-else class="table-wrap">
+      <LoadError :error="documentsError" :stale="documentsLoaded" :loading="documentsLoading" @retry="loadDocuments" />
+      <div v-if="documentsLoading" class="empty">加载文书…</div>
+      <div v-else-if="(!documentsError || documentsLoaded) && myDocuments.length === 0" class="empty">暂无文书。</div>
+      <div v-else-if="!documentsError || documentsLoaded" class="table-wrap">
         <table class="tbl">
           <thead><tr><th>标题</th><th>类别</th><th>公开答案</th><th>文档 ID</th></tr></thead>
           <tbody>

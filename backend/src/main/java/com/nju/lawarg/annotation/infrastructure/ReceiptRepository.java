@@ -13,7 +13,7 @@ import java.util.UUID;
 @Repository
 public class ReceiptRepository {
 
-    public record Receipt(UUID resultId, String resultKind, String requestHash) {
+    public record Receipt(UUID resultId, String resultKind, String requestHash, String responseBody) {
     }
 
     private final JdbcTemplate jdbc;
@@ -23,20 +23,25 @@ public class ReceiptRepository {
     }
 
     public List<Receipt> find(UUID actorId, String scopeKind, UUID scopeId, UUID operationId) {
-        return jdbc.query("select result_id, result_kind, request_hash from operation_receipt "
+        return jdbc.query("select result_id, result_kind, request_hash, response_body::text from operation_receipt "
                         + "where actor_id = ? and scope_kind = ? and scope_id = ? and operation_id = ?",
                 (rs, i) -> new Receipt(rs.getObject("result_id", UUID.class),
-                        rs.getString("result_kind"), rs.getString("request_hash")),
+                        rs.getString("result_kind"), rs.getString("request_hash"), rs.getString("response_body")),
                 actorId, scopeKind, scopeId, operationId);
     }
 
     public void insert(UUID actorId, String scopeKind, UUID scopeId, UUID operationId,
                        String requestHash, UUID resultId, String resultKind) {
+        insert(actorId, scopeKind, scopeId, operationId, requestHash, resultId, resultKind, null);
+    }
+
+    public void insert(UUID actorId, String scopeKind, UUID scopeId, UUID operationId,
+                       String requestHash, UUID resultId, String resultKind, String responseBody) {
         jdbc.update("""
                 insert into operation_receipt (id, actor_id, scope_kind, scope_id, operation_id,
-                                               request_hash, result_id, result_kind)
-                values (?, ?, ?, ?, ?, ?, ?, ?)
+                                               request_hash, result_id, result_kind, response_body)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
                 """, UUID.randomUUID(), actorId, scopeKind, scopeId, operationId, requestHash,
-                resultId, resultKind);
+                resultId, resultKind, responseBody);
     }
 }

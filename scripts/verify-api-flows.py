@@ -137,7 +137,9 @@ def finish(actors, task, draft):
             'sourceSnapshotId': snapshots[0], 'sourceItemId': element['segmentId'], 'action': 'ADOPT', 'reason': 'Acceptance fixture'})
     adj.post(path + '/decisions', {'targetKind': 'RELATION', 'sourceSnapshotId': snapshots[0],
         'sourceItemId': first_payload['relationNodes'][0]['id'], 'action': 'ADOPT', 'reason': 'Acceptance fixture'})
-    adj.post(path + '/graph-confirmation', {'reason': 'Checked graph against normalized expression'})
+    reviewed = adj.get(path + '/adjudication-draft')
+    adj.post(path + '/graph-confirmation', {'reason': 'Checked graph against normalized expression',
+        'expectedRevision': reviewed['revision'], 'expectedSegVersionId': reviewed['segVersionId']})
     decision_draft = adj.get(path + '/adjudication-draft')
     finalized = adj.post(path + '/finalizations', {'draftRevision': decision_draft['revision'],
         'graphConfirmed': True, 'operationId': str(uuid4())})

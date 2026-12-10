@@ -106,16 +106,17 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   async function saveProposal() {
     if (!proposal.value || !canEditProposal.value) return
+    const sentSpans = JSON.stringify(spans.value)
     busy.value = true
     try {
       const result = await api.put<ProposalView & { revision: number }>(
         `/tasks/${taskId}/segmentation-proposals/me`,
-        { spans: spans.value },
+        { spans: JSON.parse(sentSpans) },
         proposal.value.revision
       )
       proposal.value = result
       toastOk(`切割提案已保存（修订号 ${result.revision}）`)
-      proposalDirty.value = false
+      proposalDirty.value = JSON.stringify(spans.value) !== sentSpans
     } catch (e) {
       toastError(errorMessage(e))
     } finally {

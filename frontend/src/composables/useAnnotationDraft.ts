@@ -213,14 +213,21 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
 
   async function saveDraft() {
     if (!draft.value || !canEdit.value) return
+    const sentPayload = JSON.stringify({ elements: elements.value, relationNodes: relations.value, roots: roots.value })
     busy.value = true
     try {
       const result = await api.put<DraftView>(
         `/tasks/${taskId}/drafts/me`,
-        { elements: elements.value, relationNodes: relations.value, roots: roots.value },
+        JSON.parse(sentPayload),
         draft.value.revision
       )
-      installDraft(result)
+      if (JSON.stringify({ elements: elements.value, relationNodes: relations.value, roots: roots.value }) === sentPayload) {
+        installDraft(result)
+      } else {
+        // 返回值只确认请求发出时的快照；后续本地编辑继续使用新的修订号保存。
+        draft.value = result
+        draftDirty.value = true
+      }
       if (result.warnings.length > 0) {
         toastWarn(`草稿已保存，存在 ${result.warnings.length} 条指南提示`)
       } else {

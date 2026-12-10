@@ -3,12 +3,15 @@ import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { GuideVersion, RuleSet } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk } from '@/stores/toast'
 import { formatDate } from '@/utils/task'
 
 const versions = ref<GuideVersion[]>([])
 const current = ref<RuleSet | null>(null)
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const busy = ref(false)
 const versionCode = ref('')
 const payloadText = ref('')
@@ -17,14 +20,16 @@ const showEditor = ref(false)
 async function load() {
   loading.value = true
   try {
-    versions.value = await api.get<GuideVersion[]>('/guides')
-    try {
-      current.value = await api.get<RuleSet>('/guides/active')
-    } catch {
-      current.value = null
-    }
+    const loadedVersions = await api.get<GuideVersion[]>('/guides')
+    const loadedCurrent = loadedVersions.some(version => version.state === 'ACTIVE')
+      ? await api.get<RuleSet>('/guides/active') : null
+    versions.value = loadedVersions
+    current.value = loadedCurrent
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -102,12 +107,14 @@ onMounted(load)
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '指南版本' }]"
   >
     <template #actions>
-      <button type="button" class="btn btn-primary sm" :disabled="!current" @click="startClone">基于当前版本登记新版本</button>
+      <button type="button" class="btn btn-primary sm" :disabled="!current || loading || !!error" @click="startClone">基于当前版本登记新版本</button>
     </template>
   </PageHeader>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载中…</div>
-  <template v-else>
+  <template v-else-if="!error || loaded">
     <section class="card">
       <div class="card-head">
         <h2>已登记版本</h2>
@@ -126,7 +133,7 @@ onMounted(load)
               <td class="note">{{ formatDate(version.effectiveAt) }}</td>
               <td class="mono small">{{ version.sourceHash.slice(0, 16) }}…</td>
               <td>
-                <button v-if="version.state !== 'ACTIVE'" type="button" class="btn-mini" :disabled="busy" @click="activate(version)">
+                <button v-if="version.state !== 'ACTIVE'" type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="activate(version)">
                   启用
                 </button>
                 <span v-else class="note">当前生效</span>

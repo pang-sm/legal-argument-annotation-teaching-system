@@ -39,6 +39,11 @@ public class AuthorizationPolicy {
         return requireRole(RoleCode.ADMIN);
     }
 
+    /** 当前角色与活动归属相交后的投影，供列表过滤与界面能力使用。 */
+    public TaskAccess currentTaskAccess(UUID taskId) {
+        return currentAccess(taskId, requireAuthenticated());
+    }
+
     /** 读取任务元数据：创建者、管理者或活动成员。 */
     public TaskAccess requireTaskRead(UUID taskId) {
         CurrentUser user = requireAuthenticated();

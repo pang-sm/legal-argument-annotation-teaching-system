@@ -4,10 +4,13 @@ import { api, errorMessage } from '@/api/client'
 import type { RuleSet } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError } from '@/stores/toast'
 
 const ruleSet = ref<RuleSet | null>(null)
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const labelFilter = ref<'ALL' | 'PROP' | 'NP'>('ALL')
 
 const filteredLabels = computed(() => {
@@ -42,8 +45,11 @@ async function load() {
   loading.value = true
   try {
     ruleSet.value = await api.get<RuleSet>('/guides/active')
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -63,9 +69,11 @@ onMounted(load)
     </template>
   </PageHeader>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="!ruleSet" class="empty">尚未启用指南版本，请联系管理员导入并启用。</div>
-  <template v-else>
+  <div v-else-if="!error && !ruleSet" class="empty">尚未启用指南版本，请联系管理员导入并启用。</div>
+  <template v-else-if="ruleSet && (!error || loaded)">
     <nav class="guide-nav" aria-label="指南章节导航">
       <button
         v-for="section in ruleSet.sections"

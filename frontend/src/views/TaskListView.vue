@@ -3,12 +3,15 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { chipClass, demoStateLabel, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
 
 const tasks = ref<TaskView[]>([])
 const loading = ref(true)
+const error = ref('')
+const loaded = ref(false)
 const filter = ref<'ALL' | 'FORMAL' | 'DEMO'>('ALL')
 
 const filtered = computed(() =>
@@ -25,8 +28,11 @@ async function load() {
   loading.value = true
   try {
     tasks.value = await api.get<TaskView[]>('/tasks')
+    loaded.value = true
+    error.value = ''
   } catch (e) {
-    toastError(errorMessage(e))
+    error.value = errorMessage(e)
+    toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -114,9 +120,11 @@ onMounted(load)
     </div>
   </div>
 
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+
   <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="filtered.length === 0" class="empty">暂无符合条件的任务。</div>
-  <div v-else>
+  <div v-else-if="(!error || loaded) && filtered.length === 0" class="empty">暂无符合条件的任务。</div>
+  <div v-else-if="!error || loaded">
     <article v-for="task in filtered" :key="task.id" class="card">
       <div class="row">
         <b style="font-size: 15.5px">{{ task.name }}</b>
@@ -149,14 +157,14 @@ onMounted(load)
           v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
           type="button"
           class="btn-mini btn-mini-warn"
-          :disabled="busy"
+          :disabled="busy || loading || !!error"
           @click="submitDemo(task)"
         >
           提交审核
         </button>
         <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
-          <button type="button" class="btn-mini btn-mini-ok" :disabled="busy" @click="reviewDemo(task, true)">审核通过并发布</button>
-          <button type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="reviewDemo(task, false)">退回</button>
+          <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
+          <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
         </template>
         <router-link class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
         <router-link class="btn btn-primary sm" :to="primaryLink(task)">进入</router-link>

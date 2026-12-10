@@ -73,7 +73,7 @@ class DemoReviewIT extends SupportFlows {
                     "reason", "审核采纳示范标注"));
         }
         api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/graph-confirmation",
-                Map.of("reason", "审核示范图"), Map.class);
+                Map.of("reason", "审核示范图", "expectedRevision", revision(adjudicationDraft(reviewerSession, taskId)), "expectedSegVersionId", segVersionId), Map.class);
         Map<String, Object> adjudication = adjudicationDraft(reviewerSession, taskId);
         ResponseEntity<Map> finalized = finalizeTask(reviewerSession, taskId,
                 ((Number) adjudication.get("revision")).longValue(), true);

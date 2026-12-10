@@ -160,8 +160,11 @@ public class AdjudicationService implements ReviewProgressPort {
 
     // ------------------------------------------------------------ 裁定草稿
 
+    @Transactional
     public AdjudicationDraftView getDraft(UUID taskId) {
         CurrentUser actor = requireAdjudicator(taskId);
+        // The response's graph, context and revision must describe one reviewed state.
+        taskLocks.lockTask(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
@@ -180,8 +183,19 @@ public class AdjudicationService implements ReviewProgressPort {
         }
         var draft = repository.draft(taskId).orElse(null);
         long currentRevision = draft == null ? 0 : draft.revision();
+        if ("CONFIRM_GRAPH".equalsIgnoreCase(input.action()) && input.expectedRevision() == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_REVISION, "图示确认必须携带实际审阅的草稿修订号");
+        }
         if (input.expectedRevision() != null && input.expectedRevision() != currentRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "裁定草稿已在其他终端更新，请重新加载", currentRevision);
+        }
+        if ("CONFIRM_GRAPH".equalsIgnoreCase(input.action())) {
+            if (input.expectedSegVersionId() == null) {
+                throw ApiException.invalid(ErrorCodes.MISSING_SOURCE, "图示确认必须携带实际审阅的切割版本");
+            }
+            if (!ctx.activeSegId().equals(input.expectedSegVersionId())) {
+                throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "图示基于旧切割版本，请重新加载并审阅当前图示");
+            }
         }
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         Set<String> segments = new HashSet<>();
@@ -307,9 +321,9 @@ public class AdjudicationService implements ReviewProgressPort {
     }
 
     @Transactional
-    public AdjudicationDraftView confirmGraph(UUID taskId, String reason) {
+    public AdjudicationDraftView confirmGraph(UUID taskId, String reason, Long expectedRevision, UUID expectedSegVersionId) {
         return decide(taskId, new DecisionInput("GRAPH", "GRAPH", null, null, null,
-                "CONFIRM_GRAPH", reason == null ? "裁定者已复核最终论证图" : reason, null, null, null));
+                "CONFIRM_GRAPH", reason == null ? "裁定者已复核最终论证图" : reason, null, expectedRevision, null, expectedSegVersionId));
     }
 
     // ------------------------------------------------------------ 复核

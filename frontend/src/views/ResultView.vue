@@ -6,6 +6,7 @@ import type { ExportResult, GraphView, ResultBundle, TaskView } from '@/api/type
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
 
@@ -38,6 +39,8 @@ const snapshots = ref<SnapshotSummary[]>([])
 const selected = ref<string>('')
 const bundle = ref<ResultBundle | null>(null)
 const exports = ref<ExportRecordView[]>([])
+const exportsError = ref('')
+const exportsLoading = ref(false)
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
@@ -129,6 +132,19 @@ async function choose(snapshotId: string) {
   }
 }
 
+async function refreshExports() {
+  exportsLoading.value = true
+  try {
+    exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
+    exportsError.value = ''
+  } catch (e) {
+    exportsError.value = errorMessage(e)
+    toastError(exportsError.value)
+  } finally {
+    exportsLoading.value = false
+  }
+}
+
 async function exportAs(format: 'JSON' | 'SVG') {
   if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
   busy.value = true
@@ -140,7 +156,7 @@ async function exportAs(format: 'JSON' | 'SVG') {
     })
     toastOk(`${format} 已生成`)
     window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
-    exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
+    await refreshExports()
   } catch (e) {
     toastError(errorMessage(e))
   } finally {
@@ -163,7 +179,7 @@ onMounted(loadAll)
 
 <template>
   <div v-if="loading" class="empty">加载成果与导出…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <template v-else-if="task">
     <PageHeader
       title="成果与导出"
@@ -227,8 +243,10 @@ onMounted(loadAll)
         </p>
 
         <h4 class="mt">导出记录</h4>
-        <div v-if="exports.length === 0" class="note">尚无导出记录。</div>
-        <div v-else class="table-wrap">
+        <LoadError :error="exportsError" stale :loading="exportsLoading" @retry="refreshExports" />
+        <div v-if="exportsLoading" class="note">刷新导出记录…</div>
+        <div v-else-if="!exportsError && exports.length === 0" class="note">尚无导出记录。</div>
+        <div v-else-if="exports.length" class="table-wrap">
           <table class="tbl">
             <thead><tr><th>格式</th><th>状态</th><th>快照</th><th>时间</th></tr></thead>
             <tbody>
@@ -249,7 +267,7 @@ onMounted(loadAll)
     </div>
 
     <div v-if="resultLoading" class="empty">正在加载所选成果…</div>
-    <div v-else-if="resultError" class="alert alert-error" role="alert">{{ resultError }}</div>
+    <LoadError v-else-if="resultError" :error="resultError" @retry="choose(selected)" />
     <template v-if="bundle && result">
       <div v-if="!bundle.valid" class="alert alert-warn" role="alert">
         <b>历史失效快照（只读）</b>

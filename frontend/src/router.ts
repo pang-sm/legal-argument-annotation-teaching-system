@@ -113,6 +113,7 @@ router.beforeEach(async (to) => {
   return true
 })
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   document.title = `${String(to.meta.title ?? '')} · 法律论证标注与教学支持系统`
 })

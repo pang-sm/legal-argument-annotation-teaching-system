@@ -1,5 +1,11 @@
 /** 与服务端交互的唯一入口：同源 Cookie 会话 + CSRF 令牌 + 统一错误结构。 */
 
+const FAILURE_MESSAGE = '请求失败，请稍后重试'
+
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -8,10 +14,10 @@ export class ApiError extends Error {
   readonly latestRevision?: number
 
   constructor(status: number, body: Record<string, unknown>) {
-    super(String(body?.message ?? '请求失败'))
+    super(nonBlank(body?.message) ?? FAILURE_MESSAGE)
     this.status = status
     this.code = String(body?.code ?? 'ERROR')
-    this.requestId = body?.requestId ? String(body.requestId) : undefined
+    this.requestId = nonBlank(body?.requestId)
     this.details = Array.isArray(body?.details)
       ? (body.details as ApiError['details'])
       : []
@@ -74,13 +80,19 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (contentType.includes('application/json')) {
     const body = await response.json()
     if (!response.ok) {
-      throw new ApiError(response.status, body)
+      const errorBody = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      throw new ApiError(response.status, {
+        ...errorBody,
+        requestId: nonBlank(errorBody.requestId) ?? response.headers.get('X-Request-Id')
+      })
     }
     return body as T
   }
   const text = await response.text()
   if (!response.ok) {
-    throw new ApiError(response.status, { code: 'HTTP_' + response.status, message: text })
+    throw new ApiError(response.status, {
+      code: 'HTTP_' + response.status, message: text, requestId: response.headers.get('X-Request-Id')
+    })
   }
   return text as T
 }
@@ -97,13 +109,20 @@ export const api = {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    let message = nonBlank(error.message) ?? FAILURE_MESSAGE
     if (error.code === 'STALE_REVISION') {
-      return `版本冲突：服务器最新修订号为 ${error.latestRevision ?? '未知'}，请重新加载后再保存`
+      message = `版本冲突：服务器最新修订号为 ${error.latestRevision ?? '未知'}，请重新加载后再保存`
+    } else if (error.code === 'CSRF_FAILED') {
+      message = '会话校验失败，请重新登录'
+    } else if (error.status === 401) {
+      message = `${message}；请重新登录后重试`
+    } else if (error.status === 403) {
+      message = `${message}；请检查当前角色权限及资源归属`
     }
-    if (error.code === 'CSRF_FAILED') {
-      return '会话校验失败，请重新登录'
-    }
-    return error.message
+    return error.requestId ? `${message}（请求编号：${error.requestId}）` : message
   }
-  return error instanceof Error ? error.message : '未知错误'
+  if (error instanceof TypeError && /failed to fetch|fetch failed|networkerror|network request failed|load failed/i.test(error.message)) {
+    return '网络连接失败，请检查网络后重试'
+  }
+  return error instanceof Error ? nonBlank(error.message) ?? FAILURE_MESSAGE : FAILURE_MESSAGE
 }

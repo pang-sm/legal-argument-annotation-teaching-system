@@ -4,10 +4,12 @@ import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
+import LoadError from '@/components/LoadError.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import { toastError } from '@/stores/toast'
 import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
 import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { roleLabel } from '@/utils/task'
 
 type Stage = 'segment' | 'element' | 'relation' | 'graph'
@@ -81,6 +83,8 @@ const {
   restartDraft,
   selectSegment
 } = useAnnotationDraft(taskId, task, ruleSet, busy, refreshTask)
+
+useUnsavedChanges(computed(() => proposalDirty.value || draftDirty.value || builderMembers.value.length > 0))
 
 const stageEnabled = computed(() => ({
   element: Boolean(task.value?.unifiedConfirmed),
@@ -175,7 +179,7 @@ onMounted(loadAll)
 
 <template>
   <div v-if="loading" class="empty">加载工作台数据…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <template v-else-if="task">
     <!-- 顶部工作台上下文与阶段工具栏 -->
     <section class="wb-toolbar" aria-label="工作台状态与操作栏">

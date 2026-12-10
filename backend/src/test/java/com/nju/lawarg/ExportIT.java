@@ -29,7 +29,7 @@ class ExportIT extends SupportFlows {
                 "action", "ADOPT",
                 "reason", "采纳支持关系"));
         api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核最终论证图"), Map.class);
+                Map.of("reason", "复核最终论证图", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalized = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(finalized.getStatusCode().value()).as(String.valueOf(finalized.getBody())).isEqualTo(200);
@@ -134,7 +134,7 @@ class ExportIT extends SupportFlows {
             adoptElement(adjudicator, flow.taskId(), flow.snapshotA(), segmentId, "采纳要素");
         }
         api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核"), Map.class);
+                Map.of("reason", "复核", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalize = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(finalize.getStatusCode().value()).as(String.valueOf(finalize.getBody())).isEqualTo(200);

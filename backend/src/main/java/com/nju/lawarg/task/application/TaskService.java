@@ -70,7 +70,11 @@ public class TaskService {
             throw ApiException.notFound("理由范围不存在");
         }
         // 确认指南版本真实存在；不存在时拒绝，不回退为“当前最新”
-        guides.ruleSet(guideVersionId);
+        if ("FORMAL".equals(kind)) {
+            guides.requireActiveRuleSet(guideVersionId);
+        } else {
+            guides.ruleSet(guideVersionId);
+        }
 
         Set<UUID> annotators = new LinkedHashSet<>(annotatorIds == null ? List.of() : annotatorIds);
         if (annotators.contains(null)) {

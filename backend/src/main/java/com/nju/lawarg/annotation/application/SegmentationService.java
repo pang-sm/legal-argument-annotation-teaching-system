@@ -330,6 +330,20 @@ public class SegmentationService {
         auth.requireTaskAdjudicator(taskId);
         CurrentUser actor = CurrentUserHolder.require();
         taskLocks.lockTask(taskId);
+        if (operationId == null) {
+            throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "统一切割确认必须携带 operationId");
+        }
+        // Hash only request content, never mutable task state. Record fields have stable ordering.
+        record UnifiedRequest(List<UUID> proposalIds, List<SpanInput> spans, UUID metricId, String reason) { }
+        String requestHash = Hashes.sha256(Json.write(new UnifiedRequest(proposalIds, spans, metricId, reason)));
+        var previous = receipts.find(actor.userId(), "UNIFIED", taskId, operationId);
+        if (!previous.isEmpty()) {
+            var receipt = previous.get(0);
+            if (!receipt.requestHash().equals(requestHash)) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的统一切割请求");
+            }
+            return Json.read(receipt.responseBody(), UnifiedResult.class);
+        }
         TaskContext ctx = taskContext.context(taskId);
         String reasonText = ctx.reasonText();
         int length = CodePoints.length(reasonText);
@@ -398,7 +412,10 @@ public class SegmentationService {
         taskPointers.setActiveSegmentation(taskId, unifiedId);
         auditLog.record(actor.userId(), "UNIFIED_SEGMENTATION_CONFIRMED", "SEGMENTATION_VERSION",
                 unifiedId, operationId, java.util.Map.of("segments", spans.size(), "staleObjects", stale));
-        return new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash);
+        var result = new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash);
+        receipts.insert(actor.userId(), "UNIFIED", taskId, operationId, requestHash, unifiedId,
+                "UNIFIED_SEGMENTATION", Json.write(result));
+        return result;
     }
 
     // ------------------------------------------------------------ 校验

@@ -16,13 +16,17 @@ public record AdjudicationDecision(
         String reason,
         UUID decidedBy,
         UUID previousDecisionId,
-        Instant createdAt) {
+        Instant createdAt,
+        UUID comparisonRoundId) {
 
     public boolean revoke() {
         return "REVOKE".equals(action);
     }
 
     public boolean effectiveKind() {
-        return "ADOPT".equals(action) || "RELABEL".equals(action) || "CONFIRM_GRAPH".equals(action);
+        return switch (action) {
+            case "ADOPT", "RELABEL", "CONFIRM_GRAPH", "EXCLUDE", "KEEP_CURRENT" -> true;
+            default -> false;
+        };
     }
 }

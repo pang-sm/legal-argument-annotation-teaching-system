@@ -1,6 +1,8 @@
 package com.nju.lawarg.task.application;
 
+import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
 import com.nju.lawarg.common.ErrorCodes;
+import com.nju.lawarg.common.Hashes;
 
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.port.UserDirectoryPort;
@@ -33,11 +35,12 @@ public class TaskService {
     private final UserDirectoryPort users;
     private final com.nju.lawarg.common.port.ReviewProgressPort reviewProgress;
     private final com.nju.lawarg.common.AuditLog auditLog;
+    private final ReceiptRepository receipts;
 
     public TaskService(AuthorizationPolicy auth, TaskRepository tasks, DocumentRepository documents,
                        GuideService guides, UserDirectoryPort users,
                        com.nju.lawarg.common.port.ReviewProgressPort reviewProgress,
-                       com.nju.lawarg.common.AuditLog auditLog) {
+                       com.nju.lawarg.common.AuditLog auditLog, ReceiptRepository receipts) {
         this.auth = auth;
         this.tasks = tasks;
         this.documents = documents;
@@ -45,6 +48,7 @@ public class TaskService {
         this.users = users;
         this.reviewProgress = reviewProgress;
         this.auditLog = auditLog;
+        this.receipts = receipts;
     }
 
     /**
@@ -120,11 +124,30 @@ public class TaskService {
 
     /** 人员调整：记录前后归属，不删除已有提交与历史来源。 */
     @Transactional
-    public void changeMembers(UUID taskId, List<UUID> annotatorIds, UUID adjudicatorId) {
+    public void changeMembers(UUID taskId, List<UUID> annotatorIds, UUID adjudicatorId,
+                              Long expectedRevision, UUID operationId) {
         auth.requireTaskManager(taskId);
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
+        auth.requireTaskManager(taskId);
+        UUID actor = CurrentUserHolder.require().userId();
         Set<UUID> wanted = new LinkedHashSet<>(annotatorIds == null ? List.of() : annotatorIds);
+        if (wanted.contains(null)) {
+            throw ApiException.invalid(ErrorCodes.INVALID_MEMBER, "标注员账号不能为空");
+        }
+        String requestHash = Hashes.sha256(expectedRevision + "|" + adjudicatorId + "|" + wanted.stream().sorted().toList());
+        if (operationId != null) {
+            var previous = receipts.find(actor, "TASK_MEMBERS", taskId, operationId);
+            if (!previous.isEmpty()) {
+                if (!previous.getFirst().requestHash().equals(requestHash)) {
+                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他人员变更");
+                }
+                return;
+            }
+        }
+        if (expectedRevision != null && task.revision() != expectedRevision) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务成员已更新，请刷新核对", task.revision());
+        }
         for (UUID id : wanted) {
             requireUserWithRole(id, "ANNOTATOR", "标注员");
         }
@@ -149,26 +172,22 @@ public class TaskService {
         }
 
         Set<UUID> current = new LinkedHashSet<>(tasks.annotatorIds(taskId));
-        for (UUID id : new LinkedHashSet<>(current)) {
-            if (!wanted.contains(id)) {
-                tasks.endMember(taskId, id, "ANNOTATOR");
-            }
+        UUID currentAdjudicator = tasks.adjudicatorId(taskId).orElse(null);
+        boolean replaceAdjudicator = adjudicatorId != null && !Objects.equals(currentAdjudicator, adjudicatorId);
+        for (UUID id : current) {
+            if (!wanted.contains(id)) tasks.endMember(taskId, id, "ANNOTATOR");
+        }
+        if (replaceAdjudicator && currentAdjudicator != null) {
+            tasks.endMember(taskId, currentAdjudicator, "ADJUDICATOR");
         }
         for (UUID id : wanted) {
-            if (!current.contains(id)) {
-                tasks.insertMember(taskId, id, "ANNOTATOR");
-            }
+            if (!current.contains(id)) tasks.insertMember(taskId, id, "ANNOTATOR");
         }
-        if (adjudicatorId != null) {
-            UUID currentAdjudicator = tasks.adjudicatorId(taskId).orElse(null);
-            if (!Objects.equals(currentAdjudicator, adjudicatorId)) {
-                if (currentAdjudicator != null) {
-                    tasks.endMember(taskId, currentAdjudicator, "ADJUDICATOR");
-                }
-                tasks.insertMember(taskId, adjudicatorId, "ADJUDICATOR");
-            }
-        }
+        if (replaceAdjudicator) tasks.insertMember(taskId, adjudicatorId, "ADJUDICATOR");
         tasks.bumpRevision(taskId);
+        if (operationId != null) {
+            receipts.insert(actor, "TASK_MEMBERS", taskId, operationId, requestHash, taskId, "TASK");
+        }
     }
 
     /** DEMO：准备完成后提交指定审核人人工审核。 */

@@ -151,7 +151,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     public DraftView saveDraft(UUID taskId, SaveDraftRequest request, long expectedRevision) {
         auth.requireTaskAnnotator(taskId);
         CurrentUser user = CurrentUserHolder.require();
-        taskLocks.lockTask(taskId);
+        lockAnnotation(taskId, user.userId());
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
@@ -229,7 +229,21 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     public Map<String, Object> submit(UUID taskId, long draftRevision, UUID segVersionId, UUID operationId) {
         auth.requireTaskAnnotator(taskId);
         CurrentUser user = CurrentUserHolder.require();
-        taskLocks.lockTask(taskId);
+        lockAnnotation(taskId, user.userId());
+        var receipt = receipts.find(user.userId(), "TASK", taskId, operationId);
+        if (!receipt.isEmpty()) {
+            var previous = receipt.getFirst();
+            var original = snapshots.find(taskId, previous.resultId());
+            if (original.isEmpty() || !user.userId().equals(original.get().ownerId())) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+            }
+            var saved = original.get();
+            UUID originalSeg = segVersionId == null ? saved.segVersionId() : segVersionId;
+            if (!previous.requestHash().equals(submissionHash(taskId, draftRevision, originalSeg))) {
+                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
+            }
+            return submissionReply(saved.id(), saved.contentHash(), saved.segVersionId());
+        }
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
             throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
@@ -238,16 +252,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
             throw ApiException.stale(ErrorCodes.STALE_SEGMENTATION, "统一切割已更新，请核对引用后重新提交",
                     ctx.revision());
         }
-        String requestHash = Hashes.sha256("submit:" + taskId + ":" + draftRevision + ":" + ctx.activeSegId());
-        var receipt = receipts.find(user.userId(), "TASK", taskId, operationId);
-        if (!receipt.isEmpty()) {
-            if (!receipt.get(0).requestHash().equals(requestHash)) {
-                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
-            }
-            return Map.of("snapshotId", receipt.get(0).resultId().toString(), "contentHash",
-                    snapshots.find(taskId, receipt.get(0).resultId())
-                            .map(SnapshotRepository.SnapshotRow::contentHash).orElse(""));
-        }
+        String requestHash = submissionHash(taskId, draftRevision, ctx.activeSegId());
 
         AnnotationDraft draft = drafts.find(taskId, user.userId())
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_DRAFT, "尚未保存标注草稿"));
@@ -298,8 +303,24 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         receipts.insert(user.userId(), "TASK", taskId, operationId, requestHash, snapshotId, "ANNOTATION_SNAPSHOT");
         auditLog.record(user.userId(), "ANNOTATION_SUBMITTED", "ANNOTATION_SNAPSHOT", snapshotId,
                 operationId, java.util.Map.of("taskId", taskId.toString()));
+        return submissionReply(snapshotId, contentHash, ctx.activeSegId());
+    }
+
+    private void lockAnnotation(UUID taskId, UUID ownerId) {
+        taskLocks.lockTaskForAnnotation(taskId);
+        auth.requireTaskAnnotator(taskId);
+        if (!drafts.lockEligibleOwner(ownerId)) {
+            throw ApiException.forbidden("当前账号不再具有标注资格");
+        }
+    }
+
+    private static String submissionHash(UUID taskId, long draftRevision, UUID segmentationId) {
+        return Hashes.sha256("submit:" + taskId + ":" + draftRevision + ":" + segmentationId);
+    }
+
+    private static Map<String, Object> submissionReply(UUID snapshotId, String contentHash, UUID segmentationId) {
         return Map.of("snapshotId", snapshotId.toString(), "contentHash", contentHash,
-                "segVersionId", ctx.activeSegId().toString());
+                "segVersionId", segmentationId.toString());
     }
 
     // ------------------------------------------------------------ 快照读取

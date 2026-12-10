@@ -73,6 +73,28 @@ public class ResultEvidenceRepository implements ResultEvidencePort {
                 Json.readTree(rs.getString("decision_ids"))), id);
     }
 
+    @Override
+    public ComparisonEvidence comparisonEvidence(UUID finalId, boolean includeSources) {
+        var rounds = jdbc.query("""
+                select r.id, r.revision_no, count(m.snapshot_id) as source_count
+                from comparison_round_final f join comparison_round r on r.id = f.round_id
+                join comparison_round_member m on m.round_id = r.id
+                where f.final_snapshot_id = ? group by r.id, r.revision_no
+                """, (rs, i) -> new ComparisonEvidence(rs.getObject("id", UUID.class),
+                rs.getLong("revision_no"), rs.getInt("source_count"), List.of()), finalId);
+        if (rounds.isEmpty()) return null;
+        var round = rounds.getFirst();
+        if (!includeSources) return round;
+        var sources = jdbc.query("""
+                select m.snapshot_id, m.owner_id, s.content_hash, s.submitted_at
+                from comparison_round_member m join annotation_snapshot s on s.id = m.snapshot_id
+                where m.round_id = ? order by s.submission_order
+                """, (rs, i) -> new ComparisonSource(rs.getObject("snapshot_id", UUID.class),
+                rs.getObject("owner_id", UUID.class), rs.getString("content_hash"),
+                rs.getTimestamp("submitted_at").toInstant().toString()), round.id());
+        return new ComparisonEvidence(round.id(), round.revision(), round.sourceCount(), sources);
+    }
+
     /** Old versions have links to effective decisions only. New versions also bind the ordered log prefix. */
     @Override
     public List<JsonNode> decisions(UUID finalId, UUID taskId, UUID segId, Long boundary) {
@@ -90,8 +112,10 @@ public class ResultEvidenceRepository implements ResultEvidencePort {
                 left join final_snapshot_decision m on m.decision_id = d.id and m.final_snapshot_id = ?
                 left join annotation_snapshot s on s.id = d.source_snapshot_id and s.task_id = d.task_id
                 where d.task_id = ? and d.seg_version_id = ?
+                  and d.comparison_round_id is not distinct from
+                      (select round_id from comparison_round_final where final_snapshot_id = ?)
                   and (d.decision_order <= ? or m.decision_id is not null)
                 order by d.decision_order
-                """, (rs, i) -> Json.readTree(rs.getString(1)), finalId, taskId, segId, boundary);
+                """, (rs, i) -> Json.readTree(rs.getString(1)), finalId, taskId, segId, finalId, boundary);
     }
 }

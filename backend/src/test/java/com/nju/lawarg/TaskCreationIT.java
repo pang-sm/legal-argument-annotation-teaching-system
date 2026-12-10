@@ -175,4 +175,56 @@ class TaskCreationIT extends AbstractFlowIT {
                 new HttpEntity<>(form, headers), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(415);
     }
+
+    @Test
+    void concurrentConflictingAssignmentsCompareAndSwapAndPreserveEndedRoles() throws Exception {
+        World world = world("roles-racing");
+        UUID taskId = UUID.fromString(createFormalTask(world, "并发角色指派").get("id").toString());
+        var session = login(world.creatorLogin());
+        UUID dual = fixtures.user(uniqueLogin("dual-qualified"), "ANNOTATOR", "ADJUDICATOR");
+        String path = "/api/v1/tasks/" + taskId;
+        String revision = api().get(session, path, Map.class).getHeaders().getETag();
+        var original = List.of(world.annotatorAId(), world.annotatorBId());
+        var first = Map.of("annotatorIds", List.of(world.annotatorAId(), world.annotatorBId(), dual));
+        var second = Map.of("annotatorIds", original, "adjudicatorId", dual);
+        UUID firstKey = UUID.randomUUID();
+        UUID secondKey = UUID.randomUUID();
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> {
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                return updateMembers(session, path, revision, firstKey, first);
+            });
+            var b = pool.submit(() -> {
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                return updateMembers(session, path, revision, secondKey, second);
+            });
+            var aResult = a.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            var bResult = b.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(List.of(aResult.getStatusCode().value(), bResult.getStatusCode().value()))
+                    .containsExactlyInAnyOrder(204, 412);
+            boolean firstWon = aResult.getStatusCode().value() == 204;
+            assertThat(updateMembers(session, path, revision, firstWon ? firstKey : secondKey, firstWon ? first : second)
+                    .getStatusCode().value()).isEqualTo(204);
+            assertThat(updateMembers(session, path, revision, firstWon ? firstKey : secondKey, firstWon ? second : first)
+                    .getStatusCode().value()).isEqualTo(409);
+            assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is null",
+                    String.class, taskId, dual)).containsExactly(firstWon ? "ANNOTATOR" : "ADJUDICATOR");
+            String next = api().get(session, path, Map.class).getHeaders().getETag();
+            var replacement = firstWon ? second : Map.of("annotatorIds", first.get("annotatorIds"), "adjudicatorId", world.adjudicatorId());
+            assertThat(updateMembers(session, path, next, UUID.randomUUID(), replacement).getStatusCode().value()).isEqualTo(204);
+            assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is not null",
+                    String.class, taskId, dual)).containsExactly(firstWon ? "ANNOTATOR" : "ADJUDICATOR");
+            assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is null",
+                    String.class, taskId, dual)).containsExactly(firstWon ? "ADJUDICATOR" : "ANNOTATOR");
+        }
+    }
+
+    private ResponseEntity<Map> updateMembers(TestApi.Session session, String path, String revision, UUID key, Object body) {
+        HttpHeaders headers = api().headers(session, true);
+        headers.set(HttpHeaders.IF_MATCH, revision);
+        headers.set("Idempotency-Key", key.toString());
+        return rest.exchange(path + "/members", org.springframework.http.HttpMethod.PATCH,
+                new HttpEntity<>(body, headers), Map.class);
+    }
 }

@@ -26,8 +26,8 @@ def adjudicate(page, actors, guide, create_task):
         spans = [{'startCp': a, 'endCp': b} for a, b in zip(bounds, bounds[1:])]
         own = path + '/segmentation-proposals/me'
         saved = actor.request('PUT', own, {'spans': spans}, actor.get(own)['revision'])[0]
-        actor.post(path + '/segmentation-proposals/submit', {
-            'revision': saved['revision'], 'operationId': str(uuid4())})
+        actor.post(path + '/segmentation-proposals/submit', {'operationId': str(uuid4())},
+                   revision=saved['revision'])
         proposal_ids.append(saved['segVersionId'])
     page.goto(path + '/adjudication')
     panel = page.get_by_test_id('boundary-comparison')
@@ -45,6 +45,24 @@ def adjudicate(page, actors, guide, create_task):
     assert set(sent.value.request.post_data_json['proposalIds']) == set(proposal_ids)
     segments = actors['adjudicator'].get(path + '/unified-segments')
     assert segments[0]['quote'] == text[0] and ''.join(s['quote'] for s in segments) == text
+
+    # A replacement uses a fresh metric bound to the currently active cut and shows read-only advice.
+    page.get_by_role('tab', name='统一切割').click()
+    panel.get_by_label('新增边界码点').fill(str(len(text) - 1))
+    panel.get_by_role('button', name='添加边界').click()
+    page.get_by_role('button', name='登记一致性结果').click()
+    expect(page.get_by_text('计算值', exact=False)).to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith('/unified-segmentations') and r.request.method == 'POST') as replacement:
+        page.get_by_role('button', name='确认统一切割', exact=True).click()
+    assert replacement.value.ok
+    new_id = replacement.value.json()['unifiedId']
+    assert new_id != sent.value.json()['unifiedId']
+    page.get_by_role('tab', name='统一切割').click()
+    page.get_by_text('查看切割版本迁移建议').click()
+    page.get_by_role('button', name='查询区间建议').click()
+    expect(page.get_by_role('cell', name='拆分', exact=True)).to_be_visible()
+    expect(page.get_by_role('cell', name='区间相同', exact=True).first).to_be_visible()
+    assert actors['adjudicator'].get(path)['activeSegId'] == new_id
     return task
 
 
@@ -116,7 +134,8 @@ def archive(page, actor, result):
     assert set(result['decisionIds']).issubset(decision_ids)
     segment = snapshot['elements'][0]['segmentId']
     actor.post(path + '/decisions', {'targetKind': 'ELEMENT', 'targetKey': segment, 'action': 'RELABEL',
-                                     'newValue': {'labelCode': 'SM'}, 'reason': 'Browser archive fixture'})
+                                     'newValue': {'labelCode': 'SM'}, 'reason': 'Browser archive fixture',
+                                     'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']})
     page.reload()
     expect(export).to_be_disabled()
     expect(page.get_by_role('button', name='导出 SVG')).to_be_disabled()

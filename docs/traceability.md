@@ -4,10 +4,33 @@
 
 - **S-UC**：需求规格说明引用的 35 项用例（作业 5）。
 - **U-UC**：另一份 36 项用例（小组/用例文档）；与 S-UC 的对应关系沿用设计文档附录 A，不合并两套编号。
-- **IT**：设计文档 §9.3 的集成验证场景。**已交付材料中的设计文档（含修订版）定义为 IT-01～IT-10**；本次任务描述中提到的 IT-01～IT-17 未在材料中找到对应条目，因此按下表逐项覆盖 IT-01～IT-10，并把任务额外点名、但 IT 表中未单列的场景（If-Match、幂等、跨任务外键等）单列为 §2。
-- 若后续拿到含 IT-11～IT-17 的版本，只需在 §1 表末追加行并对应到现有测试类。
+- **IT**：设计文档 v2（2026-12-08）§8.6 表 8-5 的集成验证场景，编号 IT-01～IT-17。本轮执行结果见[最终核心业务闭环报告](final-business-completion-report.md#验收与实测)。
 
-## 1. 设计验证场景 IT-01～IT-10
+## 开发基线的覆盖盘点
+
+盘点对象为已合并 PR #3 和 PR #4 的 `bdf95e6`。新开发沿用下列测试入口和已有断言。
+
+| 验收项 | 已有证据 | 需补的验证点 |
+| --- | --- | --- |
+| IT-01 | `SegmentationIT` 口径、80% 门槛、独立提案 | 同人重复、精确比较、多人政策、指标绑定 |
+| IT-02 | `RelationValidatorTest`、`DifferenceEngineTest`、`GraphProjectorTest` | 沿用 |
+| IT-03 | `AnnotationIT` 并发保存、`TransactionCorrectnessIT` 事务竞争 | 核对共享／独占锁与状态码 |
+| IT-04 | `AnnotationIT` 原键回放、不同载荷冲突 | 核对标准请求头 |
+| IT-05 | `AdjudicationIT` 采纳、撤销、复核 | 显式冻结比较轮与全部根目标 |
+| IT-06 | `AuthPermissionIT`、`CurrentRoleReadIT`、`TeachingIT` | 新读取接口按归属验证 |
+| IT-07 | `TeachingIT` 空配置、未提交、逐项反馈 | 已配置可作答题漏答的分母 |
+| IT-08 | `ExportIT` 空关系、失效与格式 | 冻结轮及来源绑定 |
+| IT-09 | `scripts/verify-backup.ps1`、既有真实快照与文件回读 | 核对升级后旧成果链 |
+| IT-10 | `scripts/verify-api-flows.py --benchmark` | 记录样本和范围，性能指标待批准 |
+| IT-11 | 设计定义迁移建议 | 区间分类、字符坐标与修订差异 |
+| IT-12 | `DemoReviewIT` 单人准备、审核发布，`SegmentationIT` 正式门槛 | 退回后重审与正式边界 |
+| IT-13 | `TeachingIT` 跨答案版反馈、`TransactionCorrectnessIT` 并发回放 | 旧 DEMO 绑定与发布／交卷并发 |
+| IT-14 | `DatabaseIntegrityIT`、`CrossTaskConstraintIT` | 跨活动与跨轮数据库约束 |
+| IT-15 | `TaskCreationIT`、`DatabaseIntegrityIT` 角色互斥 | 并发授予及结束旧指派 |
+| IT-16 | `RelationValidatorTest` 自引用、环、共享和方向 | 数据库参数互斥与跨快照 |
+| IT-17 | `SegmentationIT` 条件写、`AnnotationIT` 幂等、角色读取测试 | 428／412、旧依据 409 与新 GET 权限 |
+
+## 1. 早期基线的 IT-01～IT-10 映射
 
 | 编号 | 场景 | 覆盖测试 | 结果 |
 | --- | --- | --- | --- |

@@ -14,7 +14,7 @@ import java.util.UUID;
 public class AdjudicationRepository {
 
     public record DraftRow(UUID id, UUID taskId, UUID segVersionId, UUID guideVersionId,
-                           String payload, long revision, boolean graphConfirmed) {
+                           String payload, long revision, boolean graphConfirmed, UUID comparisonRoundId) {
     }
 
     private static final RowMapper<AdjudicationDecision> DECISION_MAPPER = (rs, i) -> new AdjudicationDecision(
@@ -30,7 +30,8 @@ public class AdjudicationRepository {
             rs.getString("reason"),
             rs.getObject("decided_by", UUID.class),
             rs.getObject("previous_decision_id", UUID.class),
-            rs.getTimestamp("created_at").toInstant());
+            rs.getTimestamp("created_at").toInstant(),
+            rs.getObject("comparison_round_id", UUID.class));
 
     private static final RowMapper<ReviewIssue> REVIEW_MAPPER = (rs, i) -> new ReviewIssue(
             rs.getObject("id", UUID.class),
@@ -43,7 +44,8 @@ public class AdjudicationRepository {
             rs.getString("evidence"),
             rs.getObject("recorded_by", UUID.class),
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
-            rs.getTimestamp("created_at").toInstant());
+            rs.getTimestamp("created_at").toInstant(), rs.getLong("revision"),
+            rs.getObject("seg_version_id", UUID.class), rs.getBoolean("historical"));
 
     private final JdbcTemplate jdbc;
 
@@ -57,11 +59,11 @@ public class AdjudicationRepository {
         jdbc.update("""
                 insert into adjudication_decision (id, task_id, seg_version_id, target_kind, target_key,
                         source_snapshot_id, source_item_id, decided_value, action, reason, decided_by,
-                        previous_decision_id)
-                values (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
+                        previous_decision_id, comparison_round_id)
+                values (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
                 """, d.id(), d.taskId(), d.segVersionId(), d.targetKind(), d.targetKey(),
                 d.sourceSnapshotId(), d.sourceItemId(), d.decidedValue(), d.action(), d.reason(),
-                d.decidedBy(), d.previousDecisionId());
+                d.decidedBy(), d.previousDecisionId(), d.comparisonRoundId());
     }
 
     public Optional<AdjudicationDecision> findDecision(UUID id) {
@@ -81,12 +83,13 @@ public class AdjudicationRepository {
 
     /** Freeze the reviewed task issues and the decision log boundary under the task lock. */
     public void recordFinalization(UUID taskId, UUID snapshotId, UUID actorId, UUID segmentVersion,
-                                   UUID currentFinalId) {
+                                   UUID currentFinalId, UUID comparisonRoundId) {
         jdbc.update("""
                 insert into finalization_evidence
                     (snapshot_id, task_id, finalized_by, last_decision_order, previous_snapshot_id, reviews)
                 select ?, ?, ?, coalesce((select max(decision_order) from adjudication_decision
-                           where task_id = ? and seg_version_id = ?), 0),
+                           where task_id = ? and seg_version_id = ?
+                             and comparison_round_id is not distinct from ?::uuid), 0),
                     coalesce(?::uuid, (select s.id from annotation_snapshot s
                         join version_validity v on v.object_id = s.id and v.object_kind = 'ANNOTATION_SNAPSHOT'
                         where s.task_id = ? and s.source_kind = 'FINAL' and v.state = 'VALID'
@@ -96,8 +99,9 @@ public class AdjudicationRepository {
                         'opinion', r.opinion, 'confirmedPerson', r.confirmed_person, 'evidence', r.evidence,
                         'recordedBy', r.recorded_by, 'resolvedAt', r.resolved_at)
                         order by r.created_at, r.id) from review_issue r
-                        where r.task_id = ? and r.state = 'RESOLVED'), '[]'::jsonb)
-                """, snapshotId, taskId, actorId, taskId, segmentVersion, currentFinalId, taskId, taskId);
+                        where r.task_id = ? and r.seg_version_id = ? and r.state = 'RESOLVED'), '[]'::jsonb)
+                """, snapshotId, taskId, actorId, taskId, segmentVersion, comparisonRoundId,
+                currentFinalId, taskId, taskId, segmentVersion);
     }
 
     // ------------------------------------------------------------ 裁定草稿
@@ -111,26 +115,27 @@ public class AdjudicationRepository {
                                 rs.getObject("guide_version_id", UUID.class),
                                 rs.getString("payload"),
                                 rs.getLong("revision"),
-                                rs.getBoolean("graph_confirmed")),
+                                rs.getBoolean("graph_confirmed"),
+                                rs.getObject("comparison_round_id", UUID.class)),
                         taskId)
                 .stream().findFirst();
     }
 
     public void upsertDraft(UUID taskId, UUID segVersionId, UUID guideVersionId, String payload,
-                            boolean graphConfirmed) {
+                            boolean graphConfirmed, UUID comparisonRoundId) {
         Optional<DraftRow> existing = draft(taskId);
         if (existing.isEmpty()) {
             jdbc.update("""
                     insert into adjudication_draft (id, task_id, seg_version_id, guide_version_id, payload,
-                                                    revision, graph_confirmed)
-                    values (?, ?, ?, ?, ?::jsonb, 1, ?)
-                    """, UUID.randomUUID(), taskId, segVersionId, guideVersionId, payload, graphConfirmed);
+                                                    revision, graph_confirmed, comparison_round_id)
+                    values (?, ?, ?, ?, ?::jsonb, 1, ?, ?)
+                    """, UUID.randomUUID(), taskId, segVersionId, guideVersionId, payload, graphConfirmed, comparisonRoundId);
         } else {
             jdbc.update("""
                     update adjudication_draft set seg_version_id = ?, guide_version_id = ?, payload = ?::jsonb,
-                           revision = revision + 1, graph_confirmed = ?, updated_at = now()
+                           revision = revision + 1, graph_confirmed = ?, comparison_round_id = ?, updated_at = now()
                     where task_id = ?
-                    """, segVersionId, guideVersionId, payload, graphConfirmed, taskId);
+                    """, segVersionId, guideVersionId, payload, graphConfirmed, comparisonRoundId, taskId);
         }
     }
 
@@ -144,34 +149,42 @@ public class AdjudicationRepository {
     public void insertReview(ReviewIssue issue) {
         jdbc.update("""
                 insert into review_issue (id, task_id, object_ref, question, state, opinion,
-                        confirmed_person, evidence, recorded_by, resolved_at)
-                values (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?)
+                        confirmed_person, evidence, recorded_by, resolved_at, seg_version_id)
+                values (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, issue.id(), issue.taskId(), issue.objectRef(), issue.question(), issue.state(),
                 issue.opinion(), issue.confirmedPerson(), issue.evidence(), issue.recordedBy(),
-                issue.resolvedAt() == null ? null : java.sql.Timestamp.from(issue.resolvedAt()));
+                issue.resolvedAt() == null ? null : java.sql.Timestamp.from(issue.resolvedAt()), issue.segVersionId());
     }
 
     public Optional<ReviewIssue> findReview(UUID id) {
-        return jdbc.query("select * from review_issue where id = ?", REVIEW_MAPPER, id)
-                .stream().findFirst();
+        return jdbc.query("""
+                select r.*, r.seg_version_id is null or r.seg_version_id is distinct from t.active_seg_id as historical
+                from review_issue r join annotation_task t on t.id = r.task_id where r.id = ?
+                """, REVIEW_MAPPER, id).stream().findFirst();
     }
 
     public List<ReviewIssue> reviews(UUID taskId) {
-        return jdbc.query("select * from review_issue where task_id = ? order by created_at",
-                REVIEW_MAPPER, taskId);
+        return jdbc.query("""
+                select r.*, r.seg_version_id is null or r.seg_version_id is distinct from t.active_seg_id as historical
+                from review_issue r join annotation_task t on t.id = r.task_id
+                where r.task_id = ? order by r.created_at, r.id
+                """, REVIEW_MAPPER, taskId);
     }
 
     public void resolveReview(UUID id, String opinion, String confirmedPerson, String evidence) {
         jdbc.update("""
-                update review_issue set state = 'RESOLVED', opinion = ?, confirmed_person = ?,
+                update review_issue set state = 'RESOLVED', opinion = ?, confirmed_person = ?, revision = revision + 1,
                        evidence = ?, resolved_at = now()
                 where id = ? and state = 'PENDING'
                 """, opinion, confirmedPerson, evidence, id);
     }
 
     public int pendingReviews(UUID taskId) {
-        Integer n = jdbc.queryForObject("select count(*) from review_issue where task_id = ? "
-                + "and state = 'PENDING'", Integer.class, taskId);
+        Integer n = jdbc.queryForObject("""
+                select count(*) from review_issue r join annotation_task t on t.id = r.task_id
+                    and t.active_seg_id = r.seg_version_id
+                where r.task_id = ? and r.state = 'PENDING'
+                """, Integer.class, taskId);
         return n == null ? 0 : n;
     }
 }

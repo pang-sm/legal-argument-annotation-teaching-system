@@ -6,7 +6,7 @@ import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } f
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
 
@@ -320,15 +320,17 @@ onMounted(loadAll)
                     <td class="num">{{ row.comparable ?? '—' }}</td>
                     <td>
                       <details v-if="row.differences?.length">
-                        <summary>{{ row.differences.length }} 项差异</summary>
+                        <summary>查看 {{ row.differences.length }} 项</summary>
                         <section v-for="item in row.differences" :key="item.itemKey" class="mt-sm">
                           <b>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</b>
+                          <p>{{ teachingFeedbackStatus(item) }}</p>
                           <p>作答：{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</p>
                           <p>标准：{{ teachingAnswerText(item.expected, item.dimension, labelOptions) }}</p>
                           <p>{{ item.difference }}<span v-if="item.guideRef"> · {{ guideReferenceText(item.guideRef) }}</span></p>
                         </section>
                       </details>
-                      <span v-else>{{ row.comparable ? '各项一致' : '—' }}</span>
+                      <span v-else>{{ row.comparable ? '各项一致' : row.configured === 0 ? '未配置' : '—' }}</span>
+                      <p v-if="row.historicalScore" class="note">原版留存 {{ row.historicalScore.correct }} / {{ row.historicalScore.comparable }}</p>
                     </td>
                   </tr>
                 </tbody>
@@ -357,7 +359,7 @@ onMounted(loadAll)
                   <td>{{ teachingDimension(item.dimension) }}</td>
                   <td>{{ teachingAnswerText(item.expectedValue, item.dimension, labelOptions) }}</td>
                   <td>{{ guideReferenceText(item.guideSection) }}</td>
-                  <td>{{ item.enabled ? '参与比对' : '已停用' }}</td>
+                  <td>{{ !item.enabled ? '已停用' : item.answerStatus === 'UNANSWERABLE' ? '不可作答，未计分' : '参与比对' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -392,7 +394,7 @@ onMounted(loadAll)
           <div v-if="relationQuestions.length" class="question-list">
             <div v-for="(question, index) in relationQuestions" :key="question.key" class="adj-line"><strong>{{ readableTeachingRelation(question.key) }}</strong><span class="note">指南 {{ question.guideSection }}</span><button type="button" class="btn-mini btn-mini-danger" :aria-label="`移除关系题 ${index + 1}`" :disabled="busy" @click="relationQuestions.splice(index, 1)">移除题目</button></div>
           </div>
-          <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · 共 {{ questionCount }} 道题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 {{ sectionForLabel(code)?.title ?? '未登记对应章节' }}</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
+          <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · {{ questionCount }} 道可作答题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 {{ sectionForLabel(code)?.title ?? '未登记对应章节' }}</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
           <details v-if="relationQuestions.length" class="answer-technical"><summary>高级详情：关系规范键</summary><p v-for="question in relationQuestions" :key="question.key" class="mono">{{ question.key }}</p></details>
           <button type="button" class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
             生成并发布新答案版本

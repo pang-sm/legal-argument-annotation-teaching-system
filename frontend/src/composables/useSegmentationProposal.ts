@@ -124,7 +124,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
       proposalDirty.value = JSON.stringify(spans.value) !== sentSpans
     } catch (e) {
       saveError.value = errorMessage(e)
-      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && e.status === 409)
+      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && (e.status === 409 || e.status === 412))
       toastError(saveError.value)
     } finally {
       busy.value = false
@@ -139,9 +139,9 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     }
     busy.value = true
     try {
-      await api.post(`/tasks/${taskId}/segmentation-proposals/submit`, {
-        revision: proposal.value.revision,
-        operationId: crypto.randomUUID()
+      const idempotencyKey = crypto.randomUUID()
+      await api.post(`/tasks/${taskId}/segmentation-proposals/submit`, {}, {
+        ifMatch: proposal.value.revision, idempotencyKey
       })
       toastOk('切割提案已提交，等待指定裁定者确认统一切割')
       await loadProposal()

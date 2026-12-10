@@ -14,7 +14,10 @@ public record ReviewIssue(
         String evidence,
         UUID recordedBy,
         Instant resolvedAt,
-        Instant createdAt) {
+        Instant createdAt,
+        long revision,
+        UUID segVersionId,
+        boolean historical) {
 
     public boolean pending() {
         return "PENDING".equals(state);

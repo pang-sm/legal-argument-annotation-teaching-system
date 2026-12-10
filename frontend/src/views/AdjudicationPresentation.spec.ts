@@ -38,6 +38,34 @@ beforeEach(() => {
   } : {})
 })
 
+describe('正式切割的一致率显示与确认', () => {
+  it('按精确门槛标记放行，不把舍入显示值作为阈值', async () => {
+    unified = false
+    const existing = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/tasks/task') return { id: 'task', name: '一致率核对', kind: 'FORMAL',
+        unifiedConfirmed: false, guideVersionId: 'g', revision: 7 } as never
+      if (path.endsWith('/metric-definitions')) return [{ id: 'definition', versionCode: 'v1',
+        state: 'CONFIRMED', approvalEvidence: '测试依据', algorithmCode: 'BOUNDARY_JACCARD_V1' }] as never
+      return await existing(path)
+    })
+    vi.mocked(api.post).mockResolvedValue({ id: 'metric', definitionId: 'definition', value: '0.800000',
+      minimumValue: '0.800000', pairCount: 1, passesFormalGate: true, pairs: [],
+      inputIds: ['p1', 'p2'] })
+    const w = render()
+    await flushPromises()
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeDefined()
+    await button(w, '登记一致性结果').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('精确比率超过 80%')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeUndefined()
+    await button(w, '确认统一切割').trigger('click')
+    expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations',
+      expect.objectContaining({ metricId: 'metric' }), expect.objectContaining({ ifMatch: 7 }))
+    w.unmount()
+  })
+})
+
 describe('裁定展示与来源追溯', () => {
   it('新增草案边界与来源分歧分开标识，不误报一致未切的来源', async () => {
     const originalGet = vi.mocked(api.get).getMockImplementation()!
@@ -112,7 +140,7 @@ describe('裁定展示与来源追溯', () => {
     expect(quotes).toEqual(['甲😀，', '乙。'])
     await button(w, '确认统一切割').trigger('click')
     await flushPromises()
-    expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({ spans: [{ startCp: 0, endCp: 3 }, { startCp: 3, endCp: 5 }] }))
+    expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({ spans: [{ startCp: 0, endCp: 3 }, { startCp: 3, endCp: 5 }] }), expect.objectContaining({ idempotencyKey: expect.any(String) }))
     w.unmount()
   })
 
@@ -160,7 +188,7 @@ describe('裁定展示与来源追溯', () => {
     await button(w, '确认统一切割').trigger('click')
     expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({
       proposalIds: ['p1', 'p2'], spans: [{ startCp: 0, endCp: 1 }, { startCp: 1, endCp: 2 }, { startCp: 2, endCp: 3 }, { startCp: 3, endCp: 5 }]
-    }))
+    }), expect.objectContaining({ idempotencyKey: expect.any(String) }))
     w.unmount()
   })
 
@@ -181,7 +209,7 @@ describe('裁定展示与来源追溯', () => {
     await button(w, '确认统一切割').trigger('click')
     expect(api.post).toHaveBeenCalledWith('/tasks/task/unified-segmentations', expect.objectContaining({
       proposalIds: ['p2'], spans: [{ startCp: 0, endCp: 2 }, { startCp: 2, endCp: 5 }]
-    }))
+    }), expect.objectContaining({ idempotencyKey: expect.any(String) }))
     w.unmount()
   })
 

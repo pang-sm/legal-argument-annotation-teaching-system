@@ -5,6 +5,7 @@ import com.nju.lawarg.common.ErrorCodes;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.adjudication.domain.AdjudicationDecision;
 import com.nju.lawarg.adjudication.infrastructure.AdjudicationRepository;
+import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository;
 import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
 import com.nju.lawarg.common.ApiException;
@@ -24,15 +25,19 @@ public class AdjudicationMaterializer {
     private final AdjudicationRepository repository;
     private final SnapshotRepository snapshots;
 
-    public AdjudicationMaterializer(GuideService guides, AdjudicationRepository repository, SnapshotRepository snapshots) {
+    private final ComparisonRoundRepository rounds;
+
+    public AdjudicationMaterializer(GuideService guides, AdjudicationRepository repository,
+                                   SnapshotRepository snapshots, ComparisonRoundRepository rounds) {
         this.guides = guides;
         this.repository = repository;
         this.snapshots = snapshots;
+        this.rounds = rounds;
     }
 
-    String validateRelabel(RelationPreview preview, UUID taskId, TaskContext ctx, Set<String> segments,
+    String validateRelabel(RelationPreview preview, UUID taskId, TaskContext ctx, UUID roundId, Set<String> segments,
                           com.nju.lawarg.argument.application.RelationValidator validator) {
-        Materialized current = materialize(taskId, ctx);
+        Materialized current = materialize(taskId, ctx, roundId);
         Map<String, ArgumentPayload.RelationNodeInput> nodes = new LinkedHashMap<>();
         for (var node : current.payload().relationNodes()) { nodes.put(node.id(), node); }
         Map<String, String> references = new HashMap<>();
@@ -60,22 +65,39 @@ public class AdjudicationMaterializer {
     // ------------------------------------------------------------ 物化
 
     record Materialized(ArgumentPayload payload, String payloadJson, Map<String, String> elementSources,
-                                List<UUID> decisionIds, boolean graphConfirmed) {
+                                List<UUID> decisionIds, boolean graphConfirmed,
+                                Map<String, AdjudicationDecision> relationDecisions, Set<String> revokedTargets) {
     }
 
     record RelationPreview(String canonicalKey, ArgumentPayload.RelationNodeInput node) {
     }
 
-    Materialized materialize(UUID taskId, TaskContext ctx) {
+    record FrozenRelation(List<SnapshotReadPort.RelationItem> nodes) {}
+
+    Materialized empty() {
+        var payload = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), List.of(), List.of(), List.of());
+        return new Materialized(payload, Json.write(payload), Map.of(), List.of(), false, Map.of(), Set.of());
+    }
+
+    Materialized materialize(UUID taskId, TaskContext ctx, UUID roundId) {
+        return materialize(taskId, ctx, roundId, false);
+    }
+
+    Materialized materializeLegacyReceipt(UUID taskId, TaskContext ctx) {
+        return materialize(taskId, ctx, null, true);
+    }
+
+    private Materialized materialize(UUID taskId, TaskContext ctx, UUID roundId, boolean legacyNodeIds) {
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         List<AdjudicationDecision> decisions = repository.decisions(taskId);
         Set<UUID> revoked = new HashSet<>();
+        Set<String> revokedTargets = new HashSet<>();
         Map<String, AdjudicationDecision> elementDecisions = new LinkedHashMap<>();
         Map<String, AdjudicationDecision> relationDecisions = new LinkedHashMap<>();
         boolean graphConfirmed = false;
 
         for (AdjudicationDecision d : decisions) {
-            if (!d.segVersionId().equals(ctx.activeSegId())) {
+            if (!d.segVersionId().equals(ctx.activeSegId()) || !Objects.equals(d.comparisonRoundId(), roundId)) {
                 continue;
             }
             if (d.revoke()) {
@@ -90,6 +112,7 @@ public class AdjudicationMaterializer {
                     AdjudicationDecision rel = relationDecisions.get(d.targetKey());
                     if (rel != null && rel.id().equals(d.previousDecisionId())) {
                         relationDecisions.remove(d.targetKey());
+                        revokedTargets.add(d.targetKey());
                     }
                 }
                 continue;
@@ -106,6 +129,7 @@ public class AdjudicationMaterializer {
                 graphConfirmed = false; // 结构变更后需重新复核图示
             } else if ("RELATION".equals(d.targetKind())) {
                 relationDecisions.put(d.targetKey(), d);
+                revokedTargets.remove(d.targetKey());
                 graphConfirmed = false;
             }
         }
@@ -118,7 +142,7 @@ public class AdjudicationMaterializer {
             String label = null;
             String proposition = null;
             if ("ADOPT".equals(d.action())) {
-                SnapshotReadPort.SnapshotView source = snapshots.load(taskId, d.sourceSnapshotId());
+                SnapshotReadPort.SnapshotView source = requireValidSource(taskId, d.sourceSnapshotId());
                 for (var e : source.elements()) {
                     if (e.segmentId().equals(segId)) {
                         label = e.labelCode();
@@ -148,13 +172,19 @@ public class AdjudicationMaterializer {
         List<AdjudicationDecision> pendingRelabels = new ArrayList<>();
         for (AdjudicationDecision d : relationDecisions.values()) {
             decisionIds.add(d.id());
-            if ("ADOPT".equals(d.action())) {
-                SnapshotReadPort.SnapshotView source = snapshots.load(taskId, d.sourceSnapshotId());
+            if ("EXCLUDE".equals(d.action())) {
+                continue;
+            }
+            if ("ADOPT".equals(d.action()) || "KEEP_CURRENT".equals(d.action())) {
+                var sourceNodes = "KEEP_CURRENT".equals(d.action())
+                        ? retainedNodes(d)
+                        : requireValidSource(taskId, d.sourceSnapshotId()).relationNodes();
                 Map<String, SnapshotReadPort.RelationItem> byId = new HashMap<>();
-                for (var n : source.relationNodes()) {
+                for (var n : sourceNodes) {
                     byId.put(n.nodeId(), n);
                 }
-                String rootId = copySubtree(d.sourceItemId(), byId, d.id(), nodes);
+                UUID namespace = legacyNodeIds ? d.id() : d.sourceSnapshotId();
+                String rootId = copySubtree(d.sourceItemId(), byId, namespace, nodes);
                 if (rootId == null) {
                     continue;
                 }
@@ -209,15 +239,48 @@ public class AdjudicationMaterializer {
 
         ArgumentPayload payload = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(),
                 new ArrayList<>(elements.values()), new ArrayList<>(nodes.values()), roots);
-        return new Materialized(payload, Json.write(payload), sources, decisionIds, graphConfirmed);
+        return new Materialized(payload, Json.write(payload), sources, decisionIds, graphConfirmed,
+                Map.copyOf(relationDecisions), Set.copyOf(revokedTargets));
+    }
+
+    private List<SnapshotReadPort.RelationItem> retainedNodes(AdjudicationDecision decision) {
+        if (rounds.hasInvalidFinalDependencies(decision.sourceSnapshotId())) {
+            throw ApiException.conflict("COMPARISON_BASE_SOURCE_INVALID", "保留结构的基准最终成果有来源失效，请撤销该决定");
+        }
+        return Json.read(decision.decidedValue(), FrozenRelation.class).nodes();
+    }
+
+    private SnapshotReadPort.SnapshotView requireValidSource(UUID taskId, UUID snapshotId) {
+        var source = snapshots.load(taskId, snapshotId);
+        if (!source.valid()) {
+            throw ApiException.conflict(ErrorCodes.STALE_INPUT, "裁定来源提交已失效");
+        }
+        return source;
+    }
+
+    static FrozenRelation freezeSubtree(SnapshotReadPort.SnapshotView snapshot, String rootId) {
+        Map<String, SnapshotReadPort.RelationItem> byId = new HashMap<>();
+        snapshot.relationNodes().forEach(node -> byId.put(node.nodeId(), node));
+        Map<String, SnapshotReadPort.RelationItem> selected = new LinkedHashMap<>();
+        collectSubtree(rootId, byId, selected);
+        return new FrozenRelation(List.copyOf(selected.values()));
+    }
+
+    private static void collectSubtree(String id, Map<String, SnapshotReadPort.RelationItem> byId,
+                                       Map<String, SnapshotReadPort.RelationItem> selected) {
+        var node = byId.get(id);
+        if (selected.putIfAbsent(id, node) == null) {
+            node.args().stream().filter(SnapshotReadPort.ArgumentItem::relationRef)
+                    .forEach(arg -> collectSubtree(arg.segmentOrRelationId(), byId, selected));
+        }
     }
 
     private String copySubtree(String sourceNodeId, Map<String, SnapshotReadPort.RelationItem> byId,
-                               UUID decisionId, Map<String, ArgumentPayload.RelationNodeInput> out) {
+                               UUID namespace, Map<String, ArgumentPayload.RelationNodeInput> out) {
         if (!byId.containsKey(sourceNodeId)) {
             return null;
         }
-        UUID newId = UUID.nameUUIDFromBytes((decisionId + ":" + sourceNodeId).getBytes(StandardCharsets.UTF_8));
+        UUID newId = UUID.nameUUIDFromBytes((namespace + ":" + sourceNodeId).getBytes(StandardCharsets.UTF_8));
         String id = newId.toString();
         if (out.containsKey(id)) {
             return id;
@@ -226,7 +289,7 @@ public class AdjudicationMaterializer {
         List<ArgumentPayload.ArgInput> args = new ArrayList<>();
         for (var arg : item.args()) {
             if (arg.relationRef()) {
-                String child = copySubtree(arg.segmentOrRelationId(), byId, decisionId, out);
+                String child = copySubtree(arg.segmentOrRelationId(), byId, namespace, out);
                 if (child == null) {
                     return null;
                 }

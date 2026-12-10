@@ -7,7 +7,7 @@ import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { teachingAnswerText, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
+import { teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 
@@ -148,9 +148,11 @@ async function save() {
   busy.value = true
   try {
     const revision = Number(attempt.value.revision)
+    const segVersionId = attempt.value.standardSegVersionId
+    const version = segVersionId ? { segVersionId } : { expectedRevision: revision }
     const saved = await api.put<AttemptView>(
       `/activities/${activityId}/attempts/me`,
-      { payload: JSON.parse(sentPayload), expectedRevision: revision },
+      { payload: JSON.parse(sentPayload), ...version },
       revision
     )
     attempt.value = saved
@@ -162,7 +164,7 @@ async function save() {
   } catch (e) {
     const message = errorMessage(e)
     const status = (e as { status?: number } | null)?.status
-    saveError.value = status === 409 ? `版本冲突：${message}` : `草稿保存失败：${message}`
+    saveError.value = status === 409 || status === 412 ? `版本冲突：${message}` : `草稿保存失败：${message}`
     toastError(saveError.value)
   } finally {
     busy.value = false
@@ -181,7 +183,14 @@ async function submit() {
   busy.value = true
   submitError.value = ''
   try {
-    await api.post(`/activities/${activityId}/attempts/submit`, { ...pendingSubmit.value })
+    const segVersionId = attempt.value.standardSegVersionId
+    if (segVersionId) {
+      await api.post(`/activities/${activityId}/attempts/submit`, { segVersionId }, {
+        ifMatch: pendingSubmit.value.revision, idempotencyKey: pendingSubmit.value.operationId
+      })
+    } else {
+      await api.post(`/activities/${activityId}/attempts/submit`, { ...pendingSubmit.value })
+    }
     toastOk('试标已提交')
     await loadAll()
   } catch (e) {
@@ -258,23 +267,25 @@ onMounted(loadAll)
     </div>
 
     <div v-if="submitted" class="alert alert-ok">
-      已提交。评价仅覆盖该活动实际配置的可比项目：<b>{{ score ?? '无可比较项目' }}</b>。未配置题目不计入分母，也不生成百分制总分。
+      <p>已提交。评价仅覆盖本次答案版本的可比项目 <b>{{ score ?? '无可比较项目' }}</b>。
+        已配置的可作答题漏答计错。未配置的题目不计分。</p>
+      <p v-if="attempt.historicalScore" class="note">原版留存成绩 {{ attempt.historicalScore.correct }} / {{ attempt.historicalScore.comparable }}，包含旧版曾计分的不可作答题。</p>
     </div>
 
     <section v-if="submitted" class="card feedback-report" aria-label="本次试标反馈">
-      <div class="card-head"><h2>分项反馈</h2><span class="pill pill-off">{{ attempt.answerVersion != null ? `本次答案版本 v${attempt.answerVersion}` : '本次提交无绑定答案版本' }}</span><span class="spacer"></span><span v-if="feedback.length" class="pill pill-formal">{{ feedback.filter((item) => item.correct).length }} / {{ feedback.length }} 项一致</span></div>
-      <div v-if="feedback.length === 0" class="empty">该活动未配置可比题目，只记录提交状态。</div>
-      <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': !item.correct }">
-        <div class="row"><span :class="item.correct ? 'chip chip-ok' : 'chip chip-bad'">{{ item.correct ? '与标准一致' : '存在差异' }}</span><h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3></div>
+      <div class="card-head"><h2>分项反馈</h2><span class="pill pill-off">{{ attempt.answerVersion != null ? `本次答案版本 v${attempt.answerVersion}` : '本次提交无绑定答案版本' }}</span><span class="spacer"></span><span v-if="score" class="pill pill-formal">{{ score }} 项一致</span></div>
+      <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，只记录提交状态。</div>
+      <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
+        <div class="row"><span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span><h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3></div>
         <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
-        <div class="feedback-comparison">
+        <div v-if="item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED'" class="feedback-comparison">
           <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
           <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南（未登记具体章节）' }}</router-link></div>
         </div>
         <p class="feedback-explanation">{{ item.difference }}</p>
       </article>
-      <p class="note feedback-footnote">反馈只展示本次提交实际比对的项目，不代表完整标准答案。</p>
+      <p class="note feedback-footnote">反馈按本次提交绑定的版本显示已配置题目。</p>
     </section>
 
     <component :is="submitted ? 'details' : 'div'" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'">
@@ -371,7 +382,7 @@ onMounted(loadAll)
           <div v-for="relation in relations" :key="relation.id" class="rel-row">
             <div class="rr-head">
               <span class="rel-badge" :class="`rel-${relation.kind}`">{{ teachingRelationNames[relation.kind] }} {{ relation.kind }}</span>
-              <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey || '已保存子关系').join(['S', 'A', 'M'].includes(relation.kind) ? ' → ' : '、') }}</span>
+              <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey || '历史子关系（仅展示，不可作答）').join(['S', 'A', 'M'].includes(relation.kind) ? ' → ' : '、') }}</span>
               <span class="spacer"></span>
               <button v-if="!submitted" type="button" class="btn-mini btn-mini-danger" :disabled="busy || submitUncertain" @click="removeRelation(relation.id)">删除</button>
             </div>
@@ -389,3 +400,7 @@ onMounted(loadAll)
 </template>
 
 <style scoped src="../styles/teaching.css"></style>
+
+<style scoped>
+.teaching-view .feedback-unscored { border-left-color: var(--line); }
+</style>

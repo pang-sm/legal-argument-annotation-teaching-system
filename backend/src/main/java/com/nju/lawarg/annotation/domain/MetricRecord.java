@@ -17,5 +17,21 @@ public record MetricRecord(
         String evidence,
         UUID recordedBy,
         boolean confirmed,
-        Instant createdAt) {
+        Instant createdAt,
+        UUID basisSegVersionId,
+        List<Pair> pairs,
+        BigDecimal minimumValue,
+        Integer pairCount) {
+    public record Pair(UUID leftOwnerId, UUID rightOwnerId, UUID leftProposalId, UUID rightProposalId,
+                       int intersection, int union, BigDecimal value) {
+    }
+
+    /** Formal thresholds use integer evidence, independent of displayed values. */
+    public boolean exceedsThreshold() {
+        return pairs.size() == 1 && exceedsEightyPercent(pairs.getFirst().intersection(), pairs.getFirst().union());
+    }
+
+    public static boolean exceedsEightyPercent(int intersection, int union) {
+        return union > 0 && 5L * intersection > 4L * union;
+    }
 }

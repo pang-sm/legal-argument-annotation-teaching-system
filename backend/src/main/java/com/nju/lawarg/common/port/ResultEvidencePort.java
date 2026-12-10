@@ -17,10 +17,15 @@ public interface ResultEvidencePort {
     record FinalEvidence(UUID finalizedBy, UUID previousSnapshotId, UUID replacementId,
                                 Long decisionBoundary, JsonNode reviews, JsonNode decisionIds) {}
 
+    record ComparisonEvidence(UUID id, long revision, int sourceCount, List<ComparisonSource> sources) {}
+
+    record ComparisonSource(UUID snapshotId, UUID ownerId, String contentHash, String submittedAt) {}
+
     Segmentation segmentation(UUID id);
     List<ProposalSource> proposalSources(UUID unifiedId);
     List<ValidityEvent> validityHistory(UUID id);
     FinalEvidence finalEvidence(UUID id);
+    ComparisonEvidence comparisonEvidence(UUID finalId, boolean includeSources);
     Long sourceDraftRevision(UUID taskId, UUID snapshotId);
     List<JsonNode> decisions(UUID finalId, UUID taskId, UUID segId, Long boundary);
 }

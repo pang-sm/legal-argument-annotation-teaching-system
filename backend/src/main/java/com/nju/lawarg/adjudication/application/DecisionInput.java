@@ -16,12 +16,18 @@ public record DecisionInput(
         UUID previousDecisionId,
         Long expectedRevision,
         UUID operationId,
-        UUID expectedSegVersionId) {
+        @com.fasterxml.jackson.annotation.JsonAlias("segVersionId") UUID expectedSegVersionId,
+        UUID expectedComparisonRoundId) {
+
+    public DecisionInput withCondition(long revision, UUID operation) {
+        return new DecisionInput(targetKind, targetKey, sourceSnapshotId, sourceItemId, newValue, action,
+                reason, previousDecisionId, revision, operation, expectedSegVersionId, expectedComparisonRoundId);
+    }
 
     public DecisionInput(String targetKind, String targetKey, UUID sourceSnapshotId, String sourceItemId,
                          JsonNode newValue, String action, String reason, UUID previousDecisionId,
                          Long expectedRevision, UUID operationId) {
         this(targetKind, targetKey, sourceSnapshotId, sourceItemId, newValue, action, reason,
-                previousDecisionId, expectedRevision, operationId, null);
+                previousDecisionId, expectedRevision, operationId, null, null);
     }
 }

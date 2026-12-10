@@ -150,7 +150,8 @@ public class DemoDataInitializer implements ApplicationRunner {
                 "segmentation_boundary",
                 "边界点集合的 Jaccard 系数：|A∩B| / |A∪B|；多名标注员取两两平均值",
                 "任一提案缺失该位置边界即视为不一致",
-                "BOUNDARY_JACCARD_V1", "PROPOSED", null, null, Instant.now()));
+                "BOUNDARY_JACCARD_V1", "PROPOSED", null, null, Instant.now(),
+                MetricDefinition.BOUNDARY_JACCARD, null, null, null));
     }
 
     // ------------------------------------------------------------ 示例任务

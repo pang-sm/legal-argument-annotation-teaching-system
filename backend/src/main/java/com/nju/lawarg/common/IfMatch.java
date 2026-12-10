@@ -1,31 +1,43 @@
 package com.nju.lawarg.common;
 
-/**
- * If-Match 修订号解析。缺失返回 400 MISSING_IF_MATCH；格式非法返回 400 INVALID_IF_MATCH；
- * 与当前修订号不一致由调用方返回 409 STALE_REVISION 并携带 latestRevision。
- */
-public final class IfMatch {
+import org.springframework.http.HttpStatus;
 
-    private IfMatch() {
-    }
+import java.util.function.Supplier;
+
+/** HTTP version preconditions for revisioned resources. */
+public final class IfMatch {
+    private IfMatch() {}
 
     public static long parse(String header) {
+        return require(header);
+    }
+
+    public static long require(String header) {
         if (header == null || header.isBlank()) {
-            throw ApiException.invalid(ErrorCodes.MISSING_IF_MATCH, "写请求必须携带 If-Match 修订号");
+            throw new ApiException(HttpStatus.PRECONDITION_REQUIRED, ErrorCodes.MISSING_IF_MATCH,
+                    "写请求必须携带 If-Match 修订号");
         }
         String value = header.trim();
-        if (value.startsWith("W/")) {
-            value = value.substring(2);
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value = value.substring(1, value.length() - 1);
         }
-        value = value.replace("\"", "").trim();
         try {
-            long revision = Long.parseLong(value);
-            if (revision < 0) {
-                throw new NumberFormatException("negative");
-            }
-            return revision;
+            if (!value.matches("[0-9]+")) throw new NumberFormatException();
+            return Long.parseLong(value);
         } catch (NumberFormatException e) {
             throw ApiException.invalid(ErrorCodes.INVALID_IF_MATCH, "If-Match 必须是整数修订号");
+        }
+    }
+
+    public static <T> T precondition(Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (ApiException e) {
+            if (ErrorCodes.STALE_REVISION.equals(e.code()) && e.latestRevision() != null) {
+                throw new ApiException(HttpStatus.PRECONDITION_FAILED, e.code(), e.getMessage(),
+                        e.details(), e.latestRevision());
+            }
+            throw e;
         }
     }
 }

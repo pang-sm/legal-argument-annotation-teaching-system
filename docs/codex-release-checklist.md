@@ -1,5 +1,16 @@
 # Codex 发布检查清单
 
+## 最终核心业务发布核对
+
+- [x] 从已合并 PR #3、PR #4 的 `bdf95e6` 创建 `feat/final-business-completion`。
+- [x] 读取 R2、完整设计 v2、SRS 与修订版指南。原稿保留在本地。
+- [x] 依据设计 v2 §8.6 表 8-5 追踪 IT-01～IT-17，记录基线已有覆盖和本轮缺口。
+- [x] 从 V8 新增迁移，保留已发布的 V1～V7。保持候选指标种子为 PROPOSED。
+- [x] 全套测试、空库迁移、旧库升级、真实 API 与页面结果见[最终核心业务闭环报告](final-business-completion-report.md)。
+- [x] 发布清单限定为源码、回归测试、验收脚本与指定文档。提交哈希、推送与 Draft PR 状态由 Git 与 GitHub 记录。
+
+下方为 2026-12-09 的历史发布记录。
+
 日期：2026-12-09。分支：feat/codex-engineering-hardening；基线：c094ad8。用户本轮明确要求只提交、不推送，不合并原分支。
 
 ## 需求与指南

@@ -130,6 +130,37 @@ class AnnotationIT extends SupportFlows {
         int statusTwo = two.get();
         pool.shutdown();
 
-        assertThat(List.of(statusOne, statusTwo)).containsExactlyInAnyOrder(200, 409);
+        assertThat(List.of(statusOne, statusTwo)).containsExactlyInAnyOrder(200, 412);
+    }
+
+    @Test
+    void conditionalSubmissionUsesHeaderRevisionAndIdempotencyWithoutLeakingOtherDrafts() {
+        Flow flow = prepareFlow("conditional-submit", "SF", "SF");
+        String base = "/api/v1/tasks/" + flow.taskId();
+        var author = login(flow.world().annotatorALogin());
+        var draft = getDraft(flow.world().annotatorALogin(), flow.taskId());
+        long revision = revision(draft);
+        var body = Map.of("segVersionId", flow.segVersionId());
+        var headers = api().headers(author, true);
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        var missing = rest.exchange(base + "/submissions", org.springframework.http.HttpMethod.POST,
+                new org.springframework.http.HttpEntity<>(body, headers), Map.class);
+        assertThat(missing.getStatusCode().value()).isEqualTo(428);
+        headers.setIfMatch("\"" + (revision + 1) + "\"");
+        var stale = rest.exchange(base + "/submissions", org.springframework.http.HttpMethod.POST,
+                new org.springframework.http.HttpEntity<>(body, headers), Map.class);
+        assertThat(stale.getStatusCode().value()).isEqualTo(412);
+        assertThat(stale.getBody()).containsEntry("latestRevision", (int) revision);
+        headers.setIfMatch("\"" + revision + "\"");
+        var request = new org.springframework.http.HttpEntity<>(body, headers);
+        var first = rest.exchange(base + "/submissions", org.springframework.http.HttpMethod.POST, request, Map.class);
+        var replay = rest.exchange(base + "/submissions", org.springframework.http.HttpMethod.POST, request, Map.class);
+        assertThat(first.getStatusCode().value()).isEqualTo(200);
+        assertThat(replay.getBody()).isEqualTo(first.getBody());
+        headers.setIfMatch("\"" + (revision + 1) + "\"");
+        assertThat(rest.exchange(base + "/submissions", org.springframework.http.HttpMethod.POST,
+                new org.springframework.http.HttpEntity<>(body, headers), Map.class).getStatusCode().value()).isEqualTo(409);
+        assertThat(api().get(login(flow.world().annotatorBLogin()), base + "/snapshots/" + first.getBody().get("snapshotId"),
+                Map.class).getStatusCode().value()).isEqualTo(404);
     }
 }

@@ -93,6 +93,15 @@ class DemoReviewIT extends SupportFlows {
                 Map.of("approve", true, "note", "自审"), Map.class);
         assertThat(forbidden.getStatusCode().value()).isEqualTo(403);
 
+        var rejected = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
+                Map.of("approve", false, "note", "人工退回复核"), Map.class);
+        assertThat(rejected.getStatusCode().value()).isEqualTo(200);
+        assertThat(rejected.getBody()).containsEntry("demoState", "REJECTED");
+        List<Map<String, Object>> afterRejection = api().get(login(annotator), "/api/v1/demo-samples", List.class).getBody();
+        assertThat(afterRejection).noneMatch(m -> taskId.toString().equals(m.get("id")));
+        assertThat(api().post(creatorSession, "/api/v1/tasks/" + taskId + "/demo/submit", Map.of(), Map.class)
+                .getStatusCode().value()).isEqualTo(200);
+
         ResponseEntity<Map> approved = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
                 Map.of("approve", true, "note", "已人工核对示范答案"), Map.class);
         assertThat(approved.getStatusCode().value()).isEqualTo(200);

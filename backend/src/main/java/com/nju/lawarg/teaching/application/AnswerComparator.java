@@ -1,7 +1,9 @@
 package com.nju.lawarg.teaching.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.nju.lawarg.argument.domain.RelationKind;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.guide.domain.GuideRuleSet;
 import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
 import org.springframework.stereotype.Service;
 
@@ -23,7 +25,8 @@ import java.util.TreeSet;
 public class AnswerComparator {
 
     public record ItemOutcome(String itemId, String itemKey, String dimension, String expected,
-                              String actual, boolean correct, String difference, String guideRef) {
+                              String actual, boolean correct, String difference, String guideRef,
+                              String answerStatus) {
     }
 
     public record Outcome(List<ItemOutcome> items, int comparable, int correct) {
@@ -41,7 +44,8 @@ public class AnswerComparator {
         for (TeachingAttemptPayload.ElementAnswer e : safe(attempt.elements())) {
             labels.put(e.segmentKey(), e.labelCode());
         }
-        Set<String> canonicalKeys = canonicalKeys(attempt);
+        Set<String> canonicalKeys = canonicalKeys(attempt).stream().filter(AnswerComparator::flatKey)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
         Map<String, Set<String>> membersByKind = new HashMap<>();
         for (String key : canonicalKeys) {
             int open = key.indexOf('(');
@@ -62,13 +66,15 @@ public class AnswerComparator {
             String expectedText = expectedText(spec.dimension(), expected);
             String actualText;
             boolean ok;
+            boolean answered;
             String difference;
             switch (spec.dimension()) {
                 case "ELEMENT_LABEL" -> {
                     String actual = labels.get(spec.itemKey());
-                    actualText = actual == null ? "（未标注）" : actual;
-                    ok = actual != null && actual.equals(expected.path("labelCode").asText());
-                    difference = ok ? "与标准标注一致" : "实际类型与标准结果不同";
+                    answered = actual != null && !actual.isBlank();
+                    actualText = answered ? actual : "（未标注）";
+                    ok = answered && actual.equals(expected.path("labelCode").asText());
+                    difference = ok ? "与标准标注一致" : answered ? "实际类型与标准结果不同" : "此题未作答";
                 }
                 case "RELATION_KEY", "RELATION_DIRECTION" -> {
                     ok = canonicalKeys.contains(expectedText);
@@ -76,7 +82,8 @@ public class AnswerComparator {
                     if (actualText.isEmpty()) {
                         actualText = "（未建立该关系）";
                     }
-                    difference = ok ? "关系结构一致" : "缺少该关系或方向/参数不同";
+                    answered = ok || hasAttemptedRelation(expectedText, canonicalKeys);
+                    difference = ok ? "关系结构一致" : answered ? "关系类型或方向不同" : "未建立该题要求的片段关系";
                 }
                 case "RELATION_MEMBER" -> {
                     String kind = expected.path("kind").asText();
@@ -84,24 +91,25 @@ public class AnswerComparator {
                     Set<String> candidateMembers = membersByKind.getOrDefault(kind, Set.of());
                     ok = candidateMembers.stream().anyMatch(members -> splitMembers(members).equals(expectedMembers));
                     actualText = String.join("；", candidateMembers);
-                    difference = ok ? "成员齐备" : "组合或匹配成员不完整";
+                    answered = candidateMembers.stream().map(AnswerComparator::splitMembers)
+                            .anyMatch(members -> members.stream().anyMatch(expectedMembers::contains));
+                    difference = ok ? "成员齐备" : answered ? "组合或匹配成员不完整" : "未建立该题要求的片段关系";
                 }
-                default -> {
-                    actualText = "（未配置比较规则）";
-                    ok = false;
-                    difference = "该维度尚未配置比较规则，不计入分数";
-                }
+                default -> throw new IllegalStateException("未配置比较维度: " + spec.dimension());
             }
             if (ok) {
                 correctCount++;
             }
             outcomes.add(new ItemOutcome(spec.id(), spec.itemKey(), spec.dimension(), expectedText,
-                    actualText, ok, difference, spec.guideSection()));
+                    actualText, ok, difference, spec.guideSection(), answered ? "ANSWERED" : "NOT_ANSWERED"));
         }
         return new Outcome(outcomes, comparable, correctCount);
     }
 
     static boolean hasExpectedValue(String dimension, JsonNode expected) {
+        if (dimension == null || expected == null) {
+            return false;
+        }
         return switch (dimension) {
             case "ELEMENT_LABEL" -> !expected.path("labelCode").asText("").isBlank();
             case "RELATION_KEY", "RELATION_DIRECTION" -> !expected.path("canonicalKey").asText("").isBlank();
@@ -109,6 +117,57 @@ public class AnswerComparator {
                     && !expected.path("members").asText("").isBlank();
             default -> false;
         };
+    }
+
+    static String unanswerableReason(String itemKey, String dimension, JsonNode expected,
+                                     Set<String> segmentKeys, GuideRuleSet guide) {
+        if (!hasExpectedValue(dimension, expected)) {
+            return "该题没有可用的标准答案或比较维度";
+        }
+        if ("ELEMENT_LABEL".equals(dimension)) {
+            return segmentKeys.contains(itemKey) && guide.hasLabel(expected.path("labelCode").asText())
+                    ? null : "要素题必须引用本活动固定片段和绑定指南中的标签";
+        }
+        String kind;
+        String members;
+        if ("RELATION_MEMBER".equals(dimension)) {
+            kind = expected.path("kind").asText();
+            members = expected.path("members").asText();
+        } else {
+            String key = expected.path("canonicalKey").asText();
+            int open = key.indexOf('(');
+            if (open != 1 || !key.endsWith(")")) {
+                return "关系题须使用平面关系规范键";
+            }
+            kind = key.substring(0, open);
+            members = key.substring(open + 1, key.length() - 1);
+        }
+        var relationKind = RelationKind.parse(kind).filter(value -> value.name().equals(kind)).orElse(null);
+        if (relationKind == null || members.indexOf('(') >= 0 || members.indexOf(')') >= 0) {
+            return "关系题仅支持固定片段，不支持子关系或嵌套";
+        }
+        List<String> parts = List.of(members.split(",", -1));
+        if (parts.size() < relationKind.minArgs() || parts.size() > relationKind.maxArgs()
+                || new HashSet<>(parts).size() != parts.size()
+                || parts.stream().anyMatch(part -> !part.startsWith("P:") || !segmentKeys.contains(part.substring(2)))) {
+            return "关系参数必须是本活动中符合关系元数的不同固定片段";
+        }
+        if (!"RELATION_MEMBER".equals(dimension) && !relationKind.ordered()
+                && !parts.equals(parts.stream().sorted().toList())) {
+            return "无序关系的规范键须按片段键排序";
+        }
+        return null;
+    }
+
+    private static boolean flatKey(String key) {
+        return key.length() > 2 && key.charAt(1) == '(' && key.indexOf('(', 2) < 0 && key.endsWith(")");
+    }
+
+    private static boolean hasAttemptedRelation(String expected, Set<String> keys) {
+        String expectedMembers = expected.substring(expected.indexOf('(') + 1, expected.length() - 1);
+        Set<String> target = splitMembers(expectedMembers);
+        return keys.stream().anyMatch(key -> key.contains("(") && key.endsWith(")")
+                && splitMembers(key.substring(key.indexOf('(') + 1, key.length() - 1)).equals(target));
     }
 
     static String expectedText(String dimension, JsonNode expected) {

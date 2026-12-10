@@ -188,6 +188,134 @@ class SegmentationIT extends AbstractFlowIT {
     }
 
     @Test
+    void formalMetricRejectsRepeatedProposalAndKeepsExactEvidence() {
+        Prepared p = prepare("metric-evidence", spans(25, 50, 100), spans(25, 50, 75, 100), true);
+        var repeated = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(),
+                List.of(p.proposalA(), p.proposalB(), p.proposalA()));
+        assertThat(repeated.getStatusCode().value()).isEqualTo(422);
+        assertThat(repeated.getBody()).containsEntry("code", "DUPLICATE_OWNER_PROPOSAL");
+
+        var metric = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(),
+                List.of(p.proposalA(), p.proposalB()));
+        assertThat(metric.getStatusCode().value()).isEqualTo(200);
+        assertThat(metric.getBody()).containsEntry("minimumValue", "0.800000")
+                .containsEntry("pairCount", 1).containsEntry("passesFormalGate", false);
+        var pair = (Map<?, ?>) ((List<?>) metric.getBody().get("pairs")).getFirst();
+        assertThat(pair.get("intersection")).isEqualTo(4);
+        assertThat(pair.get("union")).isEqualTo(5);
+        assertThat(pair.get("leftProposalId")).isEqualTo(p.proposalA());
+        assertThat(pair.get("rightProposalId")).isEqualTo(p.proposalB());
+        assertThat(api().get(login(p.world().annotatorALogin()), "/api/v1/tasks/" + p.taskId() + "/metrics", String.class)
+                .getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void missingWrittenApprovalCannotConfirmAndSameVersionCannotRewriteIt() {
+        UUID definition = newMetricDefinition();
+        var admin = loginForMetricAdmin("approval");
+        String path = "/api/v1/admin/metric-definitions/" + definition + "/confirm";
+        var empty = api().post(admin, path, Map.of(), Map.class);
+        assertThat(empty.getStatusCode().value()).isEqualTo(422);
+        assertThat(empty.getBody()).containsEntry("code", "MISSING_METRIC_APPROVAL");
+
+        Map<String, Object> first = Map.of("approvalEvidence", "隔离测试批准依据", "approvedBy", "测试负责人",
+                "approvedOn", "2020-01-01");
+        var accepted = api().post(admin, path, first, Map.class);
+        assertThat(accepted.getStatusCode().value()).isEqualTo(200);
+        assertThat(accepted.getBody()).containsEntry("approvalEvidence", "隔离测试批准依据")
+                .containsEntry("approvedBy", "测试负责人").containsEntry("approvedOn", "2020-01-01");
+        var changed = api().post(admin, path, Map.of("approvalEvidence", "改写依据", "approvedBy", "另一个人",
+                "approvedOn", "2020-01-02"), Map.class);
+        assertThat(changed.getStatusCode().value()).isEqualTo(409);
+        assertThat(changed.getBody()).containsEntry("code", "METRIC_APPROVAL_FROZEN");
+    }
+
+    @Test
+    void threeIndependentProposalsAreRecordedButCannotConfirmFormalUntilPolicyIsApproved() {
+        World world = worldWithText("metric-three", "甲".repeat(100));
+        String third = uniqueLogin("third-annotator");
+        UUID thirdId = fixtures.user(third, "ANNOTATOR");
+        var task = api().post(login(world.creatorLogin()), "/api/v1/tasks", Map.of(
+                "name", "多人切割候选口径", "kind", "FORMAL", "scopeId", world.scopeId(),
+                "guideVersionId", world.guideId(), "adjudicatorId", world.adjudicatorId(),
+                "annotatorIds", List.of(world.annotatorAId(), world.annotatorBId(), thirdId)), Map.class);
+        assertThat(task.getStatusCode().value()).isEqualTo(201);
+        UUID id = UUID.fromString(task.getBody().get("id").toString());
+        var versions = new java.util.ArrayList<String>();
+        for (String name : List.of(world.annotatorALogin(), world.annotatorBLogin(), third)) {
+            versions.add(saveProposal(name, id, spans(50, 100), 0).get("segVersionId").toString());
+            assertThat(submitProposal(name, id, 1).getStatusCode().value()).isEqualTo(200);
+        }
+        UUID definition = newMetricDefinition();
+        confirmMetricDefinition(fixtures.user(uniqueLogin("multi-admin"), "ADMIN"), definition);
+        var adjudicator = login(world.adjudicatorLogin());
+        var metric = recordMetric(adjudicator, id, definition, versions);
+        assertThat(metric.getStatusCode().value()).isEqualTo(200);
+        assertThat(metric.getBody()).containsEntry("value", "1.000000").containsEntry("minimumValue", "1.000000")
+                .containsEntry("pairCount", 3).containsEntry("passesFormalGate", false);
+        var result = confirmUnified(adjudicator, id, versions, spans(50, 100),
+                UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(result.getStatusCode().value()).isEqualTo(409);
+        assertThat(result.getBody()).containsEntry("code", "MULTI_PERSON_POLICY_PENDING");
+        var mismatched = confirmUnified(adjudicator, id, versions.subList(0, 2), spans(50, 100),
+                UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(mismatched.getStatusCode().value()).isEqualTo(409);
+        assertThat(mismatched.getBody()).containsEntry("code", "STALE_INPUT");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void migrationAdviceUsesSameTaskVersionIntervalsAndDoesNotMutateDrafts() {
+        String text = "甲😀𠀀乙丙丁戊己";
+        World world = worldWithText("migration-advice", text);
+        var created = api().post(login(world.creatorLogin()), "/api/v1/tasks", Map.of(
+                "name", "历史切割建议", "kind", "DEMO", "scopeId", world.scopeId(),
+                "guideVersionId", world.guideId(), "adjudicatorId", world.adjudicatorId(),
+                "annotatorIds", List.of(world.annotatorAId())), Map.class);
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        UUID id = UUID.fromString(created.getBody().get("id").toString());
+        var adj = login(world.adjudicatorLogin());
+        var old = confirmUnified(adj, id, List.of(), spans(2, 5, 8), UUID.randomUUID());
+        assertThat(old.getStatusCode().value()).isEqualTo(200);
+        String oldId = old.getBody().get("unifiedId").toString();
+        var draft = getDraft(world.annotatorALogin(), id);
+        assertThat(draft).containsEntry("segVersionId", oldId);
+        List<Map<String, Object>> elements = ((List<Map<String, Object>>) draft.get("segments")).stream()
+                .map(item -> Map.of("segmentId", item.get("segmentId"), "labelCode", (Object) "SF")).toList();
+        assertThat(saveDraft(world.annotatorALogin(), id, elements, List.of(), List.of(), 0)
+                .getStatusCode().value()).isEqualTo(200);
+
+        var next = confirmUnified(adj, id, List.of(), spans(2, 3, 6, 8), UUID.randomUUID());
+        assertThat(next.getStatusCode().value()).isEqualTo(200);
+        String nextId = next.getBody().get("unifiedId").toString();
+        String path = "/api/v1/tasks/" + id + "/segmentation-migration-advice?oldSegVersionId="
+                + oldId + "&newSegVersionId=";
+        var advice = api().get(adj, path + nextId, Map.class);
+        assertThat(advice.getStatusCode().value()).isEqualTo(200);
+        assertThat(advice.getBody()).containsEntry("requiresAlignment", false).containsEntry("code", "OK");
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) advice.getBody().get("entries");
+        assertThat(entries.get(0)).containsEntry("flags", List.of("EXACT"));
+        assertThat(entries.get(1)).containsEntry("flags", List.of("SPLIT", "MERGE"));
+        List<Map<String, Object>> links = (List<Map<String, Object>>) entries.get(1).get("candidates");
+        assertThat(links.get(1)).containsEntry("overlapCp", 2);
+        assertThat(api().get(login(world.annotatorALogin()), path + nextId, Map.class)
+                .getStatusCode().value()).isEqualTo(200);
+        String outsider = uniqueLogin("migration-outsider");
+        fixtures.user(outsider, "ANNOTATOR");
+        assertThat(api().get(login(outsider), path + nextId, Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(adj, path + UUID.randomUUID(), Map.class).getStatusCode().value()).isEqualTo(404);
+        Map<String, Object> unchangedDraft = getDraft(world.annotatorALogin(), id);
+        assertThat(unchangedDraft).containsEntry("segVersionId", oldId).containsEntry("staleSegmentation", true);
+        assertThat((List<?>) unchangedDraft.get("elements")).hasSize(3);
+    }
+
+    private TestApi.Session loginForMetricAdmin(String prefix) {
+        String login = uniqueLogin(prefix);
+        fixtures.user(login, "ADMIN");
+        return login(login);
+    }
+
+    @Test
     void coverageGapIsRejectedBeforeSaving() {
         World world = world("gap");
         Map<String, Object> task = createFormalTask(world, "切割校验");
@@ -213,16 +341,38 @@ class SegmentationIT extends AbstractFlowIT {
         ResponseEntity<Map> missing = api().put(session,
                 "/api/v1/tasks/" + taskId + "/segmentation-proposals/me",
                 Map.of("spans", spans), null, Map.class);
-        assertThat(missing.getStatusCode().value()).isEqualTo(400);
+        assertThat(missing.getStatusCode().value()).isEqualTo(428);
         assertThat(missing.getBody().get("code")).isEqualTo("MISSING_IF_MATCH");
 
         saveProposal(world.annotatorALogin(), taskId, spans, 0);
         ResponseEntity<Map> stale = api().put(session,
                 "/api/v1/tasks/" + taskId + "/segmentation-proposals/me",
                 Map.of("spans", spans), 0L, Map.class);
-        assertThat(stale.getStatusCode().value()).isEqualTo(409);
+        assertThat(stale.getStatusCode().value()).isEqualTo(412);
         assertThat(stale.getBody().get("code")).isEqualTo("STALE_REVISION");
         assertThat(stale.getBody().get("latestRevision")).isEqualTo(1);
+    }
+
+    @Test
+    void unifiedConfirmationChecksTaskEtagAndReturnsTheCommittedRevision() {
+        Prepared p = prepare("unified-etag", spans(50, 100), spans(50, 100), true);
+        var proposalIds = List.of(p.proposalA(), p.proposalB());
+        var metric = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(), proposalIds);
+        assertThat(metric.getStatusCode().value()).isEqualTo(200);
+        String path = "/api/v1/tasks/" + p.taskId() + "/unified-segmentations";
+        var content = Map.of("proposalIds", proposalIds, "metricId", metric.getBody().get("id"),
+                "spans", spans(50, 100), "operationId", UUID.randomUUID());
+        Long revision = jdbc.queryForObject("select revision from annotation_task where id=?", Long.class, p.taskId());
+        assertThat(versionedPost(p.adjudicator(), path, content, null).getStatusCode().value()).isEqualTo(428);
+        var stale = versionedPost(p.adjudicator(), path, content, revision + 1);
+        assertThat(stale.getStatusCode().value()).isEqualTo(412);
+        assertThat(stale.getBody()).containsEntry("code", "STALE_REVISION");
+        var success = versionedPost(p.adjudicator(), path, content, revision);
+        assertThat(success.getStatusCode().value()).isEqualTo(200);
+        assertThat(success.getHeaders().getETag()).isEqualTo("\"" + (revision + 1) + "\"");
+        var replay = versionedPost(p.adjudicator(), path, content, revision);
+        assertThat(replay.getBody()).isEqualTo(success.getBody());
+        assertThat(replay.getHeaders().getETag()).isEqualTo(success.getHeaders().getETag());
     }
 
     @Test
@@ -247,10 +397,18 @@ class SegmentationIT extends AbstractFlowIT {
         assertThat(save.getStatusCode().value()).as(String.valueOf(save.getBody())).isEqualTo(200);
         assertThat(((Number) save.getBody().get("revision")).longValue()).isEqualTo(1);
 
-        // 以相同提案重新确认一个新统一版，旧草稿必须保留但标记为历史失效
-        ResponseEntity<Map> second = confirmUnified(p.adjudicator(), p.taskId(),
+        // 相同提案仍可用于新统一版，但必须重新登记，指标需绑定当前切割依据。
+        var staleMetric = confirmUnified(p.adjudicator(), p.taskId(),
                 List.of(p.proposalA(), p.proposalB()), spans(50, 100),
                 UUID.fromString(metric.getBody().get("id").toString()));
+        assertThat(staleMetric.getStatusCode().value()).isEqualTo(409);
+        assertThat(staleMetric.getBody()).containsEntry("code", "STALE_INPUT");
+        var freshMetric = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(), List.of(p.proposalA(), p.proposalB()));
+        assertThat(freshMetric.getStatusCode().value()).isEqualTo(200);
+        assertThat(freshMetric.getBody()).containsEntry("basisSegVersionId", firstUnified);
+        ResponseEntity<Map> second = confirmUnified(p.adjudicator(), p.taskId(),
+                List.of(p.proposalA(), p.proposalB()), spans(50, 100),
+                UUID.fromString(freshMetric.getBody().get("id").toString()));
         assertThat(second.getStatusCode().value()).isEqualTo(200);
         assertThat(second.getBody().get("unifiedId")).isNotEqualTo(firstUnified);
 

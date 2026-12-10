@@ -19,8 +19,22 @@ abstract class SupportFlows extends AbstractFlowIT {
                 String proposalA, String proposalB) {
     }
 
-    @SuppressWarnings("unchecked")
     protected Flow prepareFlow(String prefix, String labelA, String labelB) {
+        Flow flow = prepareUnfrozenFlow(prefix, labelA, labelB);
+        var result = freeze(login(flow.world().adjudicatorLogin()), flow.taskId(), List.of(flow.snapshotA(), flow.snapshotB()));
+        assertThat(result.getStatusCode().value()).as(String.valueOf(result.getBody())).isEqualTo(200);
+        return flow;
+    }
+
+    protected ResponseEntity<Map> freeze(TestApi.Session adjudicator, UUID taskId, List<String> snapshots) {
+        var task = api().get(adjudicator, "/api/v1/tasks/" + taskId, Map.class).getBody();
+        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/comparison-rounds", Map.of(
+                "snapshotIds", snapshots, "expectedTaskRevision", task.get("revision"),
+                "operationId", UUID.randomUUID().toString()), Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    protected Flow prepareUnfrozenFlow(String prefix, String labelA, String labelB) {
         World world = worldWithText(prefix, "甲".repeat(60));
         Map<String, Object> task = createFormalTask(world, prefix + " 流程任务");
         UUID taskId = UUID.fromString(task.get("id").toString());
@@ -99,7 +113,11 @@ abstract class SupportFlows extends AbstractFlowIT {
 
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> decide(TestApi.Session adjudicator, UUID taskId, Map<String, Object> body) {
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", body, Map.class);
+        Map<String, Object> request = new java.util.LinkedHashMap<>(body);
+        if (!request.containsKey("expectedRevision") && !"CONFIRM_GRAPH".equals(request.get("action"))) {
+            request.put("expectedRevision", revision(adjudicationDraft(adjudicator, taskId)));
+        }
+        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, Map.class);
     }
 
     @SuppressWarnings("unchecked")

@@ -216,15 +216,25 @@ class ExportIT extends SupportFlows {
                 select ?, task_id, 'FINAL', seg_version_id, guide_version_id, content_hash from annotation_snapshot where id = ?
                 """, historical, UUID.fromString(current.finalSnapshotId()));
         jdbc.update("""
+                with legacy_decisions as (
+                    insert into adjudication_decision(id, task_id, seg_version_id, target_kind, target_key,
+                        source_snapshot_id, source_item_id, action, decided_value, reason, decided_by)
+                    select gen_random_uuid(), d.task_id, d.seg_version_id, d.target_kind, d.target_key,
+                        d.source_snapshot_id, d.source_item_id, d.action, d.decided_value, d.reason, d.decided_by
+                    from final_snapshot_decision f join adjudication_decision d on d.id = f.decision_id
+                    where f.final_snapshot_id = ?
+                    returning id
+                )
                 insert into final_snapshot_decision (final_snapshot_id, decision_id)
-                select ?, decision_id from final_snapshot_decision where final_snapshot_id = ?
-                """, historical, UUID.fromString(current.finalSnapshotId()));
+                select ?, id from legacy_decisions
+                """, UUID.fromString(current.finalSnapshotId()), historical);
         var reply = api().get(current.adjudicator(), "/api/v1/tasks/" + current.flow().taskId()
                 + "/results/" + historical, Map.class);
         assertThat(reply.getStatusCode().is2xxSuccessful()).isTrue();
         var result = com.nju.lawarg.common.Json.mapper().valueToTree(reply.getBody());
         assertThat(result.path("valid").asBoolean()).isFalse();
         var evidence = result.at("/result/provenance");
+        assertThat(evidence.has("comparisonRound")).isFalse();
         assertThat(evidence.path("historyCaptured").asBoolean()).isFalse();
         assertThat(evidence.path("reviews").isNull()).isTrue();
         assertThat(evidence.path("decisions").size()).isEqualTo(4);
@@ -253,7 +263,8 @@ class ExportIT extends SupportFlows {
         api().post(finalized.adjudicator(), "/api/v1/tasks/" + finalized.flow().taskId() + "/decisions",
                 Map.of("targetKind", "ELEMENT", "targetKey", finalized.flow().segmentIds().get(0),
                         "action", "RELABEL", "newValue", Map.of("labelCode", "GF"),
-                        "reason", "重新标注"), Map.class);
+                        "reason", "重新标注", "expectedRevision",
+                        revision(adjudicationDraft(finalized.adjudicator(), finalized.flow().taskId()))), Map.class);
         ResponseEntity<Map> response = api().post(finalized.adjudicator(),
                 "/api/v1/tasks/" + finalized.flow().taskId() + "/exports",
                 Map.of("snapshotId", finalized.finalSnapshotId(), "format", "JSON"), Map.class);
@@ -271,10 +282,16 @@ class ExportIT extends SupportFlows {
     void resultWithoutRelationsExportsEmptyRootsButNoSvg() {
         Flow flow = prepareFlow("norel", "SF", "SF");
         TestApi.Session adjudicator = login(flow.world().adjudicatorLogin());
-        // 只采纳要素，不采纳任何关系
+        // 无关系仍可导出。冻结来源含有的关系须先留下不采纳理由。
         for (String segmentId : flow.segmentIds()) {
             adoptElement(adjudicator, flow.taskId(), flow.snapshotA(), segmentId, "采纳要素");
         }
+        var relationTarget = (Map<?, ?>) ((List<?>) adjudicationDraft(adjudicator, flow.taskId())
+                .get("relationTargets")).getFirst();
+        var exclusion = decide(adjudicator, flow.taskId(), Map.of("targetKind", "RELATION",
+                "targetKey", relationTarget.get("targetKey"), "sourceSnapshotId", flow.snapshotA(),
+                "sourceItemId", flow.relationNodeA(), "action", "EXCLUDE", "reason", "本案不采用该支持关系"));
+        assertThat(exclusion.getStatusCode().value()).as(String.valueOf(exclusion.getBody())).isEqualTo(200);
         api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
                 Map.of("reason", "复核", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());

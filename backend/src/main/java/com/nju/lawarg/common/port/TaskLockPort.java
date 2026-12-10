@@ -3,10 +3,12 @@ package com.nju.lawarg.common.port;
 import java.util.UUID;
 
 /**
- * 任务行锁。所有结构写操作（切割、草稿、提交、裁定、最终确认）先锁 task 行，
- * 避免“校验通过后依据被替换”的竞态；每个命令只修改一个任务。
+ * 任务行锁。结构变更排他，个人草稿及提交共享锁定切割/指南上下文。
+ * 同一账号的个人草稿和提交再通过账号锁串行。
  */
 public interface TaskLockPort {
 
     void lockTask(UUID taskId);
+
+    void lockTaskForAnnotation(UUID taskId);
 }

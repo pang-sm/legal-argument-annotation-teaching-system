@@ -1,9 +1,9 @@
 package com.nju.lawarg.annotation.api;
 
-import com.nju.lawarg.common.ErrorCodes;
-
 import com.nju.lawarg.annotation.application.AnnotationService;
+import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.IfMatch;
+import com.nju.lawarg.common.IdempotencyKey;
 import com.nju.lawarg.common.port.SnapshotReadPort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,20 +41,31 @@ public class AnnotationController {
     public ResponseEntity<AnnotationService.DraftView> save(
             @PathVariable UUID taskId,
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch,
             @RequestBody AnnotationService.SaveDraftRequest request) {
-        long revision = IfMatch.parse(ifMatch);
-        var view = annotations.saveDraft(taskId, request, revision);
+        if (ifNoneMatch != null && (!"*".equals(ifNoneMatch) || ifMatch != null)) {
+            throw ApiException.badRequest("新建草稿应单独使用 If-None-Match: *");
+        }
+        long revision = ifNoneMatch == null ? IfMatch.require(ifMatch) : 0;
+        var view = IfMatch.precondition(() -> annotations.saveDraft(taskId, request, revision));
         return ResponseEntity.ok().eTag(String.valueOf(view.revision())).body(view);
     }
 
     @PostMapping("/submissions")
-    public Map<String, Object> submit(@PathVariable UUID taskId, @RequestBody SubmitRequest request) {
-        if (request.operationId() == null) {
-            throw com.nju.lawarg.common.ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID,
-                    "提交必须携带 operationId");
+    public Map<String, Object> submit(@PathVariable UUID taskId,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestHeader(value = "Idempotency-Key", required = false) String operationKey,
+            @RequestBody SubmitRequest request) {
+        if (ifMatch == null && operationKey == null && request.draftRevision() != null) {
+            return annotations.submit(taskId, request.draftRevision(), request.segVersionId(),
+                    IdempotencyKey.resolve(null, request.operationId()));
         }
-        return annotations.submit(taskId, request.draftRevision() == null ? 0 : request.draftRevision(),
-                request.segVersionId(), request.operationId());
+        long revision = IfMatch.require(ifMatch);
+        if (request.draftRevision() != null && request.draftRevision() != revision) {
+            throw ApiException.badRequest("If-Match 与 draftRevision 不一致");
+        }
+        UUID operationId = IdempotencyKey.resolve(operationKey, request.operationId());
+        return IfMatch.precondition(() -> annotations.submit(taskId, revision, request.segVersionId(), operationId));
     }
 
     @GetMapping("/snapshots")

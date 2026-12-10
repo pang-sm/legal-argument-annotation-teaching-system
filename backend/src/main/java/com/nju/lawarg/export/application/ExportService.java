@@ -2,10 +2,12 @@ package com.nju.lawarg.export.application;
 
 import com.nju.lawarg.common.ErrorCodes;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.annotation.application.SegmentationService;
+import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
 import com.nju.lawarg.common.port.ResultEvidencePort;
 import com.nju.lawarg.common.port.ScopeReadPort;
 import com.nju.lawarg.common.port.TaskLockPort;
@@ -70,6 +72,7 @@ public class ExportService {
     private final ResultEvidencePort evidence;
     private final ScopeReadPort scopes;
     private final com.nju.lawarg.common.AuditLog auditLog;
+    private final ReceiptRepository receipts;
 
     public ExportService(AuthorizationPolicy auth, TaskContextPort taskContext, GuideService guides,
                          AnnotationService annotations, SegmentationService segmentation,
@@ -77,7 +80,7 @@ public class ExportService {
                          RelationValidator validator, ExpressionFormatter formatter,
                          GraphProjector projector, SvgRenderer svgRenderer, FileStore files,
                          TaskLockPort taskLocks, ResultEvidencePort evidence, ScopeReadPort scopes,
-                               com.nju.lawarg.common.AuditLog auditLog) {
+                               com.nju.lawarg.common.AuditLog auditLog, ReceiptRepository receipts) {
         this.auth = auth;
         this.taskContext = taskContext;
         this.guides = guides;
@@ -93,6 +96,7 @@ public class ExportService {
         this.evidence = evidence;
         this.scopes = scopes;
         this.auditLog = auditLog;
+        this.receipts = receipts;
     }
 
     // ------------------------------------------------------------ 结果视图
@@ -126,13 +130,24 @@ public class ExportService {
                 (!"FINAL".equals(snapshot.sourceKind()) || snapshot.snapshotId().equals(ctx.currentFinalId()));
         boolean valid = validation.ok() && snapshot.valid() && current;
         ObjectNode json = buildJson(ctx, snapshot, guide, segments, expressions, user, validation, valid);
-        String svg = graph.nodes().isEmpty() ? "" : svgRenderer.render(graph, Map.of(
+        Map<String, String> svgMetadata = new LinkedHashMap<>(Map.of(
                 "snapshotId", snapshot.snapshotId().toString(),
                 "guideVersionId", snapshot.guideVersionId().toString(),
                 "segVersionId", snapshot.segVersionId().toString(),
                 "scopeId", json.path("reasonScope").path("scopeId").asText(),
                 "documentRevisionId", json.path("documentRevision").path("revisionId").asText(),
                 "contentHash", snapshot.contentHash()));
+        JsonNode round = json.path("provenance").path("comparisonRound");
+        if (round.isObject()) {
+            svgMetadata.put("comparisonRoundId", round.path("id").asText());
+            svgMetadata.put("comparisonRoundRevision", round.path("revision").asText());
+            if (round.has("sources")) {
+                List<String> snapshotIds = new ArrayList<>();
+                round.path("sources").forEach(source -> snapshotIds.add(source.path("snapshotId").asText()));
+                svgMetadata.put("comparisonSourceSnapshotIds", String.join(",", snapshotIds));
+            }
+        }
+        String svg = graph.nodes().isEmpty() ? "" : svgRenderer.render(graph, svgMetadata);
         return new ResultBundle(json, svg, graph, valid, validation.warnings());
     }
 
@@ -146,6 +161,20 @@ public class ExportService {
             throw ApiException.unsupportedMedia("仅支持 JSON 与 SVG 导出，Excel/PNG/JPG 未实现");
         }
         taskLocks.lockTask(taskId);
+        String requestHash = Hashes.sha256(snapshotId + "|" + fmt);
+        if (operationId != null) {
+            authorizedSnapshot(taskId, snapshotId, taskContext.context(taskId));
+            var previous = receipts.find(user.userId(), "EXPORT", taskId, operationId);
+            if (!previous.isEmpty()) {
+                var receipt = previous.getFirst();
+                if (!receipt.requestHash().equals(requestHash)) {
+                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他导出");
+                }
+                ExportResult response = Json.read(receipt.responseBody(), ExportResult.class);
+                downloadFile(UUID.fromString(response.fileId()));
+                return response;
+            }
+        }
         ResultBundle bundle = result(taskId, snapshotId);
         if (!bundle.valid()) {
             throw ApiException.conflict(ErrorCodes.STALE_RESULT, "所选快照已失效或未通过结构校验，请查阅当前有效成果");
@@ -175,10 +204,15 @@ public class ExportService {
         FileStore.StoredFile stored = files.store(bytes, name, contentType, user.userId());
         UUID exportId = UUID.randomUUID();
         exports.insert(exportId, taskId, snapshotId, fmt, user.userId(), "SUCCESS", stored.id(), hash, null,
-                "JSON".equals(fmt) && bundle.json().path("segmentation").has("proposalSources"));
+                ("JSON".equals(fmt) && bundle.json().path("segmentation").has("proposalSources"))
+                        || ("SVG".equals(fmt) && bundle.json().path("provenance").path("comparisonRound").has("sources")));
         auditLog.record(user.userId(), "RESULT_EXPORTED", "EXPORT_RECORD", exportId, operationId,
                 java.util.Map.of("format", fmt, "snapshotId", snapshotId.toString()));
-        return new ExportResult(exportId.toString(), stored.id().toString(), fmt, hash, name);
+        var response = new ExportResult(exportId.toString(), stored.id().toString(), fmt, hash, name);
+        if (operationId != null) {
+            receipts.insert(user.userId(), "EXPORT", taskId, operationId, requestHash, exportId, "EXPORT", Json.write(response));
+        }
+        return response;
     }
 
     public FileStore.StoredFile downloadFile(UUID fileId) {
@@ -191,6 +225,10 @@ public class ExportService {
         // Download must enforce the same snapshot-level policy as the result endpoint.
         authorizedSnapshot(record.taskId(), record.snapshotId(), taskContext.context(record.taskId()));
         if (record.adjudicatorOnly()) auth.requireTaskAdjudicator(record.taskId());
+        if (evidence.validityHistory(record.snapshotId()).stream()
+                .anyMatch(event -> "COMPARISON_SOURCE_INVALID".equals(event.reasonCode()))) {
+            throw ApiException.conflict(ErrorCodes.STALE_RESULT, "冻结来源已失效，相关文件停止下载");
+        }
         return files.meta(fileId);
     }
 
@@ -361,6 +399,14 @@ public class ExportService {
         }
         if ("FINAL".equals(snapshot.sourceKind())) {
             var finalization = evidence.finalEvidence(snapshot.snapshotId());
+            var round = evidence.comparisonEvidence(snapshot.snapshotId(), canInspectSources);
+            if (round != null) {
+                ObjectNode roundNode = provenance.putObject("comparisonRound");
+                roundNode.put("id", round.id().toString());
+                roundNode.put("revision", round.revision());
+                roundNode.put("sourceCount", round.sourceCount());
+                if (canInspectSources) roundNode.set("sources", Json.mapper().valueToTree(round.sources()));
+            }
             provenance.set("decisionIds", finalization.decisionIds());
             provenance.set("finalizedBy", Json.mapper().valueToTree(finalization.finalizedBy()));
             provenance.set("previousFinalSnapshotId", Json.mapper().valueToTree(finalization.previousSnapshotId()));

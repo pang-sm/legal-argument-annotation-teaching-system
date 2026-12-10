@@ -239,7 +239,7 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
       }
     } catch (e) {
       saveError.value = errorMessage(e)
-      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && e.status === 409)
+      saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && (e.status === 409 || e.status === 412))
       toastError(saveError.value)
     } finally {
       busy.value = false

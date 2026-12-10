@@ -14,6 +14,7 @@ import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.port.ScopeReadPort;
 import com.nju.lawarg.common.port.TaskContext;
 import com.nju.lawarg.common.port.TaskContextPort;
 import com.nju.lawarg.common.port.TaskMemberPort;
@@ -26,12 +27,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -51,25 +54,31 @@ public class SegmentationService {
                                   long revision, int segmentCount, List<Integer> boundaryEnds) {
     }
 
-    public record ConfirmedSegmentation(UUID segVersionId, List<Integer> boundaryEnds, List<UUID> proposalIds) {
-    }
+    public record ConfirmedSegmentation(UUID segVersionId, List<Integer> boundaryEnds, List<UUID> proposalIds,
+                                        UUID metricId) {}
+
+    public record UnifiedVersion(UUID segVersionId, Instant confirmedAt) {}
 
     /** Scope bounds reference the document revision; proposal boundaries start at zero in reasonText. */
     public record SegmentationComparison(UUID taskId, UUID documentRevisionId, UUID scopeId, int scopeStartCp,
                                          int scopeEndCp, String scopeHash, UUID guideVersionId, String reasonText,
-                                         List<ProposalSummary> proposals, ConfirmedSegmentation confirmed) {
+                                         List<ProposalSummary> proposals, ConfirmedSegmentation confirmed,
+                                         List<UnifiedVersion> unifiedVersions) {
     }
 
     public record MetricView(String id, String definitionId, String definitionCode, String value,
-                             String numerator, String denominator, String evidence,
-                             List<String> inputIds) {
+                             String numerator, String denominator, String evidence, List<String> inputIds,
+                             String minimumValue, Integer pairCount, List<MetricRecord.Pair> pairs,
+                             String scopeHash, Instant createdAt, UUID basisSegVersionId,
+                             boolean passesFormalGate) {
     }
 
-    public record UnifiedResult(String unifiedId, int segmentCount, int staleObjects, String contentHash) {
+    public record UnifiedResult(String unifiedId, int segmentCount, int staleObjects, String contentHash, Long revision) {
     }
 
     private final AuthorizationPolicy auth;
     private final TaskContextPort taskContext;
+    private final ScopeReadPort scopes;
     private final TaskMemberPort taskMembers;
     private final SegmentationRepository segmentation;
     private final MetricRepository metrics;
@@ -80,7 +89,8 @@ public class SegmentationService {
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
     private final com.nju.lawarg.common.AuditLog auditLog;
 
-    public SegmentationService(AuthorizationPolicy auth, TaskContextPort taskContext, TaskMemberPort taskMembers,
+    public SegmentationService(AuthorizationPolicy auth, TaskContextPort taskContext, ScopeReadPort scopes,
+                               TaskMemberPort taskMembers,
                                SegmentationRepository segmentation, MetricRepository metrics,
                                ValidityRepository validity, ReceiptRepository receipts,
                                com.nju.lawarg.common.port.UserDirectoryPort users,
@@ -89,6 +99,7 @@ public class SegmentationService {
                                com.nju.lawarg.common.AuditLog auditLog) {
         this.auth = auth;
         this.taskContext = taskContext;
+        this.scopes = scopes;
         this.taskMembers = taskMembers;
         this.segmentation = segmentation;
         this.metrics = metrics;
@@ -221,10 +232,34 @@ public class SegmentationService {
         TaskContext ctx = taskContext.context(taskId);
         UUID active = ctx.activeSegId();
         ConfirmedSegmentation confirmed = active == null ? null
-                : new ConfirmedSegmentation(active, segmentation.boundaryEnds(active), segmentation.sources(active));
+                : new ConfirmedSegmentation(active, segmentation.boundaryEnds(active), segmentation.sources(active),
+                        requireVersion(active).confirmationMetricId());
         return new SegmentationComparison(taskId, ctx.documentRevisionId(), ctx.scopeId(), ctx.scopeStartCp(),
                 ctx.scopeEndCp(), ctx.scopeHash(), ctx.guideVersionId(), ctx.reasonText(),
-                submittedProposalSummaries(taskId), confirmed);
+                submittedProposalSummaries(taskId), confirmed, segmentation.confirmedVersions(taskId).stream()
+                        .map(version -> new UnifiedVersion(version.id(), version.createdAt())).toList());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SegmentationMigrationAdvisor.Advice migrationAdvice(UUID taskId, UUID oldId, UUID newId) {
+        auth.requireTaskRead(taskId);
+        if (oldId.equals(newId)) {
+            throw ApiException.unprocessable("SAME_SEGMENTATION_VERSION", "请选择两个不同的统一切割版本");
+        }
+        SegmentationVersion oldVersion = migrationVersion(taskId, oldId);
+        SegmentationVersion newVersion = migrationVersion(taskId, newId);
+        ScopeReadPort.ScopeEvidence oldBasis = scopes.evidence(oldVersion.scopeId());
+        ScopeReadPort.ScopeEvidence newBasis = scopes.evidence(newVersion.scopeId());
+        boolean aligned = SegmentationMigrationAdvisor.sameCoordinates(oldBasis, newBasis);
+        return SegmentationMigrationAdvisor.compare(oldId, newId, oldBasis, newBasis,
+                aligned ? segmentation.segments(oldId) : List.of(),
+                aligned ? segmentation.segments(newId) : List.of());
+    }
+
+    private SegmentationVersion migrationVersion(UUID taskId, UUID id) {
+        return segmentation.find(id).filter(version -> version.taskId().equals(taskId) && version.unified()
+                        && "CONFIRMED".equals(version.state()))
+                .orElseThrow(() -> ApiException.notFound("统一切割版本不存在或不属于当前任务"));
     }
 
     private List<ProposalSummary> submittedProposalSummaries(UUID taskId) {
@@ -240,8 +275,8 @@ public class SegmentationService {
 
     // ------------------------------------------------------------ 一致性指标
 
-    public List<MetricDefinition> definitions() {
-        auth.requireAuthenticated();
+    public List<MetricDefinition> definitions(UUID taskId) {
+        auth.requireTaskRead(taskId);
         return metrics.listDefinitions();
     }
 
@@ -249,113 +284,165 @@ public class SegmentationService {
     public MetricView recordMetric(UUID taskId, UUID definitionId, List<UUID> proposalIds,
                                    BigDecimal claimedValue, String evidence) {
         auth.requireTaskAdjudicator(taskId);
+        taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
         CurrentUser actor = CurrentUserHolder.require();
         TaskContext ctx = taskContext.context(taskId);
-        MetricDefinition definition = metrics.findDefinition(definitionId)
-                .orElseThrow(() -> ApiException.notFound("指标口径不存在"));
-        if (!definition.confirmed()) {
-            throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY,
-                    "指标口径尚未确认，不能用于正式统一确认（可先保存提案与比对内容）");
+        if (!"FORMAL".equals(ctx.kind())) {
+            throw ApiException.unprocessable("METRIC_NOT_APPLICABLE", "DEMO 示范不登记正式切割一致率");
         }
-        if (proposalIds == null || new LinkedHashSet<>(proposalIds).size() < 2) {
+        MetricDefinition definition = requireApprovedDefinition(definitionId);
+        if (proposalIds == null || proposalIds.size() < 2) {
             throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_INPUT, "一致性指标至少需要两份独立提案");
         }
-        List<UUID> ids = List.copyOf(new LinkedHashSet<>(proposalIds));
-        for (UUID id : ids) {
-            SegmentationVersion p = segmentation.find(id)
-                    .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.STALE_INPUT, "提案不存在: " + id));
-            if (!p.taskId().equals(taskId) || !"SUBMITTED".equals(p.state())) {
-                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或不属于本任务");
-            }
-        }
+        List<SegmentationVersion> versions = submittedProposals(ctx, proposalIds);
+        requireActiveFormalAuthors(taskId, versions);
         List<List<Integer>> boundaries = new ArrayList<>();
-        Set<UUID> owners = new LinkedHashSet<>();
-        for (UUID id : ids) {
-            SegmentationVersion p = segmentation.find(id).orElseThrow();
-            owners.add(p.ownerId());
-            List<Integer> ends = new ArrayList<>();
-            ends.add(0);
-            ends.addAll(segmentation.segments(id).stream().map(Segment::endCp).toList());
+        for (SegmentationVersion version : versions) {
+            List<Integer> ends = new ArrayList<>(segmentation.boundaryEnds(version.id()));
+            if (ends.isEmpty() || ends.getLast() != CodePoints.length(ctx.reasonText())) {
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案无法对应当前理由原文的完整区间");
+            }
+            ends.addFirst(0);
             boundaries.add(ends);
         }
-        if (owners.size() < 2) {
-            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_INPUT, "至少需要两名不同账号的独立提案");
+
+        List<MetricRecord.Pair> pairs = new ArrayList<>();
+        List<Overlap> overlaps = pairOverlaps(boundaries);
+        int index = 0;
+        for (int i = 0; i < versions.size(); i++) {
+            SegmentationVersion left = versions.get(i);
+            for (int j = i + 1; j < versions.size(); j++) {
+                SegmentationVersion right = versions.get(j);
+                Overlap overlap = overlaps.get(index++);
+                pairs.add(new MetricRecord.Pair(left.ownerId(), right.ownerId(), left.id(), right.id(),
+                        overlap.intersection(), overlap.union(), overlap.ratio().setScale(12, RoundingMode.HALF_UP)));
+            }
         }
-        BigDecimal computed = boundaryAgreement(boundaries);
-        if (claimedValue != null
-                && claimedValue.setScale(6, RoundingMode.HALF_UP).compareTo(computed) != 0) {
+        BigDecimal computed = average(overlaps);
+        if (claimedValue != null && claimedValue.setScale(6, RoundingMode.HALF_UP).compareTo(computed) != 0) {
             throw ApiException.unprocessable(ErrorCodes.METRIC_MISMATCH,
-                    "登记值与服务端按已确认口径重算的结果不一致");
+                    "登记值与服务端按已批准口径重算的结果不一致");
         }
-        BigDecimal numerator = null;
-        BigDecimal denominator = null;
-        if (boundaries.size() == 2) {
-            Set<Integer> a = new TreeSet<>(boundaries.get(0));
-            Set<Integer> b = new TreeSet<>(boundaries.get(1));
-            Set<Integer> inter = new TreeSet<>(a);
-            inter.retainAll(b);
-            Set<Integer> union = new TreeSet<>(a);
-            union.addAll(b);
-            numerator = BigDecimal.valueOf(inter.size());
-            denominator = BigDecimal.valueOf(union.size());
-        }
-        UUID recordId = UUID.randomUUID();
-        metrics.insertRecord(recordId, taskId, definitionId, ids.stream().map(UUID::toString).toList(),
-                ctx.scopeHash(), numerator, denominator, computed, evidence == null ? "" : evidence, actor.userId(),
-                definition.confirmed());
-        return new MetricView(recordId.toString(), definitionId.toString(), definition.versionCode(),
-                computed.toPlainString(), numerator == null ? null : numerator.toPlainString(),
-                denominator == null ? null : denominator.toPlainString(), evidence, ids.stream().map(UUID::toString).toList());
+        BigDecimal minimum = overlaps.stream().map(Overlap::ratio).min(BigDecimal::compareTo).orElseThrow()
+                .setScale(6, RoundingMode.HALF_UP);
+        Overlap onlyPair = overlaps.size() == 1 ? overlaps.getFirst() : null;
+        var record = new MetricRecord(UUID.randomUUID(), taskId, definitionId,
+                proposalIds.stream().map(UUID::toString).toList(), ctx.scopeHash(),
+                onlyPair == null ? null : BigDecimal.valueOf(onlyPair.intersection()),
+                onlyPair == null ? null : BigDecimal.valueOf(onlyPair.union()),
+                computed, evidence == null ? "" : evidence, actor.userId(), true, null,
+                ctx.activeSegId(), pairs, minimum, pairs.size());
+        metrics.insertRecord(record);
+        return metricView(metrics.findRecord(record.id()).orElseThrow(), definition, ctx);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<MetricView> listMetrics(UUID taskId) {
-        auth.requireTaskRead(taskId);
-        List<MetricView> out = new ArrayList<>();
-        for (MetricRecord r : metrics.records(taskId)) {
-            String code = metrics.findDefinition(r.definitionId()).map(MetricDefinition::versionCode).orElse("?");
-            out.add(new MetricView(r.id().toString(), r.definitionId().toString(), code,
-                    r.value() == null ? null : r.value().toPlainString(),
-                    r.numerator() == null ? null : r.numerator().toPlainString(),
-                    r.denominator() == null ? null : r.denominator().toPlainString(),
-                    r.evidence(), r.inputIds()));
+        auth.requireTaskAdjudicator(taskId);
+        TaskContext ctx = taskContext.context(taskId);
+        return metrics.records(taskId).stream()
+                .map(r -> metricView(r, metrics.findDefinition(r.definitionId()).orElseThrow(), ctx)).toList();
+    }
+
+    private static MetricView metricView(MetricRecord r, MetricDefinition definition, TaskContext ctx) {
+        boolean eligible = "FORMAL".equals(ctx.kind()) && r.confirmed() && definition.confirmed()
+                && definition.supportsBoundaryAgreement() && metricBasisMatches(r, ctx) && r.exceedsThreshold();
+        return new MetricView(r.id().toString(), r.definitionId().toString(), definition.versionCode(),
+                decimal(r.value()), decimal(r.numerator()), decimal(r.denominator()), r.evidence(), r.inputIds(),
+                decimal(r.minimumValue()), r.pairCount(), r.pairs(), r.scopeHash(), r.createdAt(),
+                r.basisSegVersionId(), eligible);
+    }
+
+    private static String decimal(BigDecimal value) {
+        return value == null ? null : value.toPlainString();
+    }
+
+    private MetricDefinition requireApprovedDefinition(UUID id) {
+        MetricDefinition definition = metrics.findDefinition(id)
+                .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "找不到一致性指标口径"));
+        if (!definition.supportsBoundaryAgreement() || !definition.confirmed()) {
+            throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径待确认（TBD-01），需要书面批准依据");
+        }
+        return definition;
+    }
+
+    private List<SegmentationVersion> submittedProposals(TaskContext ctx, List<UUID> ids) {
+        Set<UUID> owners = new LinkedHashSet<>();
+        List<SegmentationVersion> out = new ArrayList<>();
+        for (UUID id : ids) {
+            SegmentationVersion proposal = segmentation.find(id)
+                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.STALE_INPUT, "提案不存在"));
+            if (!proposal.proposal() || !"SUBMITTED".equals(proposal.state())
+                    || !proposal.taskId().equals(ctx.taskId()) || !proposal.scopeId().equals(ctx.scopeId())) {
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或与本任务的理由范围不匹配");
+            }
+            if (!owners.add(proposal.ownerId())) {
+                throw ApiException.unprocessable("DUPLICATE_OWNER_PROPOSAL", "每位标注员只能纳入一份独立提案");
+            }
+            out.add(proposal);
         }
         return out;
     }
 
-    /**
-     * 边界一致率：边界点集合的 Jaccard 系数，多名标注员取两两平均值。
-     * 该口径由 MetricDefinition 版本化登记；此处只执行已登记的公式。
-     */
-    public static BigDecimal boundaryAgreement(List<List<Integer>> boundaries) {
-        if (boundaries.size() < 2) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal sum = BigDecimal.ZERO;
-        int pairs = 0;
-        for (int i = 0; i < boundaries.size(); i++) {
-            for (int j = i + 1; j < boundaries.size(); j++) {
-                Set<Integer> a = new TreeSet<>(boundaries.get(i));
-                Set<Integer> b = new TreeSet<>(boundaries.get(j));
-                Set<Integer> inter = new TreeSet<>(a);
-                inter.retainAll(b);
-                Set<Integer> union = new TreeSet<>(a);
-                union.addAll(b);
-                sum = sum.add(BigDecimal.valueOf(inter.size())
-                        .divide(BigDecimal.valueOf(union.size()), 8, RoundingMode.HALF_UP));
-                pairs++;
+    private void requireActiveFormalAuthors(UUID taskId, List<SegmentationVersion> versions) {
+        Set<UUID> assigned = Set.copyOf(taskMembers.activeAnnotatorIds(taskId));
+        for (SegmentationVersion version : versions) {
+            UUID owner = version.ownerId();
+            if (!assigned.contains(owner) || users.find(owner)
+                    .filter(user -> user.active() && user.roles().contains("ANNOTATOR")).isEmpty()) {
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案作者已失去本任务的标注资格");
             }
         }
-        return sum.divide(BigDecimal.valueOf(pairs), 6, RoundingMode.HALF_UP);
+    }
+
+    private static boolean metricBasisMatches(MetricRecord metric, TaskContext ctx) {
+        return metric.pairCount() != null && metric.taskId().equals(ctx.taskId())
+                && metric.scopeHash().equals(ctx.scopeHash())
+                && Objects.equals(metric.basisSegVersionId(), ctx.activeSegId());
+    }
+
+    private record Overlap(int intersection, int union) {
+        BigDecimal ratio() {
+            return union == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(intersection)
+                    .divide(BigDecimal.valueOf(union), 24, RoundingMode.HALF_UP);
+        }
+    }
+
+    private static List<Overlap> pairOverlaps(List<List<Integer>> boundaries) {
+        List<Set<Integer>> distinct = boundaries.stream().map(Set::copyOf).toList();
+        List<Overlap> overlaps = new ArrayList<>();
+        for (int i = 0; i < distinct.size(); i++) {
+            Set<Integer> left = distinct.get(i);
+            for (int j = i + 1; j < distinct.size(); j++) {
+                Set<Integer> right = distinct.get(j);
+                Set<Integer> common = new HashSet<>(left);
+                common.retainAll(right);
+                overlaps.add(new Overlap(common.size(), left.size() + right.size() - common.size()));
+            }
+        }
+        return overlaps;
+    }
+
+    private static BigDecimal average(List<Overlap> overlaps) {
+        return overlaps.isEmpty() ? BigDecimal.ZERO : overlaps.stream().map(Overlap::ratio)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .divide(BigDecimal.valueOf(overlaps.size()), 6, RoundingMode.HALF_UP);
+    }
+
+    public static BigDecimal boundaryAgreement(List<List<Integer>> boundaries) {
+        return average(pairOverlaps(boundaries));
     }
 
     // ------------------------------------------------------------ 统一切割
 
     @Transactional
     public UnifiedResult confirmUnified(UUID taskId, List<UUID> proposalIds, List<SpanInput> spans,
-                                        UUID metricId, String reason, UUID operationId) {
+                                        UUID metricId, String reason, UUID operationId, long expectedRevision) {
         auth.requireTaskAdjudicator(taskId);
         CurrentUser actor = CurrentUserHolder.require();
         taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
         if (operationId == null) {
             throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "统一切割确认必须携带 operationId");
         }
@@ -371,60 +458,51 @@ public class SegmentationService {
             return Json.read(receipt.responseBody(), UnifiedResult.class);
         }
         TaskContext ctx = taskContext.context(taskId);
+        if (ctx.revision() != expectedRevision) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务已更新，请按最新统一切割依据重新确认", ctx.revision());
+        }
         String reasonText = ctx.reasonText();
         int length = CodePoints.length(reasonText);
         validateCoverage(spans, length);
 
-        if (proposalIds == null || proposalIds.isEmpty()) {
-            throw ApiException.unprocessable(ErrorCodes.MISSING_SOURCE, "统一切割必须引用真实独立提案");
-        }
-        List<UUID> ids = List.copyOf(new LinkedHashSet<>(proposalIds));
-        Set<UUID> owners = new LinkedHashSet<>();
-        for (UUID id : ids) {
-            SegmentationVersion p = segmentation.find(id)
-                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.STALE_INPUT, "提案不存在: " + id));
-            if (!p.taskId().equals(taskId) || !"SUBMITTED".equals(p.state())) {
-                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或不属于本任务");
-            }
-            owners.add(p.ownerId());
-        }
-
-        if ("FORMAL".equals(ctx.kind())) {
-            List<UUID> annotators = taskMembers.activeAnnotatorIds(taskId);
-            if (annotators.size() < 2) {
-                throw ApiException.conflict(ErrorCodes.INSUFFICIENT_ANNOTATORS,
-                        "正式任务需要至少两名不同账号的独立标注员");
-            }
-            if (owners.size() < 2) {
+        boolean formal = "FORMAL".equals(ctx.kind());
+        List<UUID> ids = proposalIds == null ? List.of() : proposalIds;
+        List<SegmentationVersion> versions = submittedProposals(ctx, ids);
+        if (formal) {
+            if (versions.size() < 2) {
                 throw ApiException.conflict(ErrorCodes.INSUFFICIENT_INDEPENDENT_PROPOSALS,
                         "统一切割必须基于两名不同账号的真实已提交提案");
             }
+            requireActiveFormalAuthors(taskId, versions);
+            if (versions.size() > 2) {
+                throw ApiException.conflict("MULTI_PERSON_POLICY_PENDING",
+                        "多人切割一致率的正式通过口径待领域批准");
+            }
             if (metricId == null) {
-                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "正式统一确认需要已确认的一致性指标记录");
+                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "正式统一确认需要已批准的一致性指标记录");
             }
             MetricRecord record = metrics.findRecord(metricId)
                     .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "一致性指标记录不存在"));
-            MetricDefinition definition = metrics.findDefinition(record.definitionId())
-                    .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径不存在"));
-            if (!definition.confirmed() || !record.confirmed()) {
-                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径尚未确认");
-            }
             if (!record.taskId().equals(taskId)) {
                 throw ApiException.conflict(ErrorCodes.STALE_INPUT, "指标记录不属于本任务");
             }
-            Set<String> recordInputs = new java.util.LinkedHashSet<>(record.inputIds());
-            Set<String> requested = new java.util.LinkedHashSet<>(ids.stream().map(UUID::toString).toList());
-            if (!recordInputs.equals(requested)) {
-                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "指标记录未绑定本次实际提案");
+            requireApprovedDefinition(record.definitionId());
+            if (!record.confirmed()) {
+                throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标记录未按已批准口径登记");
             }
-            if (record.value() == null || record.value().compareTo(new BigDecimal("0.80")) <= 0) {
+            if (!metricBasisMatches(record, ctx)
+                    || !Set.copyOf(record.inputIds()).equals(Set.copyOf(ids.stream().map(UUID::toString).toList()))) {
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "指标记录未绑定当前切割依据及本次实际提案，请重新登记");
+            }
+            if (!record.exceedsThreshold()) {
                 throw ApiException.stale(ErrorCodes.BELOW_THRESHOLD,
                         "切割一致性必须严格大于 80% 才能确认统一切割", ctx.revision());
             }
         }
 
         String hash = hashSpans(reasonText, spans);
-        UUID unifiedId = segmentation.insertUnified(taskId, ctx.scopeId(), actor.userId(), hash);
+        UUID unifiedId = segmentation.insertUnified(taskId, ctx.scopeId(), actor.userId(), hash,
+                formal ? metricId : null);
         int ordinal = 1;
         for (SpanInput span : spans) {
             segmentation.insertSegment(unifiedId, ordinal++, span.startCp(), span.endCp(),
@@ -438,7 +516,7 @@ public class SegmentationService {
         taskPointers.setActiveSegmentation(taskId, unifiedId);
         auditLog.record(actor.userId(), "UNIFIED_SEGMENTATION_CONFIRMED", "SEGMENTATION_VERSION",
                 unifiedId, operationId, java.util.Map.of("segments", spans.size(), "staleObjects", stale));
-        var result = new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash);
+        var result = new UnifiedResult(unifiedId.toString(), spans.size(), stale, hash, ctx.revision() + 1);
         receipts.insert(actor.userId(), "UNIFIED", taskId, operationId, requestHash, unifiedId,
                 "UNIFIED_SEGMENTATION", Json.write(result));
         return result;

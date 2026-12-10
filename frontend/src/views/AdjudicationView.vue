@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import SegmentationMigrationAdvice from '@/components/SegmentationMigrationAdvice.vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type {
   AdjudicationDraft,
   ComparisonResult,
+  ComparisonRoundWorkspace,
+  RelationTarget,
   MetricDefinition,
   MetricView,
   ProposalSummary,
@@ -33,6 +36,13 @@ interface UnifiedSegment extends SegmentView {
 const task = ref<TaskView | null>(null)
 const draft = ref<AdjudicationDraft | null>(null)
 const comparison = ref<ComparisonResult | null>(null)
+const rounds = ref<ComparisonRoundWorkspace | null>(null)
+const selectedRoundSources = ref<string[]>([])
+const showRoundSelection = ref(false)
+const onlyOpenRelations = ref(false)
+const relationReviewTarget = ref('')
+let pendingFreeze: { fingerprint: string; key: string } | undefined
+let pendingRoundWrite: { fingerprint: string; key: string } | undefined
 const segments = ref<UnifiedSegment[]>([])
 const reviews = ref<ReviewIssue[]>([])
 const ruleSet = ref<RuleSet | null>(null)
@@ -55,7 +65,11 @@ const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
 const splitPositions = ref<Record<number, string>>({})
 const metricEvidence = ref('已提交独立提案切割边界比对')
-let pendingUnified: { fingerprint: string; body: Record<string, unknown> } | null = null
+let pendingUnified: {
+  fingerprint: string
+  revision: number | undefined
+  body: Record<string, unknown> & { operationId: string }
+} | null = null
 
 const reviewQuestion = ref('')
 const reviewTarget = ref('')
@@ -79,22 +93,36 @@ const effectiveRelationDecisions = computed(() =>
   (draft.value?.decisions ?? []).filter(
     (decision) =>
       decision.targetKind === 'RELATION' &&
-      ['ADOPT', 'RELABEL'].includes(decision.action) &&
-      !revokedIds.value.has(decision.id)
+      ['ADOPT', 'RELABEL', 'KEEP_CURRENT', 'EXCLUDE'].includes(decision.action) &&
+      !revokedIds.value.has(decision.id) &&
+      (decision.effective !== false || decision.sourceInvalid)
   )
 )
 
-const diffSegmentIds = computed(() => {
-  const set = new Set<string>()
-  for (const diff of comparison.value?.differences?.[0]?.report.elementDiffs ?? []) {
-    set.add(diff.segmentId)
-  }
-  return set
-})
-
-const relationDiffs = computed(() => comparison.value?.differences?.[0]?.report.relationDiffs ?? [])
-const comparisonPair = computed(() => comparison.value?.differences?.[0] ?? null)
-const primarySources = computed(() => draft.value?.submissions.slice(0, 2) ?? [])
+const comparisonPairs = computed(() => comparison.value?.differences ?? [])
+const diffSegmentIds = computed(() => new Set(comparisonPairs.value.flatMap(pair =>
+  (pair.report.elementDiffs ?? []).map(diff => diff.segmentId)
+)))
+const relationPairs = computed(() => comparisonPairs.value.filter(pair => pair.report.relationDiffs?.length))
+const relationDiffs = computed(() => relationPairs.value.flatMap(pair => pair.report.relationDiffs))
+const roundEditBlocked = computed(() => task.value?.kind === 'FORMAL'
+  && (!draft.value?.comparisonRoundId || draft.value.roundBlocked
+    || rounds.value?.currentRound?.id !== draft.value.comparisonRoundId))
+const openRelationStates = new Set(['UNRESOLVED', 'REVOKED', 'SOURCE_INVALID', 'PENDING_REVIEW'])
+const openRelationCount = computed(() => (draft.value?.relationTargets ?? []).filter(target => openRelationStates.has(target.status)).length)
+const visibleRelationTargets = computed(() => (draft.value?.relationTargets ?? []).filter(target =>
+  !onlyOpenRelations.value || openRelationStates.has(target.status)))
+const recordedDecisions = computed(() => [
+  ...(draft.value?.decisions ?? []), ...(draft.value?.historyDecisions ?? [])
+])
+const activeDecisionIds = computed(() => new Set(draft.value?.decisions.map(decision => decision.id)))
+const authorStates: Record<string, string> = {
+  ELIGIBLE: '当前有任务资格', EXITED: '作者已退出', ROLE_REVOKED: '作者已撤权', DISABLED: '作者已停用'
+}
+const relationStates: Record<string, string> = {
+  UNRESOLVED: '待处理', ADOPTED: '已采纳', EXCLUDED: '明确不采纳', KEPT: '已保留当前结构',
+  REVOKED: '已撤销，待处理', SOURCE_INVALID: '来源失效', PENDING_REVIEW: '待专家复核'
+}
 const selectedProposalSources = computed(() => submittedProposals.value.filter(p => selectedProposals.value.includes(p.segVersionId)))
 const boundarySources = computed(() => {
   const sources = new Map<number, Set<string>>()
@@ -145,7 +173,9 @@ function navigateStage(event: KeyboardEvent) {
 
 function sourceName(id: string) {
   return draft.value?.submissions.find(s => s.snapshotId === id)?.ownerName
-    ?? comparison.value?.submissions.find(s => s.snapshotId === id)?.ownerName ?? '来源信息未返回'
+    ?? comparison.value?.submissions?.find(s => s.snapshotId === id)?.ownerName
+    ?? rounds.value?.historicalSubmissions?.find(s => s.snapshotId === id)?.ownerName
+    ?? '来源信息未返回'
 }
 
 function readableRelationKey(key: string) {
@@ -184,9 +214,16 @@ const displayedSegments = computed(() => {
 })
 
 const submittedProposals = computed(() => proposals.value.filter((proposal) => proposal.state === 'SUBMITTED'))
-const confirmedDefinitions = computed(() => definitions.value.filter((definition) => definition.state === 'CONFIRMED'))
-const metricValue = computed(() => (metricRecord.value?.value ? Number(metricRecord.value.value) : null))
-const metricPasses = computed(() => metricValue.value !== null && metricValue.value > 0.8)
+const approvedMetric = (definition: MetricDefinition) =>
+  definition.state === 'CONFIRMED' && definition.algorithmCode === 'BOUNDARY_JACCARD_V1' && !!definition.approvalEvidence
+const confirmedDefinitions = computed(() => definitions.value.filter(approvedMetric))
+const canRecordMetric = computed(() =>
+  confirmedDefinitions.value.some(definition => definition.id === selectedDefinition.value) && selectedProposals.value.length >= 2)
+const metricPasses = computed(() => !!metricRecord.value?.passesFormalGate
+  && metricRecord.value.definitionId === selectedDefinition.value
+  && metricRecord.value.inputIds.length === selectedProposals.value.length
+  && metricRecord.value.inputIds.every(id => selectedProposals.value.includes(id)))
+const proposalAuthor = (id: string) => proposals.value.find(proposal => proposal.segVersionId === id)?.ownerName ?? id
 
 const currentElement = (segmentId: string) =>
   draft.value?.elements.find((element) => element.segmentId === segmentId) ?? null
@@ -199,8 +236,8 @@ const elementDecision = (segmentId: string) => {
   return draft.value?.decisions.find((d) => d.id === id) ?? null
 }
 
-const unresolved = computed(() => reviews.value.filter((issue) => issue.state === 'PENDING').length)
-const resolvedCount = computed(() => reviews.value.filter((issue) => issue.state !== 'PENDING').length)
+const unresolved = computed(() => reviews.value.filter((issue) => !issue.historical && issue.state === 'PENDING').length)
+const resolvedCount = computed(() => reviews.value.filter((issue) => !issue.historical && issue.state !== 'PENDING').length)
 const decidedElementCount = computed(() =>
   segments.value.filter((seg) => Boolean(currentElement(seg.segmentId)?.labelCode)).length
 )
@@ -219,6 +256,10 @@ function actionLabel(action: string): string {
       return '采纳'
     case 'RELABEL':
       return '裁定者重标'
+    case 'KEEP_CURRENT':
+      return '保留当前结构'
+    case 'EXCLUDE':
+      return '明确不采纳'
     case 'REVOKE':
       return '撤销'
     case 'CONFIRM_GRAPH':
@@ -250,8 +291,24 @@ async function loadAll() {
     if (task.value.unifiedConfirmed) {
       segments.value = await api.get<UnifiedSegment[]>(`/tasks/${taskId}/unified-segments`)
       draft.value = await api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`)
-      comparison.value = await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, {})
+      if (task.value.kind === 'FORMAL') {
+        const workspace = await api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`)
+        rounds.value = workspace
+        selectedRoundSources.value = (workspace.candidates ?? []).flatMap(source => source.snapshotId ? [source.snapshotId] : [])
+        showRoundSelection.value = !workspace.currentRound
+      } else {
+        rounds.value = null
+      }
+      comparison.value = (task.value.kind === 'DEMO' || (rounds.value?.currentRound && !roundEditBlocked.value))
+        ? await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, {}) : null
+      if (rounds.value?.currentRound && comparison.value?.comparisonRoundId
+        && comparison.value.comparisonRoundId !== rounds.value.currentRound.id) {
+        throw new Error('比较轮已更新，请刷新后重新读取来源')
+      }
     } else {
+      draft.value = null
+      rounds.value = null
+      comparison.value = null
       tab.value = 'segment'
     }
 
@@ -266,6 +323,71 @@ async function loadAll() {
   }
 }
 
+async function toggleNextRound() {
+  if (showRoundSelection.value) {
+    showRoundSelection.value = false
+    return
+  }
+  busy.value = true
+  try {
+    const workspace = await api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`)
+    if (workspace.currentRound?.id !== draft.value?.comparisonRoundId) {
+      await loadAll()
+      toastWarn('比较轮已更新，请核对当前裁定')
+      return
+    }
+    rounds.value = workspace
+    selectedRoundSources.value = workspace.candidates.flatMap(source => source.snapshotId ? [source.snapshotId] : [])
+    showRoundSelection.value = true
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function freezeComparisonRound() {
+  if (!rounds.value || selectedRoundSources.value.length < 2 || busy.value) return
+  const snapshotIds = [...selectedRoundSources.value]
+  const ifMatch = rounds.value.taskRevision
+  const fingerprint = JSON.stringify([ifMatch, snapshotIds])
+  if (pendingFreeze?.fingerprint !== fingerprint) {
+    pendingFreeze = { fingerprint, key: crypto.randomUUID() }
+  }
+  busy.value = true
+  try {
+    await api.post(`/tasks/${taskId}/comparison-rounds`, { snapshotIds },
+      { ifMatch, idempotencyKey: pendingFreeze.key })
+    pendingFreeze = undefined
+    await loadAll()
+    toastOk('已确认并冻结当前来源')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function invalidateSource(snapshotId?: string) {
+  if (!snapshotId || busy.value) return
+  const reason = reasonInput.value.trim()
+  if (!reason) {
+    toastWarn('判定来源失效时请填写本次裁定理由')
+    return
+  }
+  if (!window.confirm('该来源失效会阻断当前比较轮，并使依赖它的成果失效。确认继续？')) return
+  busy.value = true
+  try {
+    await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason })
+    await loadAll()
+    toastOk('已记录来源失效')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
 function restoreSegmentation(next: SegmentationComparison) {
   const previous = segmentationComparison.value
   segmentationComparison.value = next
@@ -276,7 +398,8 @@ function restoreSegmentation(next: SegmentationComparison) {
     && (previous.proposals.length > 0 || available.length === 0)) return
 
   selectedProposals.value = next.confirmed ? [...next.confirmed.proposalIds] : available
-  setDraftBoundaries(next.confirmed?.boundaryEnds ?? submittedProposals.value[0]?.boundaryEnds ?? [])
+  const manualDemo = task.value?.kind === 'DEMO' && sourceCodePoints.value.length > 0 ? [sourceCodePoints.value.length] : []
+  setDraftBoundaries(next.confirmed?.boundaryEnds ?? submittedProposals.value[0]?.boundaryEnds ?? manualDemo)
   metricRecord.value = null
   pendingUnified = null
 }
@@ -326,8 +449,8 @@ function addManualBoundary() {
 }
 
 async function recordMetric() {
-  if (!selectedDefinition.value || selectedProposals.value.length < 2) {
-    toastWarn('需要选择已确认的口径与至少两份已提交提案')
+  if (!canRecordMetric.value) {
+    toastWarn('需要选择已批准的口径与至少两份已提交提案')
     return
   }
   busy.value = true
@@ -338,10 +461,12 @@ async function recordMetric() {
       evidence: metricEvidence.value
     })
     metricRecord.value = record
-    if (Number(record.value) > 0.8) {
-      toastOk(`一致性 ${record.value}，严格大于 80%，可用于统一确认`)
+    if (record.pairCount && record.pairCount > 1) {
+      toastOk('已登记各对一致率。多人正式通过口径待批准')
+    } else if (record.passesFormalGate) {
+      toastOk('精确比率超过 80%，可用于统一确认')
     } else {
-      toastWarn(`一致性 ${record.value}，未超过 80%，不能确认统一切割`)
+      toastWarn('精确比率未超过 80%，不能确认统一切割')
     }
   } catch (e) {
     toastError(errorMessage(e))
@@ -367,12 +492,8 @@ function mergeUnified(index: number) {
 }
 
 async function confirmUnified() {
-  if (selectedProposals.value.length === 0) {
-    toastWarn('统一切割必须引用真实提案')
-    return
-  }
-  if (task.value?.kind === 'FORMAL' && !metricRecord.value) {
-    toastWarn('正式任务需要先登记一致性指标')
+  if (task.value?.kind === 'FORMAL' && !metricPasses.value) {
+    toastWarn('正式统一切割需要本次提案的已批准双人指标，并严格超过 80%')
     return
   }
   busy.value = true
@@ -385,9 +506,14 @@ async function confirmUnified() {
     }
     const fingerprint = JSON.stringify(content)
     if (!pendingUnified || pendingUnified.fingerprint !== fingerprint) {
-      pendingUnified = { fingerprint, body: { ...JSON.parse(fingerprint), operationId: crypto.randomUUID() } }
+      pendingUnified = {
+        fingerprint, revision: task.value?.revision,
+        body: { ...JSON.parse(fingerprint), operationId: crypto.randomUUID() }
+      }
     }
-    await api.post(`/tasks/${taskId}/unified-segmentations`, pendingUnified.body)
+    await api.post(`/tasks/${taskId}/unified-segmentations`, pendingUnified.body, {
+      ifMatch: pendingUnified.revision, idempotencyKey: pendingUnified.body.operationId
+    })
     pendingUnified = null
     toastOk('统一切割已确认，标注员可以开始标注')
     await loadAll()
@@ -416,11 +542,25 @@ async function reloadDraft(structureChanged = false) {
   reviews.value = nextReviews
 }
 
+async function sendRoundWrite(path: string, body: Record<string, unknown>, revision: number) {
+  const fingerprint = JSON.stringify([path, body, revision])
+  if (pendingRoundWrite?.fingerprint !== fingerprint) {
+    pendingRoundWrite = { fingerprint, key: crypto.randomUUID() }
+  }
+  await api.post(path, body, { ifMatch: revision, idempotencyKey: pendingRoundWrite.key })
+  pendingRoundWrite = undefined
+}
+
 async function decide(body: Record<string, unknown>, success: string) {
-  if (!draft.value) return
+  if (!draft.value || roundEditBlocked.value) return
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/decisions`, { ...body, expectedRevision: draft.value.revision })
+    const path = `/tasks/${taskId}/decisions`
+    if (draft.value.comparisonRoundId) {
+      await sendRoundWrite(path, { ...body, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
+    } else {
+      await api.post(path, { ...body, expectedRevision: draft.value.revision })
+    }
     await reloadDraft(true)
     toastOk(success)
   } catch (e) {
@@ -471,14 +611,46 @@ function adoptRelation(submissionId: string, nodeId: string) {
   )
 }
 
-async function revoke(decisionId: string) {
-  if (!draft.value) return
+function excludeRelation(target: RelationTarget, source: RelationTarget['sources'][number]) {
+  if (!reasonInput.value.trim()) {
+    toastWarn('明确不采纳时请填写本次裁定理由')
+    return
+  }
+  return decide({
+    targetKind: 'RELATION', action: 'EXCLUDE', targetKey: target.targetKey,
+    sourceSnapshotId: source.snapshotId, sourceItemId: source.rootNodeId, reason: reasonInput.value.trim()
+  }, '已记录不采纳理由')
+}
+
+function keepRelation(root: NonNullable<AdjudicationDraft['baseFinalRoots']>[number]) {
+  const sourceSnapshotId = rounds.value?.currentRound?.baseFinalSnapshotId
+  if (!sourceSnapshotId || !reasonInput.value.trim()) {
+    toastWarn('保留当前结构时请填写本次裁定理由')
+    return
+  }
+  return decide({
+    targetKind: 'RELATION', action: 'KEEP_CURRENT', targetKey: root.targetKey,
+    sourceSnapshotId, sourceItemId: root.rootNodeId, reason: reasonInput.value.trim()
+  }, '已保留指定最终版的根关系')
+}
+
+function reviewRelation(targetKey: string) {
+  relationReviewTarget.value = targetKey
+  reviewTarget.value = ''
+  tab.value = 'review'
+}
+
+async function revoke(decisionId: string, sourceInvalid = false) {
+  if (!draft.value || (roundEditBlocked.value && !sourceInvalid)) return
   busy.value = true
   try {
-    await api.post(`/decisions/${decisionId}/revoke`, {
-      reason: reasonInput.value || '撤销原裁定并重新核对',
-      expectedRevision: draft.value.revision
-    })
+    const path = `/decisions/${decisionId}/revoke`
+    const reason = reasonInput.value || '撤销原裁定并重新核对'
+    if (draft.value.comparisonRoundId) {
+      await sendRoundWrite(path, { reason }, draft.value.revision)
+    } else {
+      await api.post(path, { reason, expectedRevision: draft.value.revision })
+    }
     await reloadDraft(true)
     toastOk('已追加撤销记录，历史决定保留')
   } catch (e) {
@@ -489,13 +661,14 @@ async function revoke(decisionId: string) {
 }
 
 async function confirmGraph() {
-  if (!draft.value) return
+  if (!draft.value || roundEditBlocked.value || openRelationCount.value) return
   busy.value = true
   try {
     await api.post(`/tasks/${taskId}/graph-confirmation`, {
       reason: reasonInput.value || '已核对节点、符号、连线与表达式一致性',
       expectedRevision: draft.value.revision,
-      expectedSegVersionId: draft.value.segVersionId
+      expectedSegVersionId: draft.value.segVersionId,
+      ...(draft.value.comparisonRoundId ? { expectedComparisonRoundId: draft.value.comparisonRoundId } : {})
     })
     await reloadDraft()
     toastOk('论证图已确认复核')
@@ -507,14 +680,17 @@ async function confirmGraph() {
 }
 
 async function finalize() {
-  if (!draft.value) return
+  if (!draft.value || roundEditBlocked.value || openRelationCount.value) return
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/finalizations`, {
-      draftRevision: draft.value.revision,
-      graphConfirmed: draft.value.graphConfirmed,
-      operationId: crypto.randomUUID()
-    })
+    const path = `/tasks/${taskId}/finalizations`
+    if (draft.value.comparisonRoundId) {
+      await sendRoundWrite(path, { graphConfirmed: draft.value.graphConfirmed,
+        segVersionId: draft.value.segVersionId, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
+    } else {
+      await api.post(path, { draftRevision: draft.value.revision, graphConfirmed: draft.value.graphConfirmed,
+        operationId: crypto.randomUUID() })
+    }
     await loadAll()
     toastOk('最终结果已确认')
   } catch (e) {
@@ -532,11 +708,14 @@ async function createReview() {
   busy.value = true
   try {
     await api.post(`/tasks/${taskId}/review-issues`, {
-      objectRef: reviewTarget.value ? { segmentId: reviewTarget.value } : {},
-      question: reviewQuestion.value.trim()
+      objectRef: relationReviewTarget.value ? { relationTargetKey: relationReviewTarget.value } : reviewTarget.value ? { segmentId: reviewTarget.value } : {},
+      question: reviewQuestion.value.trim(),
+      ...(task.value?.activeSegId ? { segVersionId: task.value.activeSegId } : {})
     })
     reviewQuestion.value = ''
-    reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    relationReviewTarget.value = ''
+    if (draft.value) await reloadDraft()
+    else reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
     toastOk('已登记待复核事项')
   } catch (e) {
     toastError(errorMessage(e))
@@ -556,12 +735,15 @@ async function resolveReview(id: string) {
   const form = opinionOf(id)
   busy.value = true
   try {
-    await api.post(`/review-issues/${id}/opinion`, {
-      opinion: form.opinion,
-      confirmedPerson: form.person,
-      evidence: form.evidence
-    })
-    reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    const body = { opinion: form.opinion, confirmedPerson: form.person, evidence: form.evidence }
+    const revision = reviews.value.find(issue => issue.id === id)?.revision
+    if (revision !== undefined) {
+      await sendRoundWrite(`/review-issues/${id}/opinion`, body, revision)
+    } else {
+      await api.post(`/review-issues/${id}/opinion`, body)
+    }
+    if (draft.value) await reloadDraft()
+    else reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
     toastOk('复核意见已登记')
   } catch (e) {
     toastError(errorMessage(e))
@@ -588,7 +770,10 @@ onMounted(loadAll)
 <template>
   <div class="adjudication-page">
   <div v-if="loading" class="empty">加载裁定工作台…</div>
-  <div v-else-if="error" class="alert alert-error" role="alert">{{ error }}</div>
+  <div v-else-if="error" class="alert alert-error" role="alert">
+    <p>{{ error }}</p>
+    <button type="button" class="btn-mini" @click="loadAll">重新加载</button>
+  </div>
   <template v-else-if="task">
     <!-- 顶部裁定上下文栏 -->
     <section class="wb-toolbar">
@@ -652,10 +837,71 @@ onMounted(loadAll)
       />
     </div>
 
+    <section v-if="rounds && task.kind === 'FORMAL' && ['element', 'relation', 'graph'].includes(tab)"
+      class="card round-card" aria-label="比较轮与冻结来源">
+      <div class="card-head">
+        <h2>{{ rounds.currentRound ? `比较轮 v${rounds.currentRound.revision}` : '选择比较来源' }}</h2>
+        <span v-if="rounds.currentRound" class="pill" :class="roundEditBlocked ? 'pill-err' : 'pill-ok'">
+          {{ roundEditBlocked ? '来源失效或轮次已更新' : '来源已冻结' }}
+        </span>
+        <span class="spacer"></span>
+        <button v-if="rounds.currentRound" type="button" class="btn btn-ghost sm" :aria-expanded="showRoundSelection"
+           :disabled="busy" @click="toggleNextRound">{{ showRoundSelection ? '收起来源选择' : '创建下一比较轮' }}</button>
+      </div>
+      <p v-if="rounds.newerSubmissionCount" class="note">有 {{ rounds.newerSubmissionCount }} 份更新的合格提交，可在下一轮选择。</p>
+      <p v-if="rounds.currentRound && roundEditBlocked" class="alert alert-warn" role="status">
+        当前比较轮无法继续裁定或确认成果。请核对来源并选择有效提交创建新轮。
+      </p>
+      <details v-if="rounds.currentRound" class="ref-box">
+        <summary>已冻结的 {{ rounds.currentRound.members.length }} 份来源</summary>
+        <ul class="round-source-list">
+          <li v-for="source in rounds.currentRound.members" :key="source.snapshotId">
+            <b>{{ source.ownerName }}</b> · {{ authorStates[source.authorState] ?? source.authorState }}
+            <span v-if="source.valid === false" class="chip chip-bad">来源失效</span>
+            <details><summary>快照详情</summary>
+              <p><code>{{ source.snapshotId }}</code></p>
+              <button v-if="source.valid !== false" type="button" class="btn-mini btn-mini-danger"
+                :disabled="busy" @click="invalidateSource(source.snapshotId)">判定来源失效</button>
+            </details>
+          </li>
+        </ul>
+      </details>
+      <div v-if="showRoundSelection" class="round-selection mt">
+        <p>每位合格标注员可选一份当前版本的最新有效提交。请选择至少两位作者并确认来源。</p>
+        <p v-if="rounds.currentRound" class="note">换轮后原决定和最终成果进入历史，新轮从空白裁定草稿开始。</p>
+        <ul class="round-source-list">
+          <li v-for="source in rounds.candidates" :key="source.ownerId">
+            <label>
+              <input v-if="source.snapshotId" type="checkbox" v-model="selectedRoundSources" :value="source.snapshotId" :disabled="busy" />
+              <b>{{ source.ownerName }}</b>
+              <span class="note">{{ source.snapshotId ? formatDate(source.submittedAt ?? '') : source.authorState === 'ELIGIBLE' ? '未提交有效作品' : authorStates[source.authorState] ?? source.authorState }}</span>
+            </label>
+            <details v-if="source.snapshotId"><summary>快照详情</summary><code>{{ source.snapshotId }}</code></details>
+          </li>
+        </ul>
+        <button data-testid="freeze-comparison" type="button" class="btn btn-primary sm"
+          :disabled="busy || selectedRoundSources.length < 2" @click="freezeComparisonRound">
+          {{ rounds.currentRound ? '确认来源并创建新轮' : '确认并冻结来源' }}
+        </button>
+      </div>
+      <details v-if="rounds.history?.length || rounds.historicalSubmissions?.length" class="ref-box mt">
+        <summary>历史比较轮与个人提交</summary>
+        <details v-for="old in rounds.history" :key="old.id">
+          <summary>比较轮 v{{ old.revision }} · {{ old.members.length }} 份来源</summary>
+          <ul class="round-source-list"><li v-for="source in old.members" :key="source.snapshotId">{{ source.ownerName }} · <code>{{ source.snapshotId }}</code></li></ul>
+        </details>
+        <ul class="round-source-list">
+          <li v-for="source in rounds.historicalSubmissions" :key="source.snapshotId">
+            {{ source.ownerName }} · {{ source.valid ? '历史提交' : '历史失效' }} · <code>{{ source.snapshotId }}</code>
+          </li>
+        </ul>
+      </details>
+    </section>
+
     <div :id="`adj-panel-${tab}`" role="tabpanel" :aria-labelledby="`adj-tab-${tab}`" tabindex="0">
     <!-- 1. 统一切割 -->
     <template v-if="tab === 'segment'">
-      <div class="grid-2 adjudication-split">
+      <div class="adjudication-split" :class="{ 'grid-2': task.kind === 'FORMAL' }">
         <section class="card">
           <div class="card-head">
             <h2>独立切割提案比较</h2>
@@ -684,7 +930,7 @@ onMounted(loadAll)
                       type="button"
                       class="btn-mini"
                       :class="{ on: selectedProposals.includes(proposal.segVersionId) }"
-                      :disabled="proposal.state !== 'SUBMITTED'"
+                      :disabled="busy || proposal.state !== 'SUBMITTED'"
                       @click="toggleProposal(proposal.segVersionId)"
                     >
                       {{ selectedProposals.includes(proposal.segVersionId) ? '已选' : '选择' }}
@@ -708,21 +954,24 @@ onMounted(loadAll)
           </div>
         </section>
 
-        <section class="card">
+        <section v-if="task.kind === 'FORMAL'" class="card">
           <div class="card-head">
             <h2>一致性指标登记</h2>
             <span class="spacer"></span>
             <span class="note">门槛：严格大于 0.80</span>
           </div>
-          <div v-if="definitions.length === 0" class="alert alert-warn">
-            尚无指标口径。请管理员先在「一致性口径」中登记并确认计算口径（TBD-01）。
+          <div v-if="confirmedDefinitions.length === 0" class="alert alert-warn">
+            指标口径待确认（TBD-01）。正式统一需要领域负责人书面批准。
           </div>
+          <p v-if="selectedProposals.length > 2" class="alert alert-warn">
+            多人正式通过口径待批准。已获批准的双人公式可按不同作者逐对计算，结果仅供核对。
+          </p>
           <label class="fld">
             指标口径
-            <select v-model="selectedDefinition">
+            <select v-model="selectedDefinition" :disabled="busy" @change="metricRecord = null">
               <option value="">请选择</option>
               <option v-for="definition in definitions" :key="definition.id" :value="definition.id">
-                {{ definition.versionCode }}（{{ definition.state === 'CONFIRMED' ? '已确认' : `${definition.state} · 待确认不可用于正式任务` }}）
+                {{ definition.versionCode }}（{{ approvedMetric(definition) ? '已批准' : '候选口径待批准' }}）
               </option>
             </select>
           </label>
@@ -734,29 +983,43 @@ onMounted(loadAll)
             <button
               type="button"
               class="btn btn-ghost sm"
-              :disabled="busy || !selectedDefinition || selectedProposals.length < 2"
+              :disabled="busy || !canRecordMetric"
               @click="recordMetric"
             >
               登记一致性结果
             </button>
             <span v-if="metricRecord" class="pill" :class="metricPasses ? 'pill-ok' : 'pill-err'">
-              计算值 {{ metricRecord.value }} · {{ metricPasses ? '超过 80%' : '未超过 80%' }}
+              计算值 {{ metricRecord.value }} · {{ metricRecord.pairCount && metricRecord.pairCount > 1
+                ? '多人通过口径待批准' : metricPasses ? '精确比率超过 80%' : '精确比率未超过 80%' }}
             </span>
           </div>
           <div v-if="metricRecord" class="info-box mt-sm">
             <p class="small">口径：<code class="mono">{{ metricRecord.definitionCode }}</code></p>
-            <p v-if="metricRecord.numerator" class="small">
-              分子 {{ metricRecord.numerator }} / 分母 {{ metricRecord.denominator }}
-            </p>
-            <p class="small" :class="metricPasses ? 'ok-text' : 'err-text'">
-              门槛规则：必须严格大于 0.80（正好 0.80 不通过）。
-            </p>
+            <p class="small">各对平均 {{ metricRecord.value }} · 最低 {{ metricRecord.minimumValue }}</p>
+            <details v-if="metricRecord.pairs?.length" class="ref-box">
+              <summary>查看 {{ metricRecord.pairCount }} 对计算依据</summary>
+              <div class="table-wrap">
+                <table class="tbl">
+                  <thead><tr><th>独立提案作者</th><th>共同边界</th><th>全部边界</th><th>比率</th></tr></thead>
+                  <tbody>
+                    <tr v-for="pair in metricRecord.pairs" :key="pair.leftProposalId + pair.rightProposalId">
+                      <td>{{ proposalAuthor(pair.leftProposalId) }} / {{ proposalAuthor(pair.rightProposalId) }}</td>
+                      <td>{{ pair.intersection }}</td><td>{{ pair.union }}</td><td>{{ pair.value }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
           </div>
           <p class="note mt">
-            PROPOSED 口径尚未由项目负责人正式批准；未确认口径、未绑定本次提案或一致率未超过 80% 时，正式任务不能确认统一切割。
+            双人使用原始交集与并集判断阈值。展示值可舍入，精确比率等于 80% 时不通过。
           </p>
         </section>
       </div>
+
+      <SegmentationMigrationAdvice v-if="segmentationComparison?.unifiedVersions && segmentationComparison.unifiedVersions.length > 1"
+        :task-id="taskId" :versions="segmentationComparison.unifiedVersions"
+        :current-id="segmentationComparison.confirmed?.segVersionId" />
 
       <section class="card" data-testid="unified-editor">
         <div class="card-head">
@@ -809,7 +1072,7 @@ onMounted(loadAll)
         </div>
 
         <div class="row mt">
-          <button type="button" class="btn btn-primary" :disabled="busy || unifiedSpans.length === 0" @click="confirmUnified">
+          <button type="button" class="btn btn-primary" :disabled="busy || unifiedSpans.length === 0 || (task.kind === 'FORMAL' && !metricPasses)" @click="confirmUnified">
             确认统一切割
           </button>
           <span class="note">
@@ -823,22 +1086,16 @@ onMounted(loadAll)
     <template v-else-if="tab === 'element'">
       <section class="card source-summary">
         <div class="card-head"><h2>提交快照来源</h2><span class="note">{{ draft?.submissions.length ?? 0 }} 份真实提交</span></div>
-        <p v-if="comparisonPair" data-testid="comparison-source" class="comparison-source">
-          <b>当前自动差异报告：</b>{{ sourceName(comparisonPair.snapshotA) }} ↔ {{ sourceName(comparisonPair.snapshotB) }}
+        <div v-if="comparisonPairs.length" data-testid="comparison-source" class="comparison-source">
+          <b>当前自动差异报告</b>
           <span class="note">要素分歧 {{ diffSegmentIds.size }} 项 · 关系差异 {{ relationDiffs.length }} 项</span>
-        </p>
-        <p v-else class="note">服务端尚未返回可用比较对；不会把未提交成员生成对照列。</p>
-        <details v-if="comparisonPair" class="ref-box">
-          <summary>当前比较对的快照详情</summary>
-          <p>来源 A · {{ sourceName(comparisonPair.snapshotA) }} · <code>{{ comparisonPair.snapshotA }}</code></p>
-          <p>来源 B · {{ sourceName(comparisonPair.snapshotB) }} · <code>{{ comparisonPair.snapshotB }}</code></p>
-        </details>
-        <p class="note">下方保持现有前两份提交采纳入口；自动差异仅针对上方服务端报告的快照对，不代表全部提交均已比较。</p>
-        <div class="source-strip">
-          <span v-for="(submission, idx) in primarySources" :key="submission.snapshotId">
-            <b>{{ idx === 0 ? '①' : '②' }} {{ submission.ownerName }}</b> · {{ formatDate(submission.submittedAt) }}
-            <span class="pill" :class="submission.valid ? 'pill-ok' : 'pill-off'">{{ submission.valid ? '有效' : '历史失效' }}</span>
-          </span>
+          <details class="ref-box">
+            <summary>查看 {{ comparisonPairs.length }} 对比较及证据</summary>
+            <p v-for="pair in comparisonPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`">
+              {{ sourceName(pair.snapshotA) }} ↔ {{ sourceName(pair.snapshotB) }} · {{ pair.report.totalDifferences ?? 0 }} 项差异
+              <br /><code>{{ pair.snapshotA }}</code> · <code>{{ pair.snapshotB }}</code>
+            </p>
+          </details>
         </div>
         <details class="ref-box" data-testid="source-details">
           <summary>查看全部 {{ draft?.submissions.length ?? 0 }} 份快照、来源与标注详情</summary>
@@ -868,14 +1125,14 @@ onMounted(loadAll)
           <span class="note">「采纳」绑定原始提交快照；「裁定者重标」明确记录为裁定者独立输入</span>
         </div>
 
-        <div class="table-wrap element-comparison">
+        <p v-if="roundEditBlocked" class="empty">确认有效的比较来源后可作要素裁定。</p>
+        <div v-else class="table-wrap element-comparison" tabindex="0" aria-label="片段与全部来源对照表">
           <table class="tbl">
             <thead>
               <tr>
                 <th style="width: 68px">片段</th>
                 <th>原文</th>
-                <th style="width: 100px">{{ draft?.submissions[0]?.ownerName ?? '第一份' }}</th>
-                <th style="width: 100px">{{ draft?.submissions[1]?.ownerName ?? '第二份' }}</th>
+                <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">{{ source.ownerName }}</th>
                 <th style="width: 130px">当前裁定</th>
                 <th style="width: 310px">裁定操作（采纳 / 重标 / 撤销）</th>
               </tr>
@@ -893,8 +1150,11 @@ onMounted(loadAll)
                   </div>
                 </td>
                 <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
-                <td :data-column="`① ${primarySources[0]?.ownerName ?? '无来源'}`"><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[0]?.snapshotId ?? '')" /></td>
-                <td :data-column="`② ${primarySources[1]?.ownerName ?? '无来源'}`"><LabelBadge :code="labelOf(segment.segmentId, draft!.submissions[1]?.snapshotId ?? '')" /></td>
+                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell">
+                  <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
+                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
+                    @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>
+                </td>
                 <td data-column="当前裁定">
                   <LabelBadge :code="currentElement(segment.segmentId)?.labelCode" />
                   <div v-if="elementDecision(segment.segmentId)" class="note mt-sm">
@@ -903,24 +1163,6 @@ onMounted(loadAll)
                 </td>
                 <td>
                   <div class="row tight">
-                    <button
-                      v-if="draft!.submissions[0]"
-                      type="button"
-                      class="btn-mini btn-mini-ok"
-                      :disabled="busy || !labelOf(segment.segmentId, draft!.submissions[0].snapshotId)"
-                      @click="adoptElement(draft!.submissions[0].snapshotId, segment.segmentId)"
-                    >
-                      采纳① {{ primarySources[0]?.ownerName }}
-                    </button>
-                    <button
-                      v-if="draft!.submissions[1]"
-                      type="button"
-                      class="btn-mini btn-mini-ok"
-                      :disabled="busy || !labelOf(segment.segmentId, draft!.submissions[1].snapshotId)"
-                      @click="adoptElement(draft!.submissions[1].snapshotId, segment.segmentId)"
-                    >
-                      采纳② {{ primarySources[1]?.ownerName }}
-                    </button>
                     <select
                       class="relabel-select"
                       :aria-label="`P${segment.ordinal} 裁定者重标`"
@@ -954,23 +1196,62 @@ onMounted(loadAll)
 
     <!-- 3. 关系裁定 -->
     <template v-else-if="tab === 'relation'">
-      <section v-if="relationDiffs.length" class="card">
-        <p v-if="comparisonPair" class="comparison-source">差异来源：{{ sourceName(comparisonPair.snapshotA) }} ↔ {{ sourceName(comparisonPair.snapshotB) }}</p>
+      <section v-if="draft?.comparisonRoundId" class="card">
         <div class="card-head">
-          <h2>关系差异识别（方向、成员与嵌套差异）</h2>
+          <h2>关系目标处理</h2>
+          <span class="pill" :class="openRelationCount ? 'pill-demo' : 'pill-ok'">{{ openRelationCount }} 项待处理</span>
           <span class="spacer"></span>
+          <button type="button" class="btn-mini" :aria-pressed="onlyOpenRelations" @click="onlyOpenRelations = !onlyOpenRelations">
+            {{ onlyOpenRelations ? '显示全部关系目标' : '仅看待处理关系' }}
+          </button>
+        </div>
+        <div v-if="!visibleRelationTargets.length" class="empty">当前筛选下无关系目标。</div>
+        <article v-for="target in visibleRelationTargets" :key="target.targetKey" class="diff-row">
+          <div class="row tight">
+            <code class="relation-target-key">{{ readableRelationKey(target.targetKey) }}</code>
+            <span class="pill" :class="openRelationStates.has(target.status) ? 'pill-demo' : 'pill-ok'">
+              {{ relationStates[target.status] ?? target.status }}
+            </span>
+            <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked" @click="reviewRelation(target.targetKey)">提请专家复核</button>
+          </div>
+          <ul class="round-source-list">
+            <li v-for="source in target.sources" :key="`${source.snapshotId}:${source.rootNodeId}`">
+              <span>{{ sourceName(source.snapshotId) }}</span>
+              <div class="row tight">
+                <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || roundEditBlocked"
+                  @click="adoptRelation(source.snapshotId, source.rootNodeId)">采纳子树</button>
+                <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
+                  @click="excludeRelation(target, source)">明确不采纳</button>
+              </div>
+            </li>
+          </ul>
+        </article>
+        <details v-if="draft.baseFinalRoots?.length" class="ref-box mt">
+          <summary>保留基准最终版中的结构</summary>
+          <p class="note">请在本次裁定理由中记录保留依据。</p>
+          <div v-for="root in draft.baseFinalRoots" :key="root.rootNodeId" class="row tight">
+            <code class="relation-target-key">{{ readableRelationKey(root.targetKey) }}</code>
+            <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
+              @click="keepRelation(root)">保留当前结构</button>
+          </div>
+        </details>
+      </section>
+
+      <section v-if="relationPairs.length" class="card">
+        <div class="card-head">
+          <h2>关系差异识别</h2>
           <span class="pill pill-demo">{{ relationDiffs.length }} 项差异</span>
         </div>
-        <div v-for="(diff, index) in relationDiffs" :key="index" class="diff-row">
-          <div class="row tight">
-            <span class="pill pill-err" style="">{{ diff.kind }}</span>
-            <span>{{ diff.detail }}</span>
+        <details v-for="pair in relationPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`" class="ref-box mt">
+          <summary>{{ sourceName(pair.snapshotA) }} ↔ {{ sourceName(pair.snapshotB) }}（{{ pair.report.relationDiffs.length }} 项）</summary>
+          <div v-for="(diff, index) in pair.report.relationDiffs" :key="index" class="diff-row">
+            <div class="row tight"><span class="pill pill-err">{{ diff.kind }}</span><span>{{ diff.detail }}</span></div>
+            <div v-if="diff.expressionA || diff.expressionB" class="row mt-sm small">
+              <span v-if="diff.expressionA">{{ sourceName(pair.snapshotA) }}：<code class="mono">{{ diff.expressionA }}</code></span>
+              <span v-if="diff.expressionB">{{ sourceName(pair.snapshotB) }}：<code class="mono">{{ diff.expressionB }}</code></span>
+            </div>
           </div>
-          <div v-if="diff.expressionA || diff.expressionB" class="row mt-sm small">
-            <span v-if="diff.expressionA">{{ comparisonPair ? sourceName(comparisonPair.snapshotA) : '报告来源 A' }}：<code class="mono">{{ diff.expressionA }}</code></span>
-            <span v-if="diff.expressionB">{{ comparisonPair ? sourceName(comparisonPair.snapshotB) : '报告来源 B' }}：<code class="mono">{{ diff.expressionB }}</code></span>
-          </div>
-        </div>
+        </details>
       </section>
 
       <section class="card">
@@ -999,9 +1280,10 @@ onMounted(loadAll)
             >
               <div style="flex: 1"><code class="mono" style="color: var(--ink)">{{ expression }}</code></div>
               <button
+                v-if="task.kind === 'DEMO'"
                 type="button"
                 class="btn-mini btn-mini-ok"
-                :disabled="busy"
+                :disabled="busy || !submission.valid"
                 @click="adoptRelation(submission.snapshotId, submission.rootNodeIds[index])"
               >
                 采纳子树
@@ -1031,7 +1313,8 @@ onMounted(loadAll)
                 <td class="mono small">{{ decision.sourceSnapshotId ? sourceName(decision.sourceSnapshotId) : '裁定者独立重标' }}</td>
                 <td class="small">{{ decision.reason }}</td>
                 <td>
-                  <button type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="revoke(decision.id)">撤销</button>
+                  <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || (roundEditBlocked && !decision.sourceInvalid)"
+                    @click="revoke(decision.id, decision.sourceInvalid)">撤销</button>
                 </td>
               </tr>
             </tbody>
@@ -1109,19 +1392,19 @@ onMounted(loadAll)
           </div>
 
           <div class="row mt">
-            <button type="button" class="btn btn-ghost" :disabled="busy" @click="confirmGraph">确认已复核图示</button>
+            <button type="button" class="btn btn-ghost" :disabled="busy || roundEditBlocked || openRelationCount > 0" @click="confirmGraph">确认已复核图示</button>
             <button
               type="button"
               class="btn btn-primary"
-              :disabled="busy || !draft?.graphConfirmed || unresolved > 0"
+              :disabled="busy || !draft?.graphConfirmed || unresolved > 0 || roundEditBlocked || openRelationCount > 0"
               @click="finalize"
             >
               最终确认并生成结果
             </button>
           </div>
           <p class="note mt">
-            最终确认前必须复核图示、处理完全部待专家复核事项，并满足正式任务的双人真实提交条件。
-            既有最终结果在新裁定发生后自动退出当前有效状态，但正文与来源永久保留。
+            最终确认前需处理全部必要关系目标与专家复核事项，并核对图示。正式任务还需当前比较轮的冻结来源均有效。
+            <span v-if="openRelationCount">当前有 {{ openRelationCount }} 项关系目标待处理。</span>
           </p>
 
           <div v-if="task.currentFinalId" class="alert alert-info mt">
@@ -1140,7 +1423,11 @@ onMounted(loadAll)
           <span class="spacer"></span>
           <span class="note">待复核事项存在时，服务端将阻断最终确认</span>
         </div>
-        <label class="fld">
+        <p v-if="relationReviewTarget" class="note">
+          争议关系 <code>{{ readableRelationKey(relationReviewTarget) }}</code>
+          <button type="button" class="btn-mini" @click="relationReviewTarget = ''">清除所选关系</button>
+        </p>
+        <label v-else class="fld">
           争议对象（可选片段）
           <select v-model="reviewTarget">
             <option value="">整体结构 / 其他</option>
@@ -1176,7 +1463,7 @@ onMounted(loadAll)
         >
           <div class="row">
             <span :class="issue.state === 'PENDING' ? 'chip chip-bad' : 'chip chip-ok'">
-              {{ issue.state === 'PENDING' ? '待专家复核' : '已复核' }}
+              {{ issue.historical ? '历史复核' : issue.state === 'PENDING' ? '待专家复核' : '已复核' }}
             </span>
             <b>{{ issue.question }}</b>
             <span class="spacer"></span>
@@ -1187,6 +1474,7 @@ onMounted(loadAll)
             <p><b>确认人说明：</b>{{ issue.confirmedPerson }}</p>
             <p><b>依据记录：</b>{{ issue.evidence }}</p>
           </div>
+          <p v-else-if="issue.historical" class="note mt">这是旧切割或未留存切割依据的复核记录，可查阅历史。</p>
           <div v-else class="mt">
             <div class="form-grid">
               <label class="fld">复核意见<input v-model="opinionOf(issue.id).opinion" /></label>
@@ -1201,9 +1489,9 @@ onMounted(loadAll)
 
     </div>
     <!-- 裁定历史与留痕（始终可展开查看） -->
-    <section v-if="draft && draft.decisions.length > 0" class="card mt">
+    <section v-if="recordedDecisions.length > 0" class="card mt">
       <details class="ref-box">
-        <summary>裁定历史与依据留痕（共 {{ draft.decisions.length }} 条决定记录）</summary>
+        <summary>裁定历史与依据留痕（共 {{ recordedDecisions.length }} 条决定记录）</summary>
         <div class="table-wrap">
           <table class="tbl">
             <thead>
@@ -1217,7 +1505,7 @@ onMounted(loadAll)
               </tr>
             </thead>
             <tbody>
-              <tr v-for="dec in draft.decisions" :key="dec.id">
+              <tr v-for="dec in recordedDecisions" :key="dec.id">
                 <td class="note">{{ formatDate(dec.createdAt) }}</td>
                 <td>
                   <span
@@ -1248,8 +1536,11 @@ onMounted(loadAll)
                   </details>
                 </td>
                 <td>
-                  <span v-if="revokedIds.has(dec.id)" class="chip chip-wait">已被撤销</span>
+                  <span v-if="!activeDecisionIds.has(dec.id)" class="chip chip-wait">历史轮决定</span>
+                  <span v-else-if="revokedIds.has(dec.id)" class="chip chip-wait">已被撤销</span>
                   <span v-else-if="dec.action === 'REVOKE'" class="chip chip-bad">撤销记录</span>
+                  <span v-else-if="dec.sourceInvalid" class="chip chip-bad">来源失效</span>
+                  <span v-else-if="dec.effective === false" class="chip chip-wait">当前不生效</span>
                   <span v-else class="chip chip-ok">当前有效</span>
                 </td>
               </tr>
@@ -1268,6 +1559,13 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.round-card { margin-block: 16px; }
+.round-source-list { list-style: none; margin: 8px 0 12px; padding: 0; }
+.round-source-list li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.round-source-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.round-source-list code, .relation-target-key { overflow-wrap: anywhere; white-space: normal; }
+.element-source-cell { min-width: 132px; }
+.element-source-cell button { display: block; margin-top: 8px; }
 .adjudication-page { min-width: 0; font-size: 16px; }
 .adjudication-page :deep(.small), .adjudication-page :deep(.note), .adjudication-page :deep(.snap),
 .adjudication-page :deep(.pill), .adjudication-page :deep(.chip), .adjudication-page :deep(.lbl),
@@ -1333,7 +1631,7 @@ onMounted(loadAll)
   .element-comparison tbody { display: grid; gap: 18px; }
   .element-comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .element-comparison td { display: block; min-width: 0; border: 0; padding: 12px 16px; }
-  .element-comparison td:first-child, .element-comparison .segment-quote, .element-comparison td:nth-child(5), .element-comparison td:last-child { grid-column: 1 / -1; }
+  .element-comparison td:first-child, .element-comparison .segment-quote, .element-comparison td[data-column="当前裁定"], .element-comparison td:last-child { grid-column: 1 / -1; }
   .element-comparison td[data-column]::before { content: attr(data-column); display: block; font-weight: 600; font-size: 14px; color: var(--ink-2); margin-bottom: 8px; }
   .element-comparison .segment-quote { padding-top: 0; }
   .element-comparison .segment-quote::before { display: none; }

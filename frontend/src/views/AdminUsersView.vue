@@ -129,7 +129,6 @@ onMounted(load)
 <template>
   <PageHeader
     title="用户与角色"
-    subtitle="维护账号状态与角色授权；撤销角色立即收回对应入口，历史记录保留。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '用户与角色' }]"
   >
     <template #actions>
@@ -216,7 +215,7 @@ onMounted(load)
                     <input v-model="roleDraft" type="checkbox" :value="role" :disabled="busy" />
                     {{ accountRoleLabel(role) }}
                   </label>
-                  <p class="note">保存后授予或撤销对应访问权限，历史记录保留。</p>
+                  <p class="note">保存后立即生效，不影响历史记录。</p>
                   <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error" @click="saveRoles(user)">保存角色变更</button>
                   <button type="button" class="btn" :disabled="busy" @click="roleTarget = null">取消配置</button>
                 </fieldset>

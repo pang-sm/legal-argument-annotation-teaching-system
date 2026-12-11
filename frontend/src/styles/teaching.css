@@ -129,28 +129,51 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* 独立试标分项反馈：法学研习讲义感，去除嵌套方框压迫 */
+/* 独立试标分项反馈：无嵌套方框、克制留白的法学研习讲义风格 */
 .teaching-view .feedback-report {
   padding: 24px 28px;
 }
 
+.teaching-view .feedback-report-head {
+  align-items: baseline;
+}
+
+.teaching-view .feedback-score {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.teaching-view .feedback-meta-note {
+  margin: 0 0 14px;
+}
+
 .teaching-view .feedback-card {
-  padding: 22px 0 22px 20px;
+  padding: 20px 0;
   border-top: 1px solid var(--line);
-  border-left: 3px solid var(--ok);
 }
 
 .teaching-view .feedback-card:first-of-type {
   border-top: 0;
-  padding-top: 6px;
+  padding-top: 4px;
 }
 
 .teaching-view .feedback-different {
-  border-left-color: var(--err);
+  padding-left: 16px;
+  border-left: 2px solid var(--err);
 }
 
 .teaching-view .feedback-unscored {
-  border-left-color: var(--line-strong);
+  opacity: 0.88;
+}
+
+.teaching-view .feedback-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
 }
 
 .teaching-view .feedback-card h3 {
@@ -162,14 +185,14 @@
 }
 
 .teaching-view .feedback-quote {
-  margin: 14px 0 16px;
-  padding: 12px 16px;
+  margin: 12px 0 14px;
+  padding: 2px 0 2px 14px;
   font-family: var(--font-serif);
   font-size: var(--text-reading);
   line-height: 1.9;
   color: var(--ink);
-  background: #f8f6f0;
-  border-radius: var(--radius-xs);
+  background: transparent;
+  border-left: 2px solid var(--line-2);
 }
 
 .teaching-view .feedback-quote b {
@@ -181,18 +204,18 @@
 
 .teaching-view .feedback-comparison {
   display: grid;
-  grid-template-columns: 1fr 1fr minmax(160px, 0.85fr);
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 24px;
+  padding-top: 10px;
 }
 
 .teaching-view .feedback-comparison > div {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 13px 16px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  border: 0;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -204,22 +227,15 @@
   color: var(--ink);
 }
 
-.teaching-view .feedback-comparison .feedback-expected {
-  background: var(--ok-bg);
-  border-color: var(--ok-line);
+.teaching-view .feedback-comparison .feedback-expected strong {
+  color: var(--ok);
 }
 
 .teaching-view .feedback-explanation {
   font-size: 15px;
   line-height: 1.75;
   color: var(--ink-2);
-  margin: 14px 0 0;
-}
-
-.teaching-view .feedback-footnote {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  margin: 12px 0 0;
 }
 
 .teaching-view .attempt-snapshot,

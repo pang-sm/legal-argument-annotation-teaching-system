@@ -211,7 +211,6 @@ onMounted(load)
       </div>
 
       <h4 class="mt">学生成员</h4>
-      <p class="note">当前列表仅展示具有学生身份的账号；教师可随时在活动详情页增减成员。</p>
       <div v-if="students.length === 0" class="note">暂无可选学生账号。</div>
       <template v-else>
       <label class="fld mt">搜索学生<input v-model="studentSearch" aria-label="搜索学生姓名或账号" placeholder="输入姓名或账号" /></label>

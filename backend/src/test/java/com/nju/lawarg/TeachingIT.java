@@ -3,9 +3,9 @@ package com.nju.lawarg;
 import com.nju.lawarg.support.AbstractFlowIT;
 import com.nju.lawarg.support.TestApi;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,29 +15,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TeachingIT extends AbstractFlowIT {
 
     private record Setup(String teacherLogin, String studentOneLogin, String studentTwoLogin,
-                         UUID activityId, String firstKey, String secondKey, String relationId,
-                         List<Map<String, Object>> plan) {
+                         UUID activityId, UUID segmentation, String relationId) {
     }
 
     private Setup createActivity(String prefix, boolean withMembers) {
         String teacher = uniqueLogin(prefix + "-teacher");
         String studentOne = uniqueLogin(prefix + "-student1");
         String studentTwo = uniqueLogin(prefix + "-student2");
-        UUID teacherId = fixtures.user(teacher, "TEACHER");
+        fixtures.user(teacher, "TEACHER");
         UUID studentOneId = fixtures.user(studentOne, "STUDENT");
         UUID studentTwoId = fixtures.user(studentTwo, "STUDENT");
         UUID creatorId = fixtures.user(uniqueLogin(prefix + "-creator"), "CREATOR");
         UUID guideId = fixtures.guide(creatorId);
         var document = fixtures.document(creatorId, "丙".repeat(60), true);
 
-        List<Map<String, Object>> plan = new ArrayList<>();
-        plan.add(Map.of("key", "S1", "startCp", 0, "endCp", 20));
-        plan.add(Map.of("key", "S2", "startCp", 20, "endCp", 40));
-        plan.add(Map.of("key", "S3", "startCp", 40, "endCp", 60));
-
         TestApi.Session teacherSession = login(teacher);
-        UUID activityId = legacyActivity(prefix + " 教学活动", teacherId, document.scopeId(),
-                guideId, document.text(), plan, withMembers ? List.of(studentOneId, studentTwoId) : List.of());
+        var demo = publishTeachingDemo(creatorId, document.scopeId(), guideId, document.text(), spans(20, 40, 60));
+        UUID activityId = teachingActivity(teacherSession, prefix + " 教学活动", demo,
+                withMembers ? List.of(studentOneId, studentTwoId) : List.of());
+        String path = "/api/v1/activities/" + activityId;
 
         String relationId = UUID.randomUUID().toString();
         List<Map<String, Object>> items = List.of(
@@ -48,13 +44,10 @@ class TeachingIT extends AbstractFlowIT {
                 Map.of("itemKey", "REL", "dimension", "RELATION_KEY",
                         "expectedValue", Map.of("canonicalKey", "S(P:S1,P:S2)"),
                         "guideSection", "§5.1.1", "enabled", true));
-        ResponseEntity<Map> key = api().post(teacherSession,
-                "/api/v1/activities/" + activityId + "/answer-keys", Map.of("items", items), Map.class);
+        var key = teachingActivityWrite(teacherSession, path, "/answer-keys", HttpMethod.POST,
+                Map.of("items", items, "publish", true));
         assertThat(key.getStatusCode().value()).as(String.valueOf(key.getBody())).isEqualTo(201);
-        String keyId = String.valueOf(key.getBody().get("id"));
-        api().post(teacherSession, "/api/v1/activities/" + activityId + "/answer-keys/" + keyId + "/publish",
-                Map.of(), Map.class);
-        return new Setup(teacher, studentOne, studentTwo, activityId, "S1", "S2", relationId, plan);
+        return new Setup(teacher, studentOne, studentTwo, activityId, demo.segmentation(), relationId);
     }
 
     private Map<String, Object> attemptPayload(String relationId, String firstLabel, boolean withRelation) {
@@ -82,15 +75,15 @@ class TeachingIT extends AbstractFlowIT {
 
         ResponseEntity<Map> saved = api().put(student,
                 "/api/v1/activities/" + setup.activityId() + "/attempts/me",
-                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "expectedRevision", 0),
+                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "segVersionId", setup.segmentation()),
                 0L, Map.class);
         assertThat(saved.getStatusCode().value()).as(String.valueOf(saved.getBody())).isEqualTo(200);
         assertThat(saved.getBody().get("submitted")).isEqualTo(false);
         assertThat(saved.getBody().get("snapshotId")).isNull();
 
-        ResponseEntity<Map> submitted = api().post(student,
+        ResponseEntity<Map> submitted = api().postWrite(student,
                 "/api/v1/activities/" + setup.activityId() + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID().toString()), Map.class);
+                Map.of("segVersionId", setup.segmentation()), 1L, Map.class);
         assertThat(submitted.getStatusCode().value()).as(String.valueOf(submitted.getBody())).isEqualTo(200);
         String snapshotId = String.valueOf(submitted.getBody().get("snapshotId"));
 
@@ -125,7 +118,7 @@ class TeachingIT extends AbstractFlowIT {
                         "expectedValue", Map.of("labelCode", "UNKNOWN")),
                 Map.of("itemKey", "unknown", "dimension", "CUSTOM", "expectedValue", Map.of()));
         for (var item : invalid) {
-            var response = api().post(teacher, path + "/answer-keys", Map.of("items", List.of(item)), Map.class);
+            var response = teachingActivityWrite(teacher, path, "/answer-keys", HttpMethod.POST, Map.of("items", List.of(item)));
             assertThat(response.getStatusCode().value()).as("题目 %s", item).isEqualTo(422);
             assertThat(response.getBody()).containsEntry("code", "UNANSWERABLE_ITEM");
             assertThat(response.getBody().get("details").toString()).contains(item.get("itemKey").toString());
@@ -134,7 +127,7 @@ class TeachingIT extends AbstractFlowIT {
                 Integer.class, setup.activityId())).isEqualTo(1);
         UUID legacyDraft = legacyKey(setup.activityId(), "DRAFT", List.of(
                 new LegacyItem("boundary", "BOUNDARY", "{}")));
-        var published = api().post(teacher, path + "/answer-keys/" + legacyDraft + "/publish", Map.of(), Map.class);
+        var published = teachingActivityWrite(teacher, path, "/answer-keys/" + legacyDraft + "/publish", HttpMethod.POST, Map.of());
         assertThat(published.getStatusCode().value()).isEqualTo(422);
         assertThat(published.getBody()).containsEntry("code", "UNANSWERABLE_ITEM");
         assertThat(api().get(teacher, path, Map.class).getBody()).containsEntry("answerKeyId", original);
@@ -150,10 +143,10 @@ class TeachingIT extends AbstractFlowIT {
         var student = login(setup.studentOneLogin());
         var input = Map.of("schemaVersion", "1.0", "elements", List.of(Map.of("segmentKey", "S1", "labelCode", "SF")),
                 "relationNodes", List.of(), "roots", List.of());
-        var saved = api().put(student, path + "/attempts/me", Map.of("payload", input, "expectedRevision", 0), 0L, Map.class);
+        var saved = api().put(student, path + "/attempts/me", Map.of("payload", input, "segVersionId", setup.segmentation()), 0L, Map.class);
         assertThat(saved.getStatusCode().value()).isEqualTo(200);
-        var submitted = api().post(student, path + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        var submitted = api().postWrite(student, path + "/attempts/submit",
+                Map.of("segVersionId", setup.segmentation()), 1L, Map.class);
         assertThat(submitted.getStatusCode().value()).isEqualTo(200);
 
         List<Map<String, Object>> feedback = api().get(student,
@@ -244,21 +237,28 @@ class TeachingIT extends AbstractFlowIT {
 
         assertThat(api().get(teacher, ownAttempt, Map.class).getStatusCode().value()).isEqualTo(200);
         assertThat(api().put(teacher, ownAttempt,
-                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "expectedRevision", 0),
+                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "segVersionId", setup.segmentation()),
                 0L, Map.class).getStatusCode().value()).isEqualTo(403);
-        assertThat(api().post(teacher, activity + "/attempts/submit",
-                Map.of("revision", 0, "operationId", UUID.randomUUID()), Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().postWrite(teacher, activity + "/attempts/submit",
+                Map.of("segVersionId", setup.segmentation()), 0L, Map.class).getStatusCode().value()).isEqualTo(403);
         assertThat(jdbc.queryForObject("select count(*) from training_attempt where activity_id=?", Integer.class,
                 setup.activityId())).isZero();
 
+        UUID teacherId = UUID.fromString(teacher.userId());
+        var document = fixtures.document(teacherId, "历史文本", true);
+        UUID archived = legacyActivity("历史预览", teacherId, document.scopeId(), fixtures.guide(teacherId),
+                document.text(), List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)),
+                List.of(UUID.fromString(login(setup.studentOneLogin()).userId()),
+                        UUID.fromString(login(setup.studentTwoLogin()).userId())));
         jdbc.update("""
                 insert into training_attempt(id,activity_id,learner_id,payload,revision,state)
                 values (?,?,?,'{}',1,'SUBMITTED')
-                """, UUID.randomUUID(), setup.activityId(), UUID.fromString(teacher.userId()));
-        assertThat(api().get(teacher, activity + "/summary", Map.class).getBody())
+                """, UUID.randomUUID(), archived, teacherId);
+        String archivedPath = "/api/v1/activities/" + archived;
+        assertThat(api().get(teacher, archivedPath + "/summary", Map.class).getBody())
                 .containsEntry("memberCount", 2).containsEntry("submittedCount", 0)
                 .containsEntry("historicalSubmittedCount", 0);
-        assertThat(api().get(teacher, activity, Map.class).getBody()).containsEntry("submittedCount", 0);
+        assertThat(api().get(teacher, archivedPath, Map.class).getBody()).containsEntry("submittedCount", 0);
     }
 
     @Test
@@ -310,10 +310,10 @@ class TeachingIT extends AbstractFlowIT {
 
     private String submitAnswers(TestApi.Session student, String activity, Setup setup, String label) {
         assertThat(api().put(student, activity + "/attempts/me",
-                Map.of("payload", attemptPayload(setup.relationId(), label, true), "expectedRevision", 0),
+                Map.of("payload", attemptPayload(setup.relationId(), label, true), "segVersionId", setup.segmentation()),
                 0L, Map.class).getStatusCode().value()).isEqualTo(200);
-        var response = api().post(student, activity + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        var response = api().postWrite(student, activity + "/attempts/submit",
+                Map.of("segVersionId", setup.segmentation()), 1L, Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         return "/api/v1/training-snapshots/" + response.getBody().get("snapshotId") + "/feedback";
     }
@@ -332,10 +332,11 @@ class TeachingIT extends AbstractFlowIT {
                         "guideSection", "§4.2", "enabled", true),
                 Map.of("itemKey", "S2", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SM"),
                         "guideSection", "§4.2", "enabled", false));
-        String key2 = api().post(teacher, path + "/answer-keys", Map.of("items", items), Map.class)
+        String key2 = teachingActivityWrite(teacher, path, "/answer-keys", HttpMethod.POST, Map.of("items", items))
                 .getBody().get("id").toString();
         assertThat(api().get(teacher, path, Map.class).getBody().get("answerKeyId")).isEqualTo(key1);
-        api().post(teacher, path + "/answer-keys/" + key2 + "/publish", Map.of(), Map.class);
+        assertThat(teachingActivityWrite(teacher, path, "/answer-keys/" + key2 + "/publish", HttpMethod.POST, Map.of())
+                .getStatusCode().value()).isEqualTo(200);
 
         for (String resource : List.of("/api/v1/activities", path, path + "/attempts/me")) {
             var read = api().get(second, resource, String.class);
@@ -369,13 +370,15 @@ class TeachingIT extends AbstractFlowIT {
         var recent = rows.stream().filter(r -> key2.equals(r.get("answerKeyId"))).findFirst().orElseThrow();
         assertThat(recent).containsEntry("answerVersion", 2).containsEntry("correct", 1).containsEntry("comparable", 1);
         var firstId = old.get("learnerId");
-        api().patch(teacher, path + "/members", Map.of("remove", List.of(firstId)), Map.class);
+        assertThat(teachingActivityWrite(teacher, path, "/members", HttpMethod.PATCH, Map.of("remove", List.of(firstId)))
+                .getStatusCode().value()).isEqualTo(200);
         summary = api().get(teacher, path + "/summary", Map.class).getBody();
         assertThat(summary).containsEntry("memberCount", 1).containsEntry("submittedCount", 1)
                 .containsEntry("historicalSubmittedCount", 2);
         assertThat((List<?>) summary.get("formerRows")).hasSize(1);
         assertThat(api().get(first, firstFeedback, Map.class).getStatusCode().value()).isEqualTo(403);
-        api().patch(teacher, path + "/members", Map.of("add", List.of(firstId)), Map.class);
+        assertThat(teachingActivityWrite(teacher, path, "/members", HttpMethod.PATCH, Map.of("add", List.of(firstId)))
+                .getStatusCode().value()).isEqualTo(200);
         summary = api().get(teacher, path + "/summary", Map.class).getBody();
         assertThat(summary).containsEntry("memberCount", 2).containsEntry("historicalSubmittedCount", 2);
         assertThat((List<?>) summary.get("formerRows")).isEmpty();
@@ -411,10 +414,10 @@ class TeachingIT extends AbstractFlowIT {
                                 Map.of("segmentKey", "S2", "labelCode", "SM"),
                                 Map.of("segmentKey", "S3", "labelCode", "GM-L")),
                         "relationNodes", List.of(), "roots", List.of()),
-                        "expectedRevision", 0), 0L, Map.class);
-        ResponseEntity<Map> submitted = api().post(student,
+                        "segVersionId", setup.segmentation()), 0L, Map.class);
+        ResponseEntity<Map> submitted = api().postWrite(student,
                 "/api/v1/activities/" + setup.activityId() + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID().toString()), Map.class);
+                Map.of("segVersionId", setup.segmentation()), 1L, Map.class);
         String snapshotId = String.valueOf(submitted.getBody().get("snapshotId"));
         List<Map<String, Object>> feedback = api().get(student,
                 "/api/v1/training-snapshots/" + snapshotId + "/feedback", List.class).getBody();
@@ -430,10 +433,10 @@ class TeachingIT extends AbstractFlowIT {
         Setup setup = createActivity("teach-summary", true);
         TestApi.Session student = login(setup.studentOneLogin());
         api().put(student, "/api/v1/activities/" + setup.activityId() + "/attempts/me",
-                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "expectedRevision", 0),
+                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "segVersionId", setup.segmentation()),
                 0L, Map.class);
-        api().post(student, "/api/v1/activities/" + setup.activityId() + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID().toString()), Map.class);
+        assertThat(api().postWrite(student, "/api/v1/activities/" + setup.activityId() + "/attempts/submit",
+                Map.of("segVersionId", setup.segmentation()), 1L, Map.class).getStatusCode().value()).isEqualTo(200);
 
         ResponseEntity<Map> summary = api().get(login(setup.teacherLogin()),
                 "/api/v1/activities/" + setup.activityId() + "/summary", Map.class);
@@ -467,6 +470,80 @@ class TeachingIT extends AbstractFlowIT {
     }
 
     @Test
+    void archivedLegacyActivityPreservesReadsAndRejectsEveryWritePath() {
+        String teacherLogin = uniqueLogin("archive-teacher"), learnerLogin = uniqueLogin("archive-learner");
+        UUID teacherId = fixtures.user(teacherLogin, "TEACHER");
+        UUID learnerId = fixtures.user(learnerLogin, "STUDENT");
+        UUID guide = fixtures.guide(teacherId);
+        var document = fixtures.document(teacherId, "历史作答", true);
+        UUID id = legacyActivity("历史活动", teacherId, document.scopeId(), guide, document.text(),
+                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(learnerId));
+        UUID answerKey = legacyKey(id, "PUBLISHED", List.of(
+                new LegacyItem("S1", "ELEMENT_LABEL", "{\"labelCode\":\"SF\"}")));
+        jdbc.update("update teaching_activity set answer_key_id=? where id=?", answerKey, id);
+        UUID attempt = UUID.randomUUID(), snapshot = UUID.randomUUID();
+        String payload = "{\"schemaVersion\":\"1.0\",\"elements\":[],\"relationNodes\":[],\"roots\":[]}";
+        jdbc.update("""
+                insert into training_attempt(id,activity_id,learner_id,payload,revision,state)
+                values (?,?,?,?::jsonb,4,'SUBMITTED')
+                """, attempt, id, learnerId, payload);
+        jdbc.update("""
+                insert into training_snapshot(id,attempt_id,answer_key_id,payload,content_hash)
+                values (?,?,?,?::jsonb,?)
+                """, snapshot, attempt, answerKey, payload, "d".repeat(64));
+        jdbc.update("""
+                insert into training_feedback(id,training_snapshot_id,answer_item_id,actual_value,is_correct,difference,guide_ref)
+                select gen_random_uuid(),?,i.id,'{"actual":""}',false,'历史反馈','§4.2'
+                from answer_item i where i.answer_key_id=?
+                """, snapshot, answerKey);
+        UUID note = UUID.randomUUID();
+        jdbc.update("""
+                insert into teaching_note(id,activity_id,issue_id,source_feedback_ids,note_kind,content,
+                    created_by,revised_by,version_no,revised_at)
+                values (?,?,?,'[]','DIFFICULT_ITEM','历史笔记',?,?,1,now())
+                """, note, id, note, teacherId, teacherId);
+
+        var teacher = login(teacherLogin);
+        var learner = login(learnerLogin);
+        String path = "/api/v1/activities/" + id;
+        assertThat(api().get(teacher, path, Map.class).getBody())
+                .containsEntry("state", "CLOSED").doesNotContainKey("demoFinalSnapshotId")
+                .containsEntry("memberCount", 1);
+        assertThat(api().get(learner, path + "/attempts/me", Map.class).getBody())
+                .containsEntry("revision", "4").containsEntry("snapshotId", snapshot.toString());
+        assertThat(api().get(teacher, path + "/answer-keys/current", Map.class).getBody())
+                .containsEntry("id", answerKey.toString());
+        assertThat(api().get(teacher, path + "/summary", Map.class).getBody()).containsEntry("submittedCount", 1);
+        assertThat(api().get(teacher, path + "/notes/" + note + "/versions", String.class).getBody()).contains("历史笔记");
+        var feedback = api().get(learner, "/api/v1/training-snapshots/" + snapshot + "/feedback", List.class).getBody();
+        assertThat(feedback).hasSize(1);
+        assertThat(api().get(learner, path + "/demo", Map.class).getStatusCode().value()).isEqualTo(404);
+
+        assertThat(api().patch(teacher, path + "/members", Map.of("remove", List.of(learnerId)), Map.class)
+                .getStatusCode().value()).isEqualTo(428);
+        assertArchived(teachingActivityWrite(teacher, path, "/members", HttpMethod.PATCH, Map.of("remove", List.of(learnerId))));
+        for (String suffix : List.of("/close", "/answer-keys", "/answer-keys/" + answerKey + "/publish")) {
+            assertArchived(teachingActivityWrite(teacher, path, suffix, HttpMethod.POST, Map.of()));
+        }
+        assertArchived(idempotentPost(teacher, path + "/notes",
+                Map.of("kind", "DIFFICULT_ITEM", "content", "禁止写入"), UUID.randomUUID(), Map.class));
+        assertArchived(api().postWrite(teacher, path + "/notes/" + note + "/versions",
+                Map.of("content", "禁止写入"), 1L, Map.class));
+        assertThat(api().put(learner, path + "/attempts/me", Map.of("expectedRevision", 4), null, Map.class)
+                .getStatusCode().value()).isEqualTo(428);
+        assertArchived(api().put(learner, path + "/attempts/me", Map.of(), 4L, Map.class));
+        assertArchived(api().postWrite(learner, path + "/attempts/submit", Map.of(), 4L, Map.class));
+        assertArchived(api().postWrite(learner, path + "/attempts/me/restart", Map.of(), 4L, Map.class));
+        assertThat(api().get(learner, "/api/v1/training-snapshots/" + snapshot + "/feedback", List.class).getBody())
+                .isEqualTo(feedback);
+    }
+
+    private void assertArchived(ResponseEntity<Map> response) {
+        assertThat(response.getStatusCode().value()).as("%s", response.getBody()).isEqualTo(409);
+        assertThat(response.getBody()).containsEntry("code", "ACTIVITY_CLOSED");
+    }
+
+    @Test
     void nonMemberCannotAttemptActivity() {
         Setup setup = createActivity("teach-nonmember", false);
         String outsider = uniqueLogin("nonmember");
@@ -494,7 +571,7 @@ class TeachingIT extends AbstractFlowIT {
                 "roots", List.of(r1));
         ResponseEntity<Map> response = api().put(student,
                 "/api/v1/activities/" + setup.activityId() + "/attempts/me",
-                Map.of("payload", payload, "expectedRevision", 0), 0L, Map.class);
+                Map.of("payload", payload, "segVersionId", setup.segmentation()), 0L, Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(422);
         assertThat(response.getBody().get("code")).isEqualTo("RELATION_INVALID");
     }

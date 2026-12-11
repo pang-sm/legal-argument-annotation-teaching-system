@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, AttemptView, FeedbackView, RuleSet } from '@/api/types'
+import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptCondition } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
@@ -29,7 +29,7 @@ const dirty = ref(false)
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
-const pendingSubmit = ref<{ revision: number; operationId: string } | null>(null)
+const pendingSubmit = ref<{ revision: number; key: string } | null>(null)
 const submitUncertain = ref(false)
 const submitError = ref('')
 const saveError = ref('')
@@ -202,17 +202,22 @@ function payload() {
   }
 }
 
+function attemptCondition(): TeachingAttemptCondition {
+  const segVersionId = attempt.value?.standardSegVersionId
+  if (!segVersionId) throw new Error('活动未提供经审核的标准切割，请刷新后查看活动状态。')
+  return { segVersionId }
+}
+
 async function save() {
   if (!attempt.value || !editable.value || busy.value || submitUncertain.value) return
   const sentPayload = JSON.stringify(payload())
   busy.value = true
   try {
     const revision = Number(attempt.value.revision)
-    const segVersionId = attempt.value.standardSegVersionId
-    const version = segVersionId ? { segVersionId } : { expectedRevision: revision }
+    const condition = attemptCondition()
     const saved = await api.put<AttemptView>(
       `/activities/${activityId}/attempts/me`,
-      { payload: JSON.parse(sentPayload), ...version },
+      { payload: JSON.parse(sentPayload), ...condition },
       revision
     )
     attempt.value = saved
@@ -238,19 +243,14 @@ async function submit() {
     return
   }
   if (!window.confirm('确认提交本次独立试标？提交后将生成快照并显示反馈；取消会保留当前草稿。')) return
-  pendingSubmit.value ??= { revision: Number(attempt.value.revision), operationId: crypto.randomUUID() }
+  pendingSubmit.value ??= { revision: Number(attempt.value.revision), key: crypto.randomUUID() }
   const previouslyUncertain = submitUncertain.value
   busy.value = true
   submitError.value = ''
   try {
-    const segVersionId = attempt.value.standardSegVersionId
-    if (segVersionId) {
-      await api.post(`/activities/${activityId}/attempts/submit`, { segVersionId }, {
-        ifMatch: pendingSubmit.value.revision, idempotencyKey: pendingSubmit.value.operationId
-      })
-    } else {
-      await api.post(`/activities/${activityId}/attempts/submit`, { ...pendingSubmit.value })
-    }
+    await api.post(`/activities/${activityId}/attempts/submit`, attemptCondition(), {
+      ifMatch: pendingSubmit.value.revision, idempotencyKey: pendingSubmit.value.key
+    })
     toastOk('试标已提交')
     await loadAll()
   } catch (e) {

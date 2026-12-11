@@ -441,10 +441,18 @@ export interface TeachingScore {
   comparable: number
 }
 
+export type TeachingEligibility = 'STUDENT' | 'TRAINED_ANNOTATOR'
+
+export interface TeachingCandidate {
+  id: string
+  displayName: string
+  eligibility: TeachingEligibility
+}
+
 export interface ActivityMember {
   userId: string
   displayName: string
-  eligibility: string
+  eligibility: TeachingEligibility
   active: boolean
 }
 
@@ -501,6 +509,10 @@ export interface TrainingRelation {
   id: string
   kind: string
   args: { segmentKey?: string | null; relationId?: string | null }[]
+}
+
+export interface TeachingAttemptCondition {
+  segVersionId: string
 }
 
 export interface AttemptView {

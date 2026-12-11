@@ -77,7 +77,7 @@ public class TestApi {
     public <T> ResponseEntity<T> put(Session session, String path, Object body, Long ifMatch, Class<T> type) {
         HttpHeaders headers = headers(session, true);
         if (ifMatch != null) {
-            if (ifMatch == 0 && (path.endsWith("/segmentation-proposals/me") || path.endsWith("/drafts/me"))) {
+            if (ifMatch == 0 && (path.endsWith("/segmentation-proposals/me") || path.endsWith("/drafts/me") || path.endsWith("/attempts/me"))) {
                 headers.setIfNoneMatch("*");
             }
             else headers.setIfMatch("\"" + ifMatch + "\"");

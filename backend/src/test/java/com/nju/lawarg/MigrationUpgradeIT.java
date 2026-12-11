@@ -139,19 +139,22 @@ class MigrationUpgradeIT {
                 sql.execute("""
                         insert into teaching_activity(id,name,teacher_id,scope_id,guide_version_id,state,segment_plan,
                             demo_task_id,demo_final_snapshot_id,standard_seg_version_id)
-                        values ('%1$s','旧活动','%2$s','%2$s','%2$s','OPEN','[]','%1$s','%1$s','%1$s');
+                        values ('%1$s','旧活动','%3$s','%3$s','%3$s','OPEN','[]','%1$s','%1$s','%1$s'),
+                               ('%2$s','可验证旧活动','%3$s','%3$s','%3$s','OPEN','[]','%2$s','%2$s','%2$s'),
+                               ('%3$s','无绑定旧活动','%3$s','%3$s','%3$s','OPEN','[]',null,null,null);
                         insert into activity_member(id,activity_id,learner_id,eligibility)
-                        values ('%1$s','%1$s','%2$s','STUDENT');
+                        values ('%1$s','%1$s','%3$s','STUDENT');
                         insert into training_attempt(id,activity_id,learner_id,payload,revision,state)
-                        values ('%1$s','%1$s','%2$s','{}',4,'SUBMITTED');
+                        values ('%1$s','%1$s','%3$s','{}',4,'SUBMITTED');
                         insert into training_snapshot(id,attempt_id,payload,content_hash)
                         values ('%1$s','%1$s','{}',repeat('e',64));
                         insert into teaching_note(id,activity_id,source_feedback_ids,note_kind,content,created_by)
-                        values ('%1$s','%1$s','[]','DIFFICULT_ITEM','历史记录','%2$s')
-                        """.formatted(unverified, shared));
+                        values ('%1$s','%1$s','[]','DIFFICULT_ITEM','历史记录','%3$s')
+                        """.formatted(unverified, audited, shared));
             }
         }
-        flyway(schema, "16").migrate();
+        flyway(schema, "19").migrate();
+        flyway(schema, "20").migrate();
         try (var connection = DriverManager.getConnection(TestDatabase.url(), "postgres", "")) {
             connection.setSchema(schema);
             try (var sql = connection.createStatement()) {
@@ -172,6 +175,19 @@ class MigrationUpgradeIT {
                     assertThat(rows.getString("demo_state")).isEqualTo("PREPARING");
                     assertThat(rows.getString("source_kind")).isEqualTo("FINAL");
                     assertThat(rows.getObject("published_demo_id")).isNull();
+                }
+                try (var rows = sql.executeQuery("""
+                        select state, revision, demo_final_snapshot_id, segment_plan::text
+                        from teaching_activity order by name
+                        """)) {
+                    var states = new ArrayList<String>();
+                    while (rows.next()) {
+                        UUID binding = rows.getObject("demo_final_snapshot_id", UUID.class);
+                        states.add(rows.getString("state") + ":" + rows.getLong("revision") + ":" + binding);
+                        assertThat(rows.getString("segment_plan")).isEqualTo("[]");
+                    }
+                    assertThat(states).containsExactlyInAnyOrder(
+                            "OPEN:0:" + audited, "CLOSED:1:" + unverified, "CLOSED:1:null");
                 }
                 try (var rows = sql.executeQuery("select issue_id, version_no, content from teaching_note")) {
                     assertThat(rows.next()).isTrue();

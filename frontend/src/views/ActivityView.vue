@@ -2,12 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, RuleSet, SummaryView, TeachingNote } from '@/api/types'
+import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, RuleSet, SummaryView, TeachingCandidate, TeachingNote } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { teachingCandidates, teachingEligibilityLabel, canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
@@ -64,7 +64,7 @@ const noteSourceLabels = computed(() => new Map(
   )
 ))
 const addMemberId = ref('')
-const candidates = ref<{ id: string; displayName: string }[]>([])
+const candidates = ref<TeachingCandidate[]>([])
 
 const isTeacher = computed(() => activity.value?.myRole === 'TEACHER')
 const closed = computed(() => activity.value?.state === 'CLOSED' || activity.value?.state === 'ARCHIVED')
@@ -129,11 +129,11 @@ async function loadAll() {
       } else {
         answerKey.value = null
       }
-      const groups = await Promise.all([
+      const [students, annotators] = closed.value ? [[], []] : await Promise.all([
         api.get<{ id: string; displayName: string }[]>('/directory/users?role=STUDENT'),
         api.get<{ id: string; displayName: string }[]>('/directory/users?role=ANNOTATOR')
       ])
-      candidates.value = [...new Map(groups.flat().map(user => [user.id, user])).values()]
+      candidates.value = teachingCandidates(students, annotators)
     } else {
       expected.value = {}
       relationQuestions.value = []
@@ -443,11 +443,11 @@ onMounted(loadAll)
         </div>
         <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th>学生</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
+            <thead><tr><th>学员</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
             <tbody>
               <tr v-for="(member, index) in activity.members" :key="`${member.userId}-${index}`">
                 <td><b>{{ member.displayName }}</b></td>
-                <td>{{ member.eligibility === 'STUDENT' ? '学生' : '培训标注员' }}</td>
+                <td>{{ teachingEligibilityLabel(member.eligibility) }}</td>
                 <td>
                   <span :class="member.active ? 'chip chip-ok' : 'chip chip-wait'">
                     {{ member.active ? '有效' : '已移除' }}
@@ -462,12 +462,12 @@ onMounted(loadAll)
         </div>
 
         <div v-if="!closed" class="member-add mt">
-          <label class="fld">搜索可加入学生<input v-model="memberSearch" aria-label="搜索可加入学生姓名" placeholder="输入姓名" /></label>
+          <label class="fld">搜索可加入学员<input v-model="memberSearch" aria-label="搜索可加入学员姓名" placeholder="输入姓名" /></label>
           <div class="row">
-          <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学生账号">
-            <option value="">选择学生账号…</option>
+          <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学员账号">
+            <option value="">选择学员账号…</option>
             <option v-for="user in filteredCandidates" :key="user.id" :value="user.id">
-              {{ user.displayName }}
+              {{ user.displayName }} · {{ teachingEligibilityLabel(user.eligibility) }}
             </option>
           </select>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !selectedCandidateValid" @click="addMember">加入活动</button>
@@ -510,7 +510,7 @@ onMounted(loadAll)
             <div v-if="group.rows.length" class="table-wrap">
               <table class="tbl">
                 <caption>{{ group.title }}</caption>
-                <thead><tr><th>学生</th><th>提交状态</th><th>比对答案版本</th><th class="num">一致项</th><th class="num">可比项</th><th>分项差异</th></tr></thead>
+                <thead><tr><th>学员</th><th>提交状态</th><th>比对答案版本</th><th class="num">一致项</th><th class="num">可比项</th><th>分项差异</th></tr></thead>
                 <tbody>
                   <tr v-for="row in group.rows" :key="row.learnerId">
                     <td><b>{{ row.displayName }}</b></td>

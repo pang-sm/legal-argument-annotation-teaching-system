@@ -315,40 +315,12 @@ class TeachingVersionIT extends SupportFlows {
 
     private Source publishedDemo() {
         String teacher = uniqueLogin("source-teacher");
-        String reviewer = uniqueLogin("source-reviewer");
-        String annotator = uniqueLogin("source-annotator");
         UUID teacherId = fixtures.user(teacher, "TEACHER");
-        UUID reviewerId = fixtures.user(reviewer, "ADJUDICATOR");
-        UUID annotatorId = fixtures.user(annotator, "ANNOTATOR");
         UUID guide = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "甲".repeat(60), true);
-        UUID task = UUID.randomUUID(), segVersion = UUID.randomUUID(), snapshot = UUID.randomUUID();
-        jdbc.update("""
-                insert into annotation_task(id,name,scope_id,guide_version_id,kind,created_by,demo_state)
-                values (?,'发布示范夹具',?,?,'DEMO',?,'IN_REVIEW')
-                """, task, source.scopeId(), guide, teacherId);
-        jdbc.update("""
-                insert into task_member(id,task_id,user_id,member_kind)
-                values (gen_random_uuid(),?,?,'ADJUDICATOR'),(gen_random_uuid(),?,?,'ANNOTATOR')
-                """, task, reviewerId, task, annotatorId);
-        jdbc.update("""
-                insert into segmentation_version(id,task_id,kind,state,scope_id,confirmed_by,content_hash)
-                values (?,?,'UNIFIED','CONFIRMED',?,?,?)
-                """, segVersion, task, source.scopeId(), reviewerId, "a".repeat(64));
-        jdbc.update("""
-                insert into segment(id,seg_version_id,ordinal,start_cp,end_cp,quote_text)
-                select gen_random_uuid(),?,ord,(ord - 1)*20,ord*20,repeat('甲',20) from generate_series(1,3) ord
-                """, segVersion);
-        jdbc.update("""
-                insert into annotation_snapshot(id,task_id,source_kind,seg_version_id,guide_version_id,content_hash)
-                values (?,?,'DEMO',?,?,?)
-                """, snapshot, task, segVersion, guide, "b".repeat(64));
-        jdbc.update("update annotation_task set active_seg_id=?, demo_prepared_id=?, demo_prepared_revision=1 where id=?",
-                segVersion, snapshot, task);
-        assertThat(conditionalPost(login(reviewer), "/api/v1/tasks/" + task + "/demo-publications",
-                Map.of("segVersionId", segVersion, "graphConfirmed", true, "reviewNote", "合成夹具审核"),
-                1, UUID.randomUUID()).getStatusCode().value()).isEqualTo(200);
-        return new Source(login(teacher), reviewer, annotator, task, source.scopeId(), guide, segVersion, snapshot);
+        var demo = publishTeachingDemo(teacherId, source.scopeId(), guide, source.text(), spans(20, 40, 60));
+        return new Source(login(teacher), demo.reviewerLogin(), demo.annotatorLogin(), demo.task(),
+                source.scopeId(), guide, demo.segmentation(), demo.snapshot());
     }
 
     private Learner learner() {
@@ -372,6 +344,57 @@ class TeachingVersionIT extends SupportFlows {
                 .isEqualTo(created.getBody());
         assertThat(idempotentPost(demo.teacher(), path, Map.of("name", "另一个活动",
                 "demoSnapshotId", demo.snapshot()), operation, Map.class).getStatusCode().value()).isEqualTo(409);
+    }
+
+    @Test
+    void trainingAnnotatorRequiresExplicitActivityAssignmentAndCurrentRole() {
+        Source demo = publishedDemo();
+        String name = uniqueLogin("training-annotator");
+        UUID annotator = fixtures.user(name, "ANNOTATOR");
+        String adminName = uniqueLogin("ineligible-admin");
+        UUID admin = fixtures.user(adminName, "ADMIN");
+        var learner = login(name);
+        String path = createActivity(demo, List.of());
+        assertThat(api().get(learner, path + "/attempts/me", Map.class).getStatusCode().value()).isEqualTo(403);
+
+        var headers = api().headers(demo.teacher(), true);
+        headers.setIfMatch("\"0\"");
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        var ineligible = rest.exchange(path + "/members", HttpMethod.PATCH,
+                new HttpEntity<>(Map.of("add", List.of(admin)), headers), Map.class);
+        assertThat(ineligible.getStatusCode().value()).isEqualTo(422);
+        assertThat(ineligible.getBody()).containsEntry("code", "INELIGIBLE_LEARNER");
+        var added = rest.exchange(path + "/members", HttpMethod.PATCH,
+                new HttpEntity<>(Map.of("add", List.of(annotator)), headers), Map.class);
+        assertThat(added.getStatusCode().value()).isEqualTo(200);
+        assertThat((List<?>) added.getBody().get("members")).singleElement().satisfies(member ->
+                assertThat(((Map<?, ?>) member).get("eligibility")).isEqualTo("TRAINED_ANNOTATOR"));
+        save(new Learner(annotator, learner), path, demo.segmentation(), "SF");
+        jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code='ANNOTATOR'", annotator);
+        assertThat(api().get(learner, path + "/attempts/me", Map.class).getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void legacyBodyConditionsCannotReplaceTeachingHeaders() {
+        Source demo = publishedDemo();
+        Learner learner = learner();
+        String path = createActivity(demo, List.of(learner.id()));
+        var save = Map.of("expectedRevision", 0, "payload", payload("SF"));
+        assertThat(api().put(learner.session(), path + "/attempts/me", save, null, Map.class).getStatusCode().value())
+                .isEqualTo(428);
+        assertThat(api().put(learner.session(), path + "/attempts/me", save, 0L, Map.class).getStatusCode().value())
+                .isEqualTo(400);
+        var firstSaveHeaders = api().headers(learner.session(), true);
+        firstSaveHeaders.setIfMatch("\"0\"");
+        assertThat(rest.exchange(path + "/attempts/me", HttpMethod.PUT,
+                new HttpEntity<>(Map.of("segVersionId", demo.segmentation(), "payload", payload("SF")), firstSaveHeaders),
+                Map.class).getStatusCode().value()).isEqualTo(428);
+        save(learner, path, demo.segmentation(), "SF");
+        var submit = Map.of("revision", 1, "operationId", UUID.randomUUID());
+        assertThat(api().post(learner.session(), path + "/attempts/submit", submit, Map.class).getStatusCode().value())
+                .isEqualTo(428);
+        assertThat(api().postWrite(learner.session(), path + "/attempts/submit", submit, 1L, Map.class)
+                .getStatusCode().value()).isEqualTo(400);
     }
 
     private String createActivity(Source demo, List<UUID> learners) {

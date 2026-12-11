@@ -48,6 +48,7 @@ const exportsLoading = ref(false)
 const exportPage = ref(1)
 const exportTotal = ref(0)
 let pendingExport: { snapshotId: string; format: string; key: string } | undefined
+let pendingWithdrawal: { fingerprint: string; key: string } | undefined
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
@@ -209,11 +210,20 @@ async function exportAs(format: 'JSON' | 'SVG') {
 }
 
 async function withdrawOwnSnapshot() {
-  if (!selected.value || !withdrawalReason.value.trim() || busy.value) return
+  const snapshotId = selected.value
+  const revision = task.value?.revision
+  const reason = withdrawalReason.value.trim()
+  if (!snapshotId || revision == null || !reason || busy.value) return
   if (!window.confirm('撤回作品会阻断依赖此来源的比较轮与最终成果。确认继续？')) return
+  const fingerprint = JSON.stringify([snapshotId, revision, reason])
+  if (pendingWithdrawal?.fingerprint !== fingerprint) {
+    pendingWithdrawal = { fingerprint, key: crypto.randomUUID() }
+  }
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/snapshots/${selected.value}/withdrawal`, { reason: withdrawalReason.value.trim() })
+    await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason },
+      { ifMatch: revision, idempotencyKey: pendingWithdrawal.key })
+    pendingWithdrawal = undefined
     withdrawalReason.value = ''
     await loadAll()
     toastOk('已撤回独立提交，历史快照仍可追溯')

@@ -2,10 +2,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, PageView, TaskView } from '@/api/types'
+import type { ActivityView, PageView, TaskView, TeachingCandidate } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole } from '@/stores/session'
+import { teachingCandidates, teachingEligibilityLabel } from '@/utils/teachingPresentation'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 
 interface DirectoryUser {
@@ -20,10 +21,10 @@ const page = ref(1)
 const total = ref(0)
 const pageSize = 20
 const samples = ref<TaskView[]>([])
-const students = ref<DirectoryUser[]>([])
-const studentSearch = ref('')
-const filteredStudents = computed(() => students.value.filter(student => student.displayName.toLocaleLowerCase().includes(studentSearch.value.trim().toLocaleLowerCase())))
-function selectVisibleStudents() { form.value.memberIds = [...new Set([...form.value.memberIds, ...filteredStudents.value.map(student => student.id)])] }
+const candidates = ref<TeachingCandidate[]>([])
+const memberSearch = ref('')
+const filteredCandidates = computed(() => candidates.value.filter(student => student.displayName.toLocaleLowerCase().includes(memberSearch.value.trim().toLocaleLowerCase())))
+function selectVisibleCandidates() { form.value.memberIds = [...new Set([...form.value.memberIds, ...filteredCandidates.value.map(student => student.id)])] }
 const loading = ref(true)
 const error = ref('')
 const loaded = ref(false)
@@ -47,20 +48,20 @@ async function load(targetPage = page.value) {
     const query = targetPage > 1 ? `?page=${targetPage}&pageSize=${pageSize}` : ''
     const loadedActivities = await api.get<PageView<ActivityView>>(`/activities${query}`)
     let loadedSamples = samples.value
-    let loadedStudents = students.value
+    let loadedCandidates = candidates.value
     if (hasRole('TEACHER')) {
       loadedSamples = await api.get<TaskView[]>('/demo-samples')
-      const groups = await Promise.all([
+      const [students, annotators] = await Promise.all([
         api.get<DirectoryUser[]>('/directory/users?role=STUDENT'),
         api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
       ])
-      loadedStudents = [...new Map(groups.flat().map(user => [user.id, user])).values()]
+      loadedCandidates = teachingCandidates(students, annotators)
     }
     activities.value = loadedActivities.items
     page.value = loadedActivities.page
     total.value = loadedActivities.total
     samples.value = loadedSamples
-    students.value = loadedStudents
+    candidates.value = loadedCandidates
     loaded.value = true
     error.value = ''
   } catch (e) {
@@ -106,7 +107,7 @@ async function loadPlan() {
   }
 }
 
-function toggleStudent(id: string) {
+function toggleCandidate(id: string) {
   const index = form.value.memberIds.indexOf(id)
   if (index >= 0) {
     form.value.memberIds.splice(index, 1)
@@ -229,27 +230,28 @@ onMounted(load)
         </div>
       </div>
 
-      <h4 class="mt">学生成员</h4>
-      <div v-if="students.length === 0" class="note">暂无可选学生账号。</div>
+      <h4 class="mt">活动成员</h4>
+      <div v-if="candidates.length === 0" class="note">暂无可选学员账号。</div>
       <template v-else>
-      <label class="fld mt">搜索学生<input v-model="studentSearch" aria-label="搜索学生姓名" placeholder="输入姓名" /></label>
-      <div class="row member-selection-actions"><button type="button" class="btn btn-ghost sm" :disabled="!filteredStudents.length" @click="selectVisibleStudents">全选当前结果</button><button type="button" class="btn btn-ghost sm" :disabled="!form.memberIds.length" @click="form.memberIds = []">清空选择</button><span class="note">当前显示 {{ filteredStudents.length }} / {{ students.length }} 人</span></div>
+      <label class="fld mt">搜索学员<input v-model="memberSearch" aria-label="搜索学员姓名" placeholder="输入姓名" /></label>
+      <div class="row member-selection-actions"><button type="button" class="btn btn-ghost sm" :disabled="!filteredCandidates.length" @click="selectVisibleCandidates">全选当前结果</button><button type="button" class="btn btn-ghost sm" :disabled="!form.memberIds.length" @click="form.memberIds = []">清空选择</button><span class="note">当前显示 {{ filteredCandidates.length }} / {{ candidates.length }} 人</span></div>
       <div class="member-list">
-        <label v-for="student in filteredStudents" :key="student.id" class="member-row" style="cursor: pointer">
+        <label v-for="student in filteredCandidates" :key="student.id" class="member-row" style="cursor: pointer">
           <input
             type="checkbox"
             :checked="form.memberIds.includes(student.id)"
-            @change="toggleStudent(student.id)"
+            @change="toggleCandidate(student.id)"
           />
           <b>{{ student.displayName }}</b>
+          <span>{{ teachingEligibilityLabel(student.eligibility) }}</span>
         </label>
       </div>
-      <p v-if="!filteredStudents.length" class="empty">没有匹配的学生账号。</p>
+      <p v-if="!filteredCandidates.length" class="empty">没有匹配的学员账号。</p>
       </template>
 
       <div class="row mt">
         <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error || planLoading || !!planError || !plan.length" @click="createActivity">创建活动</button>
-        <span class="note">已选 {{ form.memberIds.length }} 名学生</span>
+        <span class="note">已选 {{ form.memberIds.length }} 名学员</span>
       </div>
     </section>
   </template>

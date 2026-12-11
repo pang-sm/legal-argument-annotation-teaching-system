@@ -10,7 +10,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), put: vi.fn(), post: vi.fn(
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 const segments = ['S1', 'S2', 'S3'].map((key, index) => ({ key, quote: '𠀀', startCp: index, endCp: index + 1 }))
 const activity = { id: 'activity', myRole: 'LEARNER', guideVersionId: 'guide', segments, members: [] }
-const attempt = { revision: '0', state: 'DRAFT', submitted: false, segments, elements: [], relationNodes: [], roots: [] }
+const attempt = { standardSegVersionId: 'cut', revision: '0', state: 'DRAFT', submitted: false, segments, elements: [], relationNodes: [], roots: [] }
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(window, 'confirm').mockReturnValue(false)
@@ -25,6 +25,38 @@ describe('教学试标与反馈边界', () => {
     expect(window.confirm).toHaveBeenCalled()
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.findAll('button').some((b) => b.text() === '保存草稿')).toBe(true)
+  })
+
+  it('试标保存和提交只通过请求头传版本及操作键', async () => {
+    vi.mocked(window.confirm).mockReturnValue(true)
+    vi.mocked(api.put).mockResolvedValueOnce({ ...attempt, revision: '1' })
+    const wrapper = mount(AttemptView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存草稿')!.trigger('click')
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/activities/activity/attempts/me', {
+      segVersionId: 'cut', payload: { schemaVersion: '1.0', elements: [], relationNodes: [], roots: [] }
+    }, 0)
+    await wrapper.findAll('button').find(button => button.text() === '确认提交')!.trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/activities/activity/attempts/submit', { segVersionId: 'cut' }, {
+      ifMatch: 1, idempotencyKey: expect.any(String)
+    })
+  })
+
+  it('归档活动保留作答历史，隐藏保存、提交和复作入口', async () => {
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/attempts/me') ? {
+      ...attempt, history: [{ snapshotId: 'old', attemptNo: 1, answerVersion: 2 }]
+    } : path.includes('/guides/') ? { labels: [] } : { ...activity, state: 'CLOSED' })
+    const wrapper = mount(AttemptView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('活动已归档')
+    expect(wrapper.text()).toContain('第 1 次提交')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('保存草稿')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('确认提交')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('重新试标')
+    expect(api.put).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
   })
 
   it('S/A/M 不能误加三个参数，中文扩展字长度按码点显示', async () => {

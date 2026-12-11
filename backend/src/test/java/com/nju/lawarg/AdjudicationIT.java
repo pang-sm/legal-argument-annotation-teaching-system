@@ -96,9 +96,8 @@ class AdjudicationIT extends SupportFlows {
         TestApi.Session adjudicator = login(flow.world().adjudicatorLogin());
         Map<String, Object> draft = adoptAll(flow, adjudicator, flow.snapshotA());
         long revision = revision(draft);
-        ResponseEntity<Map> graph = api().post(adjudicator,
-                "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "已核对节点、符号、连线与表达式一致性", "expectedRevision", revision, "expectedSegVersionId", flow.segVersionId()), Map.class);
+        ResponseEntity<Map> graph = reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "已核对节点、符号、连线与表达式一致性", revision);
         assertThat(graph.getStatusCode().value()).isEqualTo(200);
         Map<String, Object> afterGraph = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalized = finalizeTask(adjudicator, flow.taskId(), revision(afterGraph), true);
@@ -139,8 +138,8 @@ class AdjudicationIT extends SupportFlows {
         TestApi.Session partialAdjudicator = login(partialFlow.world().adjudicatorLogin());
         adoptElement(partialAdjudicator, partialFlow.taskId(), partialFlow.snapshotA(),
                 partialFlow.segmentIds().get(0), "只采纳一个要素");
-        api().post(partialAdjudicator, "/api/v1/tasks/" + partialFlow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核图示", "expectedRevision", revision(adjudicationDraft(partialAdjudicator, partialFlow.taskId())), "expectedSegVersionId", partialFlow.segVersionId()), Map.class);
+        reviewGraph(partialAdjudicator, partialFlow.taskId(), partialFlow.segVersionId(),
+                "复核图示", revision(adjudicationDraft(partialAdjudicator, partialFlow.taskId())));
         Map<String, Object> partial = adjudicationDraft(partialAdjudicator, partialFlow.taskId());
         ResponseEntity<Map> incomplete = finalizeTask(partialAdjudicator, partialFlow.taskId(),
                 revision(partial), true);
@@ -153,8 +152,8 @@ class AdjudicationIT extends SupportFlows {
         Flow flow = prepareFlow("review", "SF", "SF");
         TestApi.Session adjudicator = login(flow.world().adjudicatorLogin());
         adoptAll(flow, adjudicator, flow.snapshotA());
-        api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核图示", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
+        reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "复核图示", revision(adjudicationDraft(adjudicator, flow.taskId())));
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> issue = api().postWrite(adjudicator,
                 "/api/v1/tasks/" + flow.taskId() + "/review-issues",

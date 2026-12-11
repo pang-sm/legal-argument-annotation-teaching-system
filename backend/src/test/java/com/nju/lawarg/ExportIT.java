@@ -28,8 +28,8 @@ class ExportIT extends SupportFlows {
                 "sourceItemId", flow.relationNodeA(),
                 "action", "ADOPT",
                 "reason", "采纳支持关系"));
-        api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核最终论证图", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
+        reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "复核最终论证图", revision(adjudicationDraft(adjudicator, flow.taskId())));
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalized = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(finalized.getStatusCode().value()).as(String.valueOf(finalized.getBody())).isEqualTo(200);
@@ -293,8 +293,8 @@ class ExportIT extends SupportFlows {
                 "targetKey", relationTarget.get("targetKey"), "sourceSnapshotId", flow.snapshotA(),
                 "sourceItemId", flow.relationNodeA(), "action", "EXCLUDE", "reason", "本案不采用该支持关系"));
         assertThat(exclusion.getStatusCode().value()).as(String.valueOf(exclusion.getBody())).isEqualTo(200);
-        api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
+        reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "复核", revision(adjudicationDraft(adjudicator, flow.taskId())));
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalize = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(finalize.getStatusCode().value()).as(String.valueOf(finalize.getBody())).isEqualTo(200);

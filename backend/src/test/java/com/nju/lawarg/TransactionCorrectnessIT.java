@@ -129,9 +129,8 @@ class TransactionCorrectnessIT extends SupportFlows {
         long reviewed = revision(adjudicationDraft(session, f.taskId()));
         adoptElement(session, f.taskId(), f.snapshotA(), f.segmentIds().get(0), "other window");
         long latest = revision(adjudicationDraft(session, f.taskId()));
-        var response = api().post(session, "/api/v1/tasks/" + f.taskId() + "/graph-confirmation",
-                Map.of("reason", "old graph", "expectedRevision", reviewed, "expectedSegVersionId", f.segVersionId()), Map.class);
-        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        var response = reviewGraph(session, f.taskId(), f.segVersionId(), "old graph", reviewed);
+        assertThat(response.getStatusCode().value()).isEqualTo(412);
         assertThat(response.getBody().get("latestRevision")).isEqualTo((int) latest);
         var missing = api().postWrite(session, "/api/v1/tasks/" + f.taskId() + "/decisions",
                 Map.of("action", "CONFIRM_GRAPH", "reason", "missing revision", "segVersionId", f.segVersionId()),
@@ -140,8 +139,7 @@ class TransactionCorrectnessIT extends SupportFlows {
         var after = adjudicationDraft(session, f.taskId());
         assertThat(after.get("graphConfirmed")).isEqualTo(false);
         assertThat(revision(after)).isEqualTo(latest);
-        var fresh = api().post(session, "/api/v1/tasks/" + f.taskId() + "/graph-confirmation",
-                Map.of("reason", "reviewed latest", "expectedRevision", latest, "expectedSegVersionId", f.segVersionId()), Map.class);
+        var fresh = reviewGraph(session, f.taskId(), f.segVersionId(), "reviewed latest", latest);
         assertThat(fresh.getStatusCode().value()).isEqualTo(200);
         assertThat(fresh.getBody().get("graphConfirmed")).isEqualTo(true);
     }
@@ -156,8 +154,7 @@ class TransactionCorrectnessIT extends SupportFlows {
         reviewed = revision(adjudicationDraft(session, f.taskId()));
         final long expected = reviewed;
         var replies = concurrently(
-                () -> api().post(session, "/api/v1/tasks/" + f.taskId() + "/graph-confirmation",
-                        Map.of("reason", "review", "expectedRevision", expected, "expectedSegVersionId", f.segVersionId()), Map.class),
+                () -> reviewGraph(session, f.taskId(), f.segVersionId(), "review", expected),
                 () -> decide(session, f.taskId(), Map.of("action", "RELABEL", "targetKind", "ELEMENT",
                         "targetKey", f.segmentIds().get(0), "newValue", Map.of("labelCode", "GF"),
                         "reason", "edit", "expectedRevision", expected)));
@@ -166,7 +163,7 @@ class TransactionCorrectnessIT extends SupportFlows {
         if (graphStatus == 200) {
             assertThat(decisionStatus).isEqualTo(412);
         } else {
-            assertThat(graphStatus).isEqualTo(409);
+            assertThat(graphStatus).isEqualTo(412);
             assertThat(decisionStatus).isEqualTo(200);
         }
         assertThat(revision(adjudicationDraft(session, f.taskId()))).isEqualTo(expected + 1);
@@ -209,33 +206,36 @@ class TransactionCorrectnessIT extends SupportFlows {
         var session = login(f.world().adjudicatorLogin());
         long reviewed = revision(adjudicationDraft(session, f.taskId()));
         assertThat(unify(f, session, unifiedBody(f, UUID.randomUUID())).getStatusCode().value()).isEqualTo(200);
-        var response = api().post(session, "/api/v1/tasks/" + f.taskId() + "/graph-confirmation",
-                Map.of("reason", "old segmentation graph", "expectedRevision", reviewed,
-                        "expectedSegVersionId", f.segVersionId()), Map.class);
+        var response = reviewGraph(session, f.taskId(), f.segVersionId(), "old segmentation graph", reviewed);
         assertThat(response.getStatusCode().value()).isEqualTo(409);
         assertThat(adjudicationDraft(session, f.taskId()).get("graphConfirmed")).isEqualTo(false);
     }
 
-    private record Attempt(UUID activity, TestApi.Session student, Map<String, Object> submit) { }
+    private record Attempt(UUID activity, UUID segmentation, TestApi.Session student, long revision, UUID operation) { }
 
     private Attempt attempt() {
         String teacher = uniqueLogin("receipt-teacher"), student = uniqueLogin("receipt-student");
         UUID teacherId = fixtures.user(teacher, "TEACHER"), studentId = fixtures.user(student, "STUDENT");
         var guide = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "教学文本", true);
-        UUID activity = legacyActivity("receipt regression", teacherId, source.scopeId(), guide, source.text(),
-                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(studentId));
+        var demo = publishTeachingDemo(teacherId, source.scopeId(), guide, source.text(), spans(4));
+        UUID activity = teachingActivity(login(teacher), "receipt regression", demo, List.of(studentId));
         var session = login(student);
         var saved = api().put(session, "/api/v1/activities/" + activity + "/attempts/me", Map.of(
-                "expectedRevision", 0, "payload", Map.of("schemaVersion", "1.0", "elements",
+                "segVersionId", demo.segmentation(), "payload", Map.of("schemaVersion", "1.0", "elements",
                         List.of(Map.of("segmentKey", "S1", "labelCode", "SF")), "relationNodes", List.of(), "roots", List.of())), 0L, Map.class);
         assertThat(saved.getStatusCode().value()).isEqualTo(200);
-        return new Attempt(activity, session, new LinkedHashMap<>(Map.of("revision", saved.getBody().get("revision"),
-                "operationId", UUID.randomUUID())));
+        return new Attempt(activity, demo.segmentation(), session,
+                Long.parseLong(saved.getBody().get("revision").toString()), UUID.randomUUID());
     }
 
     private ResponseEntity<Map> submit(Attempt a) {
-        return api().post(a.student(), "/api/v1/activities/" + a.activity() + "/attempts/submit", a.submit(), Map.class);
+        return submit(a, a.revision());
+    }
+
+    private ResponseEntity<Map> submit(Attempt a, long revision) {
+        return api().postWrite(a.student(), "/api/v1/activities/" + a.activity() + "/attempts/submit",
+                Map.of("segVersionId", a.segmentation()), revision, a.operation(), Map.class);
     }
 
     @Test
@@ -248,8 +248,7 @@ class TransactionCorrectnessIT extends SupportFlows {
         assertThat(replay.getBody()).isEqualTo(first.getBody());
         assertThat(count("training_snapshot", "attempt_id", UUID.fromString(jdbc.queryForObject(
                 "select id::text from training_attempt where activity_id=?", String.class, a.activity())))).isEqualTo(1);
-        a.submit().put("revision", 999);
-        var different = submit(a);
+        var different = submit(a, 999);
         assertThat(different.getStatusCode().value()).isEqualTo(409);
         assertThat(different.getBody().get("code")).isEqualTo("IDEMPOTENCY_CONFLICT");
     }
@@ -280,14 +279,14 @@ class TransactionCorrectnessIT extends SupportFlows {
     @Test
     void teachingReceiptFailureRollsBackSnapshotAndSubmittedState() {
         Attempt a = attempt();
-        UUID operation = (UUID) a.submit().get("operationId");
+        UUID operation = a.operation();
         String constraint = "reject_teaching_" + operation.toString().replace("-", "");
         jdbc.execute("alter table operation_receipt add constraint " + constraint + " check (operation_id <> '" + operation + "'::uuid)");
         try {
             assertThat(submit(a).getStatusCode().is2xxSuccessful()).isFalse();
             var current = api().get(a.student(), "/api/v1/activities/" + a.activity() + "/attempts/me", Map.class).getBody();
             assertThat(current.get("submitted")).isEqualTo(false);
-            assertThat(current.get("revision").toString()).isEqualTo(a.submit().get("revision").toString());
+            assertThat(current.get("revision").toString()).isEqualTo(Long.toString(a.revision()));
             assertThat(jdbc.queryForObject("select count(*) from training_snapshot s join training_attempt a on a.id=s.attempt_id where a.activity_id=?",
                     Integer.class, a.activity())).isZero();
         } finally {

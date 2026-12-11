@@ -210,24 +210,32 @@ public class AdjudicationService implements ReviewProgressPort {
         CurrentUser actor = requireAdjudicator(taskId);
         taskLocks.lockTask(taskId);
         auth.requireTaskAdjudicator(taskId);
-        TaskContext ctx = taskContext.context(taskId);
-        if (ctx.activeSegId() == null) {
-            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
-        }
+        boolean graphConfirmation = "CONFIRM_GRAPH".equalsIgnoreCase(input.action());
+        String receiptScope = graphConfirmation ? "GRAPH_CONFIRM" : "TASK";
         String decisionHash = input.operationId() == null ? null : Hashes.sha256("decision:" + Json.write(input));
         if (input.operationId() != null) {
-            var existing = receipts.find(actor.userId(), "TASK", taskId, input.operationId());
-            if (!existing.isEmpty()) {
-                var receipt = existing.getFirst();
+            var existing = receipts.find(new OperationReceipts.Key(actor.userId(), receiptScope, taskId, input.operationId()));
+            if (existing.isEmpty() && graphConfirmation) {
+                var legacyKey = new OperationReceipts.Key(actor.userId(), "TASK", taskId, input.operationId());
+                existing = receipts.find(legacyKey).filter(receipt -> "ADJUDICATION_DECISION".equals(receipt.resultKind())
+                        && repository.findDecision(receipt.resultId())
+                        .map(decision -> "CONFIRM_GRAPH".equals(decision.action())).orElse(false));
+            }
+            if (existing.isPresent()) {
+                var receipt = existing.get();
                 if (!decisionHash.equals(receipt.requestHash()) || receipt.responseBody() == null) {
                     throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
                 }
                 return Json.read(receipt.responseBody(), AdjudicationDraftView.class);
             }
         }
+        TaskContext ctx = taskContext.context(taskId);
+        if (ctx.activeSegId() == null) {
+            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
+        }
         var draft = repository.draft(taskId).orElse(null);
         long currentRevision = draft == null ? 0 : draft.revision();
-        if ("CONFIRM_GRAPH".equalsIgnoreCase(input.action()) && input.expectedRevision() == null) {
+        if (graphConfirmation && input.expectedRevision() == null) {
             throw ApiException.invalid(ErrorCodes.MISSING_REVISION, "图示确认必须携带实际审阅的草稿修订号");
         }
         if (input.expectedRevision() != null && input.expectedRevision() != currentRevision) {
@@ -405,18 +413,18 @@ public class AdjudicationService implements ReviewProgressPort {
                 graphConfirmed, roundId(round));
         var result = view(taskId, taskContext.context(taskId), round, false, m);
         if (input.operationId() != null) {
-            receipts.insert(actor.userId(), "TASK", taskId, input.operationId(), decisionHash, decisionId,
+            receipts.insert(actor.userId(), receiptScope, taskId, input.operationId(), decisionHash, decisionId,
                     "ADJUDICATION_DECISION", Json.write(result));
         }
         return result;
     }
 
     @Transactional
-    public AdjudicationDraftView confirmGraph(UUID taskId, String reason, Long expectedRevision,
+    public AdjudicationDraftView confirmGraph(UUID taskId, String reason, long expectedRevision, UUID operationId,
                                               UUID expectedSegVersionId, UUID expectedComparisonRoundId) {
         return decide(taskId, new DecisionInput("GRAPH", "GRAPH", null, null, null,
                 "CONFIRM_GRAPH", reason == null ? "裁定者已复核最终论证图" : reason, null,
-                expectedRevision, null, expectedSegVersionId, expectedComparisonRoundId));
+                expectedRevision, operationId, expectedSegVersionId, expectedComparisonRoundId));
     }
 
     // ------------------------------------------------------------ 复核

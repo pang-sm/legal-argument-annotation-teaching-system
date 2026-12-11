@@ -110,7 +110,7 @@ export const api = {
   put: <T>(path: string, body: unknown, ifMatch?: number | string) =>
     request<T>(path, {
       method: 'PUT', body,
-      ...(ifMatch === 0 && (path.endsWith('/segmentation-proposals/me') || path.endsWith('/drafts/me'))
+      ...(ifMatch === 0 && (path.endsWith('/segmentation-proposals/me') || path.endsWith('/drafts/me') || path.endsWith('/attempts/me'))
         ? { ifNoneMatch: true } : { ifMatch })
     }),
   patch: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, 'ifMatch' | 'idempotencyKey'>) =>

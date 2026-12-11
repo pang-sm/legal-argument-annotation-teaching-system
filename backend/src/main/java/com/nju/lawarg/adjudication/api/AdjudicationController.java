@@ -9,15 +9,12 @@ import com.nju.lawarg.adjudication.application.DecisionInput;
 import com.nju.lawarg.adjudication.application.ComparisonRoundService;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.IfMatch;
-import com.nju.lawarg.common.IdempotencyKey;
 import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.PageRequest;
 import com.nju.lawarg.common.PageView;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import com.nju.lawarg.adjudication.domain.ReviewIssue;
 import com.nju.lawarg.common.Json;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,8 +38,7 @@ public class AdjudicationController {
     public record RevokeRequest(String reason) {
     }
 
-    public record GraphConfirmRequest(String reason, Long expectedRevision, UUID expectedSegVersionId,
-                                      UUID expectedComparisonRoundId) {
+    public record GraphConfirmRequest(String reason, UUID expectedSegVersionId, UUID expectedComparisonRoundId) {
     }
 
     public record ReviewRequest(JsonNode objectRef, String question, UUID segVersionId) {
@@ -54,7 +50,7 @@ public class AdjudicationController {
     public record FinalizeRequest(Boolean graphConfirmed, UUID segVersionId, UUID expectedComparisonRoundId) {
     }
 
-    public record FreezeRequest(List<UUID> snapshotIds, Long expectedTaskRevision, UUID operationId) {}
+    public record FreezeRequest(List<UUID> snapshotIds) {}
     public record WithdrawalRequest(String reason) {}
 
     private final AdjudicationService adjudication;
@@ -73,24 +69,29 @@ public class AdjudicationController {
     }
 
     @PostMapping("/tasks/{taskId}/comparison-rounds")
-    public ComparisonRoundService.RoundView freeze(@PathVariable UUID taskId,
+    public ResponseEntity<ComparisonRoundService.RoundView> freeze(@PathVariable UUID taskId,
             @RequestHeader(name = "If-Match", required = false) String ifMatch,
             @RequestHeader(name = "Idempotency-Key", required = false) String operationKey,
-            @RequestBody FreezeRequest request) {
-        long revision = ifMatch == null && request.expectedTaskRevision() != null
-                ? request.expectedTaskRevision() : IfMatch.require(ifMatch);
-        if (request.expectedTaskRevision() != null && request.expectedTaskRevision() != revision) {
-            throw ApiException.badRequest("If-Match 与 expectedTaskRevision 不一致");
-        }
-        UUID operation = IdempotencyKey.resolve(operationKey, request.operationId());
-        return ifMatch == null ? comparisonRounds.freeze(taskId, request.snapshotIds(), revision, operation)
-                : IfMatch.precondition(() -> comparisonRounds.freeze(taskId, request.snapshotIds(), revision, operation));
+            @RequestBody JsonNode body) {
+        long revision = IfMatch.require(ifMatch);
+        UUID operation = OperationReceipts.requireOperation(operationKey);
+        var request = headerOnlyRequest(body, FreezeRequest.class);
+        var result = IfMatch.precondition(() -> comparisonRounds.freeze(taskId, request.snapshotIds(), revision, operation));
+        // A successful freeze advances the task once. Replays carry the same resulting ETag.
+        return ResponseEntity.ok().eTag(Long.toString(revision + 1)).body(result);
     }
 
     @PostMapping("/tasks/{taskId}/snapshots/{snapshotId}/withdrawal")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void withdraw(@PathVariable UUID taskId, @PathVariable UUID snapshotId, @RequestBody WithdrawalRequest request) {
-        comparisonRounds.withdraw(taskId, snapshotId, request.reason());
+    public ResponseEntity<Void> withdraw(@PathVariable UUID taskId, @PathVariable UUID snapshotId,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key,
+            @RequestBody JsonNode body) {
+        long revision = IfMatch.require(ifMatch);
+        UUID operation = OperationReceipts.requireOperation(key);
+        var request = headerOnlyRequest(body, WithdrawalRequest.class);
+        long next = IfMatch.precondition(() -> comparisonRounds.withdraw(taskId, snapshotId, request.reason(),
+                revision, operation));
+        return ResponseEntity.noContent().eTag(Long.toString(next)).build();
     }
 
     @PostMapping("/tasks/{taskId}/comparisons")
@@ -149,7 +150,8 @@ public class AdjudicationController {
         if (body == null || !body.isObject()) {
             throw ApiException.badRequest("裁定请求须为 JSON 对象");
         }
-        if (body.has("expectedRevision") || body.has("draftRevision") || body.has("operationId")) {
+        if (body.has("revision") || body.has("expectedRevision") || body.has("draftRevision")
+                || body.has("finalDraftRevision") || body.has("expectedTaskRevision") || body.has("operationId")) {
             throw ApiException.badRequest("版本修订号与操作键须通过 If-Match 和 Idempotency-Key 请求头提交");
         }
         try {
@@ -160,10 +162,15 @@ public class AdjudicationController {
     }
 
     @PostMapping("/tasks/{taskId}/graph-confirmation")
-    public AdjudicationDraftView confirmGraph(@PathVariable UUID taskId,
-                                              @RequestBody GraphConfirmRequest request) {
-        return adjudication.confirmGraph(taskId, request.reason(), request.expectedRevision(), request.expectedSegVersionId(),
-                request.expectedComparisonRoundId());
+    public ResponseEntity<AdjudicationDraftView> confirmGraph(@PathVariable UUID taskId, @RequestBody JsonNode body,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        long revision = IfMatch.require(ifMatch);
+        UUID operation = OperationReceipts.requireOperation(key);
+        var request = headerOnlyRequest(body, GraphConfirmRequest.class);
+        var result = IfMatch.precondition(() -> adjudication.confirmGraph(taskId, request.reason(), revision, operation,
+                request.expectedSegVersionId(), request.expectedComparisonRoundId()));
+        return ResponseEntity.ok().eTag(Long.toString(result.revision())).body(result);
     }
 
     @PostMapping("/tasks/{taskId}/review-issues")

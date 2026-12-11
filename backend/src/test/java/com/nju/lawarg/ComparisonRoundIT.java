@@ -311,8 +311,10 @@ class ComparisonRoundIT extends SupportFlows {
     }
 
     private void withdraw(com.nju.lawarg.support.TestApi.Session adjudicator, Flow flow, String id) {
-        var reply = api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/snapshots/" + id + "/withdrawal",
-                Map.of("reason", "有记录的来源失效"), Map.class);
+        String taskPath = "/api/v1/tasks/" + flow.taskId();
+        long taskRevision = revision(api().get(adjudicator, taskPath, Map.class).getBody());
+        var reply = api().postWrite(adjudicator, taskPath + "/snapshots/" + id + "/withdrawal",
+                Map.of("reason", "有记录的来源失效"), taskRevision, Map.class);
         assertThat(reply.getStatusCode().value()).isEqualTo(204);
     }
 
@@ -330,9 +332,8 @@ class ComparisonRoundIT extends SupportFlows {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> confirmGraph(com.nju.lawarg.support.TestApi.Session actor, Flow flow) {
-        var graph = api().post(actor, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核论证图", "expectedRevision", revision(adjudicationDraft(actor, flow.taskId())),
-                        "expectedSegVersionId", flow.segVersionId()), Map.class);
+        var graph = reviewGraph(actor, flow.taskId(), flow.segVersionId(),
+                "复核论证图", revision(adjudicationDraft(actor, flow.taskId())));
         assertThat(graph.getStatusCode().value()).as(String.valueOf(graph.getBody())).isEqualTo(200);
         return graph.getBody();
     }

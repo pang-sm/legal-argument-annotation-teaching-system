@@ -38,7 +38,7 @@ class Api:
             headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
             data = urllib.parse.urlencode(body).encode() if form else json.dumps(body, ensure_ascii=False).encode()
         if revision is not None:
-            if method == 'PUT' and str(revision) == '0' and path.endswith(('/segmentation-proposals/me', '/drafts/me')):
+            if method == 'PUT' and str(revision) == '0' and path.endswith(('/segmentation-proposals/me', '/drafts/me', '/attempts/me')):
                 headers['If-None-Match'] = '*'
             else:
                 headers['If-Match'] = f'"{revision}"'
@@ -52,7 +52,7 @@ class Api:
         with response:
             payload = response.read()
             status = response.status
-            response_headers = dict(response.headers.items())
+            response_headers = response.headers
         assert status in expected, (method, path, status, payload.decode(errors='replace')[:1500])
         result = payload if raw else (json.loads(payload) if payload else None)
         return result, response_headers, status
@@ -169,9 +169,19 @@ def finish(actors, task, draft):
     round_binding = {}
     if task['kind'] == 'FORMAL':
         workspace = adj.get(path + '/comparison-rounds')
-        frozen, _, _ = adj.request('POST', path + '/comparison-rounds', {
-            'snapshotIds': snapshots
-        }, revision=workspace['taskRevision'], operation=uuid4())
+        freeze_path = path + '/comparison-rounds'
+        freeze_body = {'snapshotIds': snapshots}
+        task_revision = workspace['taskRevision']
+        freeze_key = uuid4()
+        assert adj.post(freeze_path, {**freeze_body, 'expectedTaskRevision': task_revision,
+                                      'operationId': str(freeze_key)}, expected=(428,))['code'] == 'MISSING_IF_MATCH'
+        frozen, first_headers, _ = adj.request('POST', freeze_path, freeze_body, task_revision, operation=freeze_key)
+        replay, replay_headers, _ = adj.request('POST', freeze_path, freeze_body, task_revision, operation=freeze_key)
+        assert replay == frozen and replay_headers['ETag'] == first_headers['ETag']
+        assert adj.post(freeze_path, freeze_body, revision=task_revision, operation=uuid4(),
+                        expected=(412,))['code'] == 'STALE_REVISION'
+        assert adj.post(freeze_path, {'snapshotIds': snapshots[:1]}, revision=task_revision, operation=freeze_key,
+                        expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
         round_binding = {'expectedComparisonRoundId': frozen['id']}
         comparison = adj.post(path + '/comparisons', {})
         assert len(comparison['submissions']) == 2
@@ -192,8 +202,20 @@ def finish(actors, task, draft):
             'confirmedPerson': '合成验收复核人', 'evidence': '合成文书与标签对应'},
             revision=issue['revision'], operation=uuid4())
         reviewed = adj.get(path + '/adjudication-draft')
-    adj.post(path + '/graph-confirmation', {'reason': 'Checked graph against normalized expression',
-        'expectedRevision': reviewed['revision'], 'expectedSegVersionId': reviewed['segVersionId']})
+    graph_path = path + '/graph-confirmation'
+    graph_body = {'reason': 'Checked graph against normalized expression',
+                  'expectedSegVersionId': reviewed['segVersionId'], **round_binding}
+    graph_revision = reviewed['revision']
+    graph_key = uuid4()
+    assert adj.post(graph_path, {**graph_body, 'expectedRevision': graph_revision}, operation=graph_key,
+                    expected=(428,))['code'] == 'MISSING_IF_MATCH'
+    confirmed, graph_headers, _ = adj.request('POST', graph_path, graph_body, graph_revision, operation=graph_key)
+    replay, replay_headers, _ = adj.request('POST', graph_path, graph_body, graph_revision, operation=graph_key)
+    assert replay == confirmed and replay_headers['ETag'] == graph_headers['ETag']
+    assert adj.post(graph_path, graph_body, revision=graph_revision, operation=uuid4(),
+                    expected=(412,))['code'] == 'STALE_REVISION'
+    assert adj.post(graph_path, {**graph_body, 'reason': 'Different review'}, revision=graph_revision,
+                    operation=graph_key, expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
     decision_draft = adj.get(path + '/adjudication-draft')
     finalized = adj.post(path + '/finalizations', {'segVersionId': decision_draft['segVersionId'],
         'graphConfirmed': True, **round_binding}, revision=decision_draft['revision'], operation=uuid4())
@@ -273,10 +295,22 @@ def run_flows(actors):
     current = learner.get(ap + '/attempts/me')
     payload = {'schemaVersion': '1.0', 'elements': [{'segmentKey': f'S{i + 1}', 'labelCode': 'SF'} for i in range(3)], 'relationNodes': [], 'roots': []}
     seg_version_id = activity['standardSegVersionId']
-    saved = learner.request('PUT', ap + '/attempts/me', {'payload': payload, 'segVersionId': seg_version_id},
-                            revision=current['revision'])[0]
-    submitted = learner.post(ap + '/attempts/submit', {'segVersionId': seg_version_id},
-                             revision=saved['revision'], operation=uuid4())
+    own_attempt = ap + '/attempts/me'
+    attempt_body = {'payload': payload, 'segVersionId': seg_version_id}
+    learner.request('PUT', own_attempt, {**attempt_body, 'expectedRevision': 0}, expected=(428,))
+    saved = learner.request('PUT', own_attempt, attempt_body, revision=current['revision'])[0]
+    learner.request('PUT', own_attempt, attempt_body, revision=current['revision'], expected=(412,))
+    submit_path = ap + '/attempts/submit'
+    submit_body = {'segVersionId': seg_version_id}
+    submit_key = uuid4()
+    learner.post(submit_path, {**submit_body, 'revision': saved['revision'], 'operationId': str(submit_key)},
+                 expected=(428,))
+    submitted = learner.post(submit_path, submit_body, revision=saved['revision'], operation=submit_key)
+    assert learner.post(submit_path, submit_body, revision=saved['revision'], operation=submit_key) == submitted
+    assert learner.post(submit_path, submit_body, revision=saved['revision'], operation=uuid4(),
+                        expected=(412,))['code'] == 'STALE_REVISION'
+    assert learner.post(submit_path, submit_body, revision=int(saved['revision']) + 1, operation=submit_key,
+                        expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
     feedback = learner.get('/training-snapshots/' + submitted['snapshotId'] + '/feedback')
     assert sum(f.get('correct') is True for f in feedback) == 1 and len(feedback) == 2
     submitted_attempt = learner.get(ap + '/attempts/me')
@@ -289,7 +323,10 @@ def run_flows(actors):
     assert summary['submittedCount'] == 1
     assert next(r for r in summary['rows'] if r['learnerId'] == actors['student_b'].user_id).get('correct') is None
     return {'guideId': guide_id, 'formal': formal_result, 'demo': demo_result, 'activityId': activity['id'],
-        'metricApproval': 'ISOLATED_TEST_FIXTURE_ONLY; project rule remains PROPOSED'}
+        'metricApproval': 'ISOLATED_TEST_FIXTURE_ONLY; project rule remains PROPOSED',
+        'conditionChecks': {'graphConfirmation': '428 / 412 / 409 / original response and ETag',
+                            'comparisonFreeze': '428 / 412 / 409 / original response and ETag',
+                            'teachingAttempt': '428 / 412 / 409 / original submission response'}}
 
 
 def benchmark(actors, guide_id):

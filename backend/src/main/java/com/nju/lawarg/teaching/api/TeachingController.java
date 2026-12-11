@@ -1,17 +1,19 @@
 package com.nju.lawarg.teaching.api;
 
 import com.nju.lawarg.common.ApiException;
-import com.nju.lawarg.common.IdempotencyKey;
 import com.nju.lawarg.common.IfMatch;
+import com.nju.lawarg.common.Json;
 import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.PageRequest;
 import com.nju.lawarg.common.PageView;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.teaching.application.TeachingService;
 import com.nju.lawarg.teaching.domain.TeachingAttemptPayload;
 import com.nju.lawarg.teaching.infrastructure.TeachingRepository;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -50,10 +52,10 @@ public class TeachingController {
     public record AnswerKeyRequest(List<ItemRequest> items, Map<String, String> guideRefs, boolean publish) {
     }
 
-    public record SaveAttemptRequest(TeachingAttemptPayload payload, Long expectedRevision, UUID segVersionId) {
+    public record SaveAttemptRequest(TeachingAttemptPayload payload, UUID segVersionId) {
     }
 
-    public record SubmitAttemptRequest(Long revision, UUID operationId, UUID segVersionId) {
+    public record SubmitAttemptRequest(UUID segVersionId) {
     }
 
     public record NoteRequest(@com.fasterxml.jackson.annotation.JsonAlias("noteKind") String kind,
@@ -169,28 +171,27 @@ public class TeachingController {
 
     @PutMapping("/activities/{id}/attempts/me")
     public ResponseEntity<TeachingService.AttemptView> saveAttempt(
-            @PathVariable UUID id, @RequestBody SaveAttemptRequest request,
-            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
-        long revision = revision(ifMatch, request.expectedRevision());
-        var view = request.expectedRevision() != null && request.segVersionId() == null
-                ? teaching.saveAttempt(id, request.payload(), revision, request.segVersionId(), ifMatch == null)
-                : IfMatch.precondition(() -> teaching.saveAttempt(id, request.payload(), revision, request.segVersionId(), ifMatch == null));
+            @PathVariable UUID id, @RequestBody JsonNode body,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
+        long revision = IfMatch.draftRevision(ifMatch, ifNoneMatch);
+        if (revision == 0 && ifNoneMatch == null) {
+            throw new ApiException(HttpStatus.PRECONDITION_REQUIRED, "INITIAL_DRAFT_PRECONDITION",
+                    "首次保存草稿须携带 If-None-Match: *");
+        }
+        var request = attemptRequest(body, SaveAttemptRequest.class);
+        var view = IfMatch.precondition(() -> teaching.saveAttempt(id, request.payload(), revision, request.segVersionId()));
         return ResponseEntity.ok().eTag(view.revision()).body(view);
     }
 
     @PostMapping("/activities/{id}/attempts/submit")
-    public Map<String, Object> submitAttempt(@PathVariable UUID id,
-                                             @RequestBody SubmitAttemptRequest request,
-                                             @RequestHeader(value = "If-Match", required = false) String ifMatch,
-                                             @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
-        long revision = revision(ifMatch, request.revision());
-        UUID operationId = request.operationId() == null ? OperationReceipts.requireOperation(requestKey)
-                : IdempotencyKey.resolve(requestKey, request.operationId());
-        if (request.revision() != null && request.segVersionId() == null) {
-            return teaching.submitAttempt(id, revision, operationId, request.segVersionId(), ifMatch == null, requestKey == null);
-        }
-        return IfMatch.precondition(() -> teaching.submitAttempt(id, revision, operationId, request.segVersionId(),
-                ifMatch == null, requestKey == null));
+    public Map<String, Object> submitAttempt(@PathVariable UUID id, @RequestBody JsonNode body,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
+        long revision = IfMatch.require(ifMatch);
+        var request = attemptRequest(body, SubmitAttemptRequest.class);
+        UUID operation = OperationReceipts.requireOperation(requestKey);
+        return IfMatch.precondition(() -> teaching.submitAttempt(id, revision, operation, request.segVersionId()));
     }
 
     @PostMapping("/activities/{id}/attempts/me/restart")
@@ -202,15 +203,16 @@ public class TeachingController {
         return ResponseEntity.status(201).eTag(view.revision()).body(view);
     }
 
-    private long revision(String ifMatch, Long legacyRevision) {
-        if (ifMatch == null && legacyRevision != null) {
-            return legacyRevision;
+    private static <T> T attemptRequest(JsonNode body, Class<T> type) {
+        if (body == null || !body.isObject() || body.has("expectedRevision") || body.has("revision")
+                || body.has("draftRevision") || body.has("operationId")) {
+            throw ApiException.badRequest("试标请求须为 JSON 对象，版本及操作键须通过请求头提交");
         }
-        long revision = IfMatch.require(ifMatch);
-        if (legacyRevision != null && revision != legacyRevision) {
-            throw ApiException.badRequest("If-Match 与请求体的草稿修订号不一致");
+        try {
+            return Json.mapper().treeToValue(body, type);
+        } catch (JsonProcessingException invalid) {
+            throw ApiException.badRequest("试标请求字段格式无效");
         }
-        return revision;
     }
 
     @GetMapping("/training-snapshots/{snapshotId}/feedback")

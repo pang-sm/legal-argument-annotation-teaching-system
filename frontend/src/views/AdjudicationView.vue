@@ -422,7 +422,8 @@ async function freezeComparisonRound() {
 }
 
 async function invalidateSource(snapshotId?: string) {
-  if (!snapshotId || busy.value) return
+  const revision = rounds.value?.taskRevision ?? task.value?.revision
+  if (!snapshotId || revision == null || busy.value) return
   const reason = reasonInput.value.trim()
   if (!reason) {
     toastWarn('判定来源失效时请填写本次裁定理由')
@@ -431,7 +432,7 @@ async function invalidateSource(snapshotId?: string) {
   if (!window.confirm('该来源失效会阻断当前比较轮，并使依赖它的成果失效。确认继续？')) return
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason })
+    await sendRoundWrite(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason }, revision)
     await loadAll()
     toastOk('已记录来源失效')
   } catch (e) {
@@ -754,12 +755,11 @@ async function confirmGraph() {
   if (!draft.value || roundEditBlocked.value || openRelationCount.value) return
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/graph-confirmation`, {
+    await sendRoundWrite(`/tasks/${taskId}/graph-confirmation`, {
       reason: reasonInput.value || '已核对节点、符号、连线与表达式一致性',
-      expectedRevision: draft.value.revision,
       expectedSegVersionId: draft.value.segVersionId,
       ...(draft.value.comparisonRoundId ? { expectedComparisonRoundId: draft.value.comparisonRoundId } : {})
-    })
+    }, draft.value.revision)
     await reloadDraft()
     toastOk('论证图已确认复核')
   } catch (e) {

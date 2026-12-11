@@ -11,7 +11,7 @@ vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastW
 vi.mock('@/stores/session', () => ({ hasRole: () => true }))
 const segments = ['S1', 'S2', 'S3'].map((key, index) => ({ key, quote: `片段原文${index + 1}`, startCp: index, endCp: index + 1 }))
 const activity = { id: 'activity', name: '练习', myRole: 'TEACHER', guideVersionId: 'guide', revision: 0, segments, members: [], answerKeyId: null }
-const attempt = { revision: '0', submitted: false, elements: [], relationNodes: [], roots: [] }
+const attempt = { standardSegVersionId: 'cut', revision: '0', submitted: false, elements: [], relationNodes: [], roots: [] }
 const guide = { labels: [{ code: 'SF', definition: '个别事实判断：关于个案事实。' }, { code: 'SM-C', definition: '合同及合同解释：来源于合同。' }], sections: [] }
 const wrappers: VueWrapper[] = []
 async function render(component: any) { const w = mount(component, { global: { stubs: { RouterLink: true } } }); wrappers.push(w); await flushPromises(); return w }
@@ -26,12 +26,34 @@ describe('教学视觉重构的信息边界', () => {
   it('过滤掉已选学生后清除隐式选择，不能把旧学生加入活动', async () => {
     vi.mocked(api.get).mockImplementation(async path => structuredClone(path.startsWith('/directory') ? [{ id: 'alice', displayName: '甲同学', loginName: 'alice' }, { id: 'bob', displayName: '乙同学', loginName: 'bob' }] : path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : activity))
     const w = await render(ActivityView)
-    await w.get('select[aria-label="选择学生账号"]').setValue('alice')
-    await w.get('input[aria-label="搜索可加入学生姓名"]').setValue('乙')
-    expect((w.get('select[aria-label="选择学生账号"]').element as HTMLSelectElement).value).toBe('')
+    await w.get('select[aria-label="选择学员账号"]').setValue('alice')
+    await w.get('input[aria-label="搜索可加入学员姓名"]').setValue('乙')
+    expect((w.get('select[aria-label="选择学员账号"]').element as HTMLSelectElement).value).toBe('')
     expect(button(w, '加入活动').attributes('disabled')).toBeDefined()
     await button(w, '加入活动').trigger('click')
     expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('教师从成员选择器授予培训标注员资格，多角色账号优先显示学生', async () => {
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.endsWith('role=STUDENT')) return [{ id: 'both', displayName: '双角色学员' }]
+      if (path.endsWith('role=ANNOTATOR')) return [{ id: 'both', displayName: '双角色学员' }, { id: 'annotator', displayName: '标注员甲' }]
+      if (path.includes('/guides/')) return guide
+      if (path.endsWith('/summary')) return { rows: [] }
+      if (path.endsWith('/notes')) return { items: [], page: 1, pageSize: 20, total: 0 }
+      return activity
+    })
+    const w = await render(ActivityView)
+    const choices = w.get('select[aria-label="选择学员账号"]')
+    expect(choices.findAll('option').map(option => option.text())).toEqual([
+      '选择学员账号…', '双角色学员 · 学生', '标注员甲 · 培训标注员'
+    ])
+    await choices.setValue('annotator')
+    await button(w, '加入活动').trigger('click')
+    await flushPromises()
+    expect(api.patch).toHaveBeenCalledWith('/activities/activity/members', { add: ['annotator'], remove: [] }, {
+      ifMatch: 0, idempotencyKey: expect.any(String)
+    })
   })
   it('活动当前成员与累计提交分别展示，不把已移除学生的历史提交当作当前完成率', async () => {
     vi.mocked(api.get).mockImplementation(async path => structuredClone(path === '/activities' ? { items: [{ ...activity, memberCount: 0, submittedCount: 1 }], page: 1, pageSize: 20, total: 1 } : []))
@@ -186,12 +208,35 @@ describe('教学视觉重构的信息边界', () => {
   it('建课成员可搜索、全选当前结果、清空，隐藏内部角色码', async () => {
     vi.mocked(api.get).mockImplementation(async path => path === '/directory/users?role=STUDENT' ? [{ id: 'a', displayName: '张同学', loginName: '001', roles: ['STUDENT'] }, { id: 'b', displayName: '李同学', loginName: '002', roles: ['STUDENT'] }] : path === '/activities' ? { items: [], page: 1, pageSize: 20, total: 0 } : [])
     const w = await render(ActivitiesView)
-    await w.find('input[aria-label="搜索学生姓名"]').setValue('张')
+    await w.find('input[aria-label="搜索学员姓名"]').setValue('张')
     expect(w.findAll('.member-row')).toHaveLength(1)
     await button(w, '全选当前结果').trigger('click')
-    expect(w.text()).toContain('已选 1 名学生')
+    expect(w.text()).toContain('已选 1 名学员')
     expect(w.text()).not.toContain('STUDENT')
     await button(w, '清空选择').trigger('click')
-    expect(w.text()).toContain('已选 0 名学生')
+    expect(w.text()).toContain('已选 0 名学员')
   })
+})
+
+it('分项反馈只陈述当前答案版的项目一致和结构差异', async () => {
+  const items = [
+    { itemKey: 'S1', dimension: 'ELEMENT_LABEL', actual: 'SF', expected: 'SF', correct: true,
+      answerStatus: 'ANSWERED', guideRef: '§4.2', difference: '与标准标注一致' },
+    { itemKey: 'support', dimension: 'RELATION_DIRECTION', actual: 'S(P:S2,P:S1)', expected: 'S(P:S1,P:S2)',
+      correct: false, answerStatus: 'ANSWERED', guideRef: '§5.1.1', difference: '关系类型或方向不同' }
+  ]
+  vi.mocked(api.get).mockImplementation(async path => structuredClone(
+    path.includes('/guides/') ? guide
+      : path.endsWith('/feedback') ? items
+        : path.endsWith('/attempts/me') ? {
+          ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 3, correct: 1, comparable: 2
+        } : { ...activity, myRole: 'LEARNER' }))
+  const w = await render(AttemptView)
+  const report = w.get('.feedback-report')
+  expect(report.get('.feedback-score').text()).toBe('1 / 2 项一致')
+  expect(report.text()).toContain('本次答案版本 v3')
+  expect(report.get('.feedback-meta-note').text()).toContain('评价仅覆盖本次答案版本的可比项目')
+  expect(report.findAll('.feedback-item-head .chip').map(item => item.text())).toEqual(['与标准一致', '存在差异'])
+  expect(report.findAll('.feedback-explanation').map(item => item.text())).toEqual(['与标准标注一致', '关系类型或方向不同'])
+  expect(report.text()).not.toMatch(/判决(法律上)?正确|法律结论正确|证明充分|结论成立/)
 })

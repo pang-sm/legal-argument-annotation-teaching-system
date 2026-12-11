@@ -23,6 +23,7 @@ import com.nju.lawarg.identity.application.CurrentUserHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -89,18 +90,21 @@ public class ComparisonRoundService {
         if (!formal(task)) {
             throw ApiException.unprocessable("COMPARISON_ROUND_NOT_APPLICABLE", "DEMO 使用示范准备与人工审核流程");
         }
+        var sortedIds = snapshotIds == null ? null
+                : snapshotIds.stream().sorted(Comparator.nullsLast(Comparator.naturalOrder())).toList();
+        String hash = Hashes.sha256("freeze:" + expectedRevision + ":" + Json.write(sortedIds));
+        var receiptKey = new OperationReceipts.Key(actor, "ROUND_FREEZE", taskId, operationId);
+        var previousReceipt = receipts.find(receiptKey).or(() ->
+                receipts.find(new OperationReceipts.Key(actor, "TASK", taskId, operationId))
+                        .filter(receipt -> "COMPARISON_ROUND".equals(receipt.resultKind())));
+        if (previousReceipt.isPresent()) {
+            var receipt = previousReceipt.get();
+            OperationReceipts.requireMatchingHash(receipt.requestHash(), hash);
+            return Json.read(receipt.responseBody(), RoundView.class);
+        }
         if (snapshotIds == null || snapshotIds.size() < 2 || snapshotIds.stream().anyMatch(Objects::isNull)
                 || new HashSet<>(snapshotIds).size() != snapshotIds.size()) {
             throw ApiException.unprocessable("INVALID_COMPARISON_SOURCE_SET", "请选择至少两名不同作者的有效提交");
-        }
-        String hash = Hashes.sha256("freeze:" + expectedRevision + ":" + Json.write(snapshotIds.stream().sorted().toList()));
-        var previousReceipt = receipts.find(actor, "TASK", taskId, operationId);
-        if (!previousReceipt.isEmpty()) {
-            var receipt = previousReceipt.getFirst();
-            if (!hash.equals(receipt.requestHash())) {
-                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
-            }
-            return Json.read(receipt.responseBody(), RoundView.class);
         }
         if (task.revision() != expectedRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务已更新，请重新加载比较来源", task.revision());
@@ -141,12 +145,12 @@ public class ComparisonRoundService {
         audit.record(actor, "COMPARISON_ROUND_FROZEN", "TASK", taskId, operationId,
                 Map.of("roundId", round.id(), "revision", round.revision(), "snapshotIds", snapshotIds));
         RoundView result = view(round);
-        receipts.insert(actor, "TASK", taskId, operationId, hash, round.id(), "COMPARISON_ROUND", Json.write(result));
+        receipts.save(receiptKey, hash, round.id(), "COMPARISON_ROUND", result);
         return result;
     }
 
     @Transactional
-    public void withdraw(UUID taskId, UUID snapshotId, String reason) {
+    public long withdraw(UUID taskId, UUID snapshotId, String reason, long expectedRevision, UUID operationId) {
         var initial = auth.requireTaskRead(taskId);
         if (!initial.canAdjudicate() && !initial.canWriteOwnAnnotation()) {
             throw ApiException.forbidden("只有本任务标注员或指定裁定者可以撤回或判定提交失效");
@@ -158,16 +162,33 @@ public class ComparisonRoundService {
                 .filter(s -> "PERSONAL".equals(s.sourceKind()) && (access.canAdjudicate()
                         || access.canWriteOwnAnnotation() && actor.equals(s.ownerId())))
                 .orElseThrow(() -> ApiException.notFound("提交不存在或不可访问"));
-        if (reason == null || reason.isBlank()) {
+        String explanation = reason == null ? "" : reason.trim();
+        var receiptKey = new OperationReceipts.Key(actor, "SNAPSHOT_REVOKE", snapshotId, operationId);
+        String hash = OperationReceipts.requestHash(List.of(taskId, expectedRevision, explanation));
+        var replay = receipts.replay(receiptKey, hash, Long.class);
+        if (replay.isPresent()) return replay.get();
+        long revision = tasks.context(taskId).revision();
+        if (revision != expectedRevision) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务已更新，请重新加载当前提交", revision);
+        }
+        if (explanation.isBlank()) {
             throw ApiException.invalid(ErrorCodes.MISSING_REASON, "撤回或判定来源失效必须说明理由");
         }
         if ("VALID".equals(annotations.validityState("ANNOTATION_SNAPSHOT", source.id()))) {
             annotations.recordValidity("ANNOTATION_SNAPSHOT", source.id(), "STALE",
                     access.canAdjudicate() && !actor.equals(source.ownerId()) ? "SOURCE_INVALIDATED" : "SOURCE_WITHDRAWN",
                     null, actor);
-            audit.record(actor, "COMPARISON_SOURCE_WITHDRAWN", "ANNOTATION_SNAPSHOT", source.id(), null,
-                    Map.of("reason", reason.trim(), "taskId", taskId));
+            audit.record(actor, "COMPARISON_SOURCE_WITHDRAWN", "ANNOTATION_SNAPSHOT", source.id(), operationId,
+                    Map.of("reason", explanation, "taskId", taskId));
+            // Invalidating a current final already advances the task via the database trigger.
+            revision = tasks.context(taskId).revision();
+            if (revision == expectedRevision) {
+                rounds.advanceTaskRevision(taskId);
+                revision++;
+            }
         }
+        receipts.save(receiptKey, hash, source.id(), "ANNOTATION_SNAPSHOT", revision);
+        return revision;
     }
 
     RoundView view(Round round) {

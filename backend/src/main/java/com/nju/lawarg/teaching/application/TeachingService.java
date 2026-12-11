@@ -301,7 +301,7 @@ public class TeachingService {
     @Transactional
     public ActivityView changeMembers(UUID activityId, List<UUID> add, List<UUID> remove, String ifMatch, String key) {
         var activity = requireTeacherOwns(activityId);
-        ActivityWrite write = activityWrite(activity, ifMatch, key, "ACTIVITY_MEMBERS",
+        ActivityWrite write = activityWrite(ifMatch, key, "ACTIVITY_MEMBERS",
                 Json.write(List.of(safe(add), safe(remove))));
         var replay = replayWrite(activityId, write, ActivityView.class);
         if (replay != null) return replay;
@@ -377,7 +377,7 @@ public class TeachingService {
                                          String ifMatch, String operationKey) {
         CurrentUser teacher = CurrentUserHolder.require();
         var activity = requireTeacherOwns(activityId);
-        ActivityWrite write = activityWrite(activity, ifMatch, operationKey, "ANSWER_CREATE",
+        ActivityWrite write = activityWrite(ifMatch, operationKey, "ANSWER_CREATE",
                 Json.write(List.of(safe(items), publish)));
         var replay = replayWrite(activityId, write, AnswerKeyView.class);
         if (replay != null) return replay;
@@ -428,7 +428,7 @@ public class TeachingService {
     @Transactional
     public AnswerKeyView publishAnswerKey(UUID activityId, UUID answerKeyId, String ifMatch, String operationKey) {
         var activity = requireTeacherOwns(activityId);
-        ActivityWrite write = activityWrite(activity, ifMatch, operationKey, "ANSWER_PUBLISH", answerKeyId.toString());
+        ActivityWrite write = activityWrite(ifMatch, operationKey, "ANSWER_PUBLISH", answerKeyId.toString());
         var replay = replayWrite(activityId, write, AnswerKeyView.class);
         if (replay != null) return replay;
         validateActivityWrite(activity, write);
@@ -546,11 +546,10 @@ public class TeachingService {
 
     @Transactional
     public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision,
-                                   UUID segVersionId, boolean bodyOnlyRevision) {
+                                   UUID segVersionId) {
         var activity = repository.lockActivityForAttempt(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId, false);
         lockWorkspace(activityId, user);
-        requireAttemptProtocol(activity, segVersionId, bodyOnlyRevision);
         requireOpenActivity(activity);
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
         requireActivitySegmentation(activity, segVersionId);
@@ -604,29 +603,26 @@ public class TeachingService {
     }
 
     @Transactional
-    public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId, UUID segVersionId,
-                                             boolean bodyOnlyRevision, boolean bodyOnlyOperation) {
+    public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId, UUID segVersionId) {
         var activity = repository.lockActivityForAttempt(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId, false);
         lockWorkspace(activityId, user);
-        requireAttemptProtocol(activity, segVersionId, bodyOnlyRevision);
-        if (activity.standardSegVersionId() != null && bodyOnlyOperation) {
-            OperationReceipts.requireOperation(null);
-        }
-        if (operationId == null) {
-            throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "提交必须携带 operationId");
-        }
-        requireActivitySegmentation(activity, segVersionId);
-        String requestHash = Hashes.sha256("TEACHING_SUBMIT:" + revision);
+        // A historical activity may only replay an existing, authorized success.
+        // New submissions are checked against the immutable segmentation below.
+        String requestHash = Hashes.sha256("TEACHING_SUBMIT:" + revision + ":" + segVersionId);
+        String previousHash = Hashes.sha256("TEACHING_SUBMIT:" + revision);
         var existing = receipts.find(user.userId(), "TEACHING", activityId, operationId);
         if (!existing.isEmpty()) {
             var receipt = existing.get(0);
-            if (!requestHash.equals(receipt.requestHash())) {
+            if (!requestHash.equals(receipt.requestHash())
+                    && !(java.util.Objects.equals(segVersionId, activity.standardSegVersionId())
+                    && previousHash.equals(receipt.requestHash()))) {
                 throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的试标提交请求");
             }
             return Json.read(receipt.responseBody(), Map.class);
         }
         requireOpenActivity(activity);
+        requireActivitySegmentation(activity, segVersionId);
         var attempt = repository.lockAttempt(activityId, user.userId())
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ATTEMPT, "尚未保存试标草稿"));
         if (attempt.revision() != revision) {
@@ -929,16 +925,14 @@ public class TeachingService {
 
     private record ActivityWrite(String kind, long revision, UUID operationId, String requestHash) {}
 
-    private ActivityWrite activityWrite(TeachingRepository.ActivityRow activity, String ifMatch, String key,
+    private ActivityWrite activityWrite(String ifMatch, String key,
                                         String kind, String body) {
-        if (activity.standardSegVersionId() == null && ifMatch == null && key == null) return null;
         long revision = IfMatch.require(ifMatch);
         return new ActivityWrite(kind, revision, OperationReceipts.requireOperation(key),
                 Hashes.sha256(Json.write(List.of(revision, body))));
     }
 
     private <T> T replayWrite(UUID activityId, ActivityWrite write, Class<T> type) {
-        if (write == null) return null;
         var prior = receipts.find(CurrentUserHolder.require().userId(), write.kind(), activityId, write.operationId());
         if (prior.isEmpty()) return null;
         requireMatchingReceipt(write.requestHash(), prior.getFirst());
@@ -946,15 +940,13 @@ public class TeachingService {
     }
 
     private void saveWrite(UUID activityId, ActivityWrite write, UUID resultId, String resultKind, Object body) {
-        if (write != null) {
-            receipts.insert(CurrentUserHolder.require().userId(), write.kind(), activityId, write.operationId(),
-                    write.requestHash(), resultId, resultKind, Json.write(body));
-        }
+        receipts.insert(CurrentUserHolder.require().userId(), write.kind(), activityId, write.operationId(),
+                write.requestHash(), resultId, resultKind, Json.write(body));
     }
 
     private void validateActivityWrite(TeachingRepository.ActivityRow activity, ActivityWrite write) {
         requireOpenActivity(activity);
-        if (write != null && activity.revision() != write.revision()) {
+        if (activity.revision() != write.revision()) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "教学活动已更新", activity.revision());
         }
     }
@@ -973,18 +965,11 @@ public class TeachingService {
     }
 
     private void requireActivitySegmentation(TeachingRepository.ActivityRow activity, UUID segVersionId) {
-        if (segVersionId != null && !segVersionId.equals(activity.standardSegVersionId())) {
-            throw ApiException.conflict("TEACHING_SEGMENTATION_MISMATCH", "试标须使用该活动固定的标准切割");
+        if (segVersionId == null) {
+            throw ApiException.unprocessable("MISSING_TEACHING_SEGMENTATION", "须提供本活动固定的标准切割版本");
         }
-    }
-
-    private static void requireAttemptProtocol(TeachingRepository.ActivityRow activity, UUID segVersionId,
-                                               boolean bodyOnlyRevision) {
-        if (activity.standardSegVersionId() != null) {
-            if (bodyOnlyRevision) IfMatch.require(null);
-            if (segVersionId == null) {
-                throw ApiException.unprocessable("MISSING_TEACHING_SEGMENTATION", "须提供本活动固定的标准切割版本");
-            }
+        if (!segVersionId.equals(activity.standardSegVersionId())) {
+            throw ApiException.conflict("TEACHING_SEGMENTATION_MISMATCH", "试标须使用该活动固定的标准切割");
         }
     }
 

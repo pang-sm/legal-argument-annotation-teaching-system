@@ -86,6 +86,27 @@ def teaching(browser, base, teacher, actors, existing_activity_id):
         'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,), operation=uuid4())
     activity_id = activity['id']
     path = '/activities/' + activity_id
+    teacher.goto(path)
+    trained = teacher.get_by_label('选择学员账号')
+    expect(trained.locator('option', has_text='培训标注员').first).to_be_attached()
+    annotator_id = actors['annotator_b'].user_id
+    trained.select_option(annotator_id)
+    with teacher.expect_response(lambda r: r.url.endswith('/members') and r.request.method == 'PATCH') as added:
+        teacher.get_by_role('button', name='加入活动').click()
+    assert added.value.ok, added.value.text()
+    assert any(member['userId'] == annotator_id and member['eligibility'] == 'TRAINED_ANNOTATOR'
+               for member in added.value.json()['members'])
+    trainee = page_for(browser, base, actors['annotator_b'])
+    trainee.goto(path)
+    expect(trainee.get_by_role('link', name='进入独立试标')).to_be_visible()
+    trainee.goto('/attempt/' + activity_id)
+    trainee_save = trainee.get_by_role('button', name='保存草稿')
+    expect(trainee_save).to_be_visible()
+    with trainee.expect_response(lambda r: r.url.endswith('/attempts/me') and r.request.method == 'PUT') as saved:
+        trainee_save.click()
+    assert saved.value.ok, saved.value.text()
+    trainee.context.close()
+
     def publish(label):
         teacher.goto(path)
         teacher.get_by_label('S1 标准要素类型').select_option(label)
@@ -151,7 +172,9 @@ def archive(page, actor, result):
                expected=(409,), operation=uuid4())
     draft = actor.get(path + '/adjudication-draft')
     actor.post(path + '/graph-confirmation', {'reason': 'Reviewed revised synthetic graph',
-               'expectedRevision': draft['revision'], 'expectedSegVersionId': draft['segVersionId']})
+               'expectedSegVersionId': draft['segVersionId'],
+               'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']},
+               revision=draft['revision'], operation=uuid4())
     revised = actor.get(path + '/adjudication-draft')
     replacement = actor.post(path + '/finalizations', {'segVersionId': revised['segVersionId'], 'graphConfirmed': True,
                               'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']},

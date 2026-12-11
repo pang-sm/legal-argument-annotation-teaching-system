@@ -16,17 +16,34 @@
 | `POST /activities`、`GET /activities/{id}/answer-keys` | 新活动必须引用已发布 DEMO 的 `demoSnapshotId`，并携带 `Idempotency-Key`。服务器根据发布版固定任务、切割、范围与指南。兼容读取已创建的活动。 |
 | `POST /tasks/{id}/exports` | 当前有效快照才生成新文件。JSON 及带图的 SVG 绑定比较轮；包含私人来源的版本按裁定权限下载。标准幂等键可回放导出回执。 |
 
-在支持对应 HTTP 条件头的接口中，缺少 `If-Match` 返回 428，头部版本失配返回 412，依据失效或同键请求内容改变返回 409。显式支持旧 JSON 修订字段的接口继续识别旧客户端，旧载荷的冲突响应保持兼容。新写入应以服务端返回的资源版本作为依据。
+课程交付按设计 v2 §6 对应 API 编号核对，差异和实际测试见[设计符合性报告](final-design-compliance-report.md)。下方旧路径供查阅既有客户端，写入时以课程交付契约为准。
 
-前缀 `/api/v1`，UTF-8 JSON，同源 Cookie 会话。写请求需要 `X-XSRF-TOKEN`（登录与注册除外）。
+前缀 `/api/v1`，UTF-8 JSON，同源 Cookie 会话。写请求携带 `X-XSRF-TOKEN`，登录和注册除外。
 
-## 约定
+## 条件、回执与分页
 
-- `GET` 成功 200；新建 201；无响应体 204。
-- `400` 字段/格式错误（含 `MISSING_IF_MATCH`、`INVALID_IF_MATCH`）；`401` 未认证；`403` 无权限或 CSRF 失败；`404` 不存在或受限隐藏；`409` 状态/版本冲突；`415` 不支持的格式；`422` 业务结构非法。
-- 错误体：`{code, message, requestId, details[], latestRevision?}`。
-- 草稿/切割提案 `GET` 返回 `ETag`；`PUT` 必须带 `If-Match: "<revision>"`。
-- 提交类接口必须携带 `operationId`（UUID），同键同载荷返回原结果，同键不同载荷 409。
+- 已有资源的受保护操作带 `If-Match: "<revision>"`。首次保存切割草稿用 `If-None-Match: *`。
+- 创建、提交、确认等幂等操作带 `Idempotency-Key` UUID。相同键与业务请求回放原结果，改变请求内容或条件版本使用新键。
+- 428 缺少必需条件，412 版本过期，409 状态、依据或重放冲突，415 不支持的格式，422 业务输入错误。错误体含 `code`、`message`、`requestId`，适用时包含 `details` 和 `latestRevision`。
+- 已迁移的列表默认 `page=1&pageSize=20`，最大 100 行，返回 `items`、`page`、`pageSize`、`total`。筛选作用于当前身份可见范围。
+
+| 课程交付入口 | 操作与主要约束 |
+| --- | --- |
+| `POST /auth/register` | 匿名创建键，独立回执，不保存口令原文。 |
+| `POST /role-applications`、`POST /role-applications/{id}/decision` | 创建回执；审批使用申请 ETag 和操作键。 |
+| `GET /users`、`GET /role-applications`、`GET /guides` | 授权分页。分配人员身份仅返回授权分配用途的摘要。 |
+| `POST /guides/import-preview`、`POST /guides`、`POST /guides/{id}/activate` | 预览提交多部分 `file`，登记提交原 `file` 和 JSON `data`，人工核对后登记草稿，按草稿 ETag 启用；登记和启用均带操作键。 |
+| `POST /documents/import` | 分段上传或粘贴正文；上传字节进入请求摘要；导入响应带修订 ETag。 |
+| `GET /documents`、`GET /documents/{id}/revisions`、`GET /documents/{id}/scopes` | 文书、修订目录及确认范围分页。授权成员读取元数据，全文修订只供文书所有者操作。 |
+| `POST /documents/{id}/revisions`、`POST /documents/{id}/scopes` | 追加版次或确认当期范围，含操作键与修订 ETag。新版可同时登记实际脱敏范围及说明。 |
+| `POST /tasks`、`GET /tasks`、`PATCH /tasks/{id}/members` | 任务创建回执；按 `kind` 与 `stage` 分页；成员变更回放原任务视图及 ETag。 |
+| `POST /tasks/{id}/segmentation-proposals/me/submit` | 本人草稿 ETag 与操作键。旧提交路径使用同样条件。 |
+| `POST /tasks/{id}/segmentation-proposals/{proposalId}/feedback`、`POST /tasks/{id}/segmentation-proposals/me/revisions` | 指定裁定者退修和原作者创建新副本，原提交保留。 |
+| `GET /tasks/{id}/segmentation-proposals`、`GET /tasks/{id}/unified-segmentations`、`GET /tasks/{id}/review-issues` | 任务归属裁剪、历史查询和分页。 |
+| `POST /tasks/{id}/demo-publications` | 审核人核对图示及切割，用准备草稿 ETag 与操作键发布示范版。 |
+| `POST /activities/{id}/attempts/me/restart`、`GET /training-snapshots/{id}` | 重试创建独立工作副本，历史快照保持原答案版本。 |
+| `GET /activities/{id}/notes/{issueId}/versions`、`POST /activities/{id}/notes/{issueId}/versions` | 教师查阅同一事项历史，按当前修订追加新记录。 |
+| `POST /tasks/{id}/exports`、`GET /tasks/{id}/exports` | 创建使用操作键，列表按快照、格式或状态分页。JSON 和 SVG 元数据包含文书脱敏记录。 |
 
 ## 账号与权限
 

@@ -1,5 +1,7 @@
 # 设计文档最终对齐与交付验收
 
+> 本页的数据和测试计数对应先前冻结基线。课程交付分支的相应证据见[设计符合性报告](final-design-compliance-report.md)，下面的历史计数不计入本次验收。
+
 远程 main 为 91091deab352da8ebd8e3b45c1f7b714ea125302，已包含 Gemini PR #6 的 4916945db0b2f51ce8370ec82d3c0526785fb031。冻结修补分支的 81cfb057085d3d124af26e857f7b4e7362bd8c93 在独立工作树摘取为 c8a5995，git range-diff 确认补丁相同。集成预检通过 218 项后端测试、158 项前端测试及生产构建。品牌、配色、字体、导航、图组件和样式表沿用 PR #6。[PR #6](https://github.com/pang-sm/legal-argument-annotation-teaching-system/pull/6)
 
 范围依据为《完整设计文档》v2、SRS v1.2 FR-001～085、v1.2 修订版标注指南及已确认 R2。课程原件与原始证据留在本地。本文后部保留 PR #5 与冻结分支的历史验收数据。

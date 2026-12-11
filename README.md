@@ -3,15 +3,19 @@
 面向中文裁判文书说理结构的人工标注、双人独立标注、人工裁定与法律论证教学的完整可运行系统。
 
 - 业务规范：《中文裁判文书说理部分法律论证结构标注与图示指南（修订版）》v1.2（有差异时以修订版 DOCX 为准）
-- 设计依据：《法律论证标注与教学支持系统_完整设计文档》与《完整需求规格说明文档》v1.2
+- 设计依据：《法律论证标注与教学支持系统_完整设计文档》v2 与《完整需求规格说明文档》v1.2
 - 课程：南京大学《软件工程与计算 2》小组项目
 
-登录、权限、任务、切割、标注、关系、图示、裁定、教学和导出已连接真实数据库。需求覆盖仍有部分实现和待确认项，不能把可运行等同于全部需求验收通过。
+课程交付状态、设计条款和实际验收证据见[设计符合性报告](docs/final-design-compliance-report.md)和[发布检查清单](docs/codex-release-checklist.md)。
 
-2026-12-09 第二轮独立审查与加固的当前依据：
-[审计与逐项追踪](docs/codex-audit.md)、[修复记录](docs/codex-fix-log.md)、
-[本轮实测报告](docs/codex-test-report.md)、[发布检查清单](docs/codex-release-checklist.md)。
-旧 `docs/test-report.md` 为上一轮历史报告，本轮 Docker 验证状态以 Codex 报告为准。
+从源码 ZIP 解压后，在目录中运行以下命令。Docker Desktop 的应用必须已启动，首次构建会下载基础镜像和依赖。
+
+```powershell
+.\scripts\setup.ps1 -Mode docker
+.\scripts\start.ps1 -Mode docker
+```
+
+浏览器打开 `http://localhost:8080`。若本机已有服务占用端口，在生成的 `.env` 中选择未占用的 Web、后端和数据库端口。演示数据由初始化脚本生成，正式切割的一致率候选公式默认无法通过正式门槛。用[接口参考](docs/api-reference.md)定位版本头、操作回执与分页。
 
 ---
 
@@ -19,8 +23,8 @@
 
 | 层次 | 技术 | 版本 |
 | --- | --- | --- |
-| 前端 | Vue 3 + TypeScript + Vue Router + Vite | Vue 3.5.13 / TS 5.7 / Vite 5.4 |
-| 后端 | Java 21 + Spring Boot（MVC + JDBC） | Spring Boot 3.4.5 |
+| 前端 | Vue 3 + TypeScript + Vue Router + Vite | Vue 3.5.47 / TS 5.7 / Vite 6.4 |
+| 后端 | Java 21 + Spring Boot（MVC + JDBC） | Spring Boot 3.5.16 |
 | 数据库 | PostgreSQL + Flyway 迁移 | PostgreSQL 16 |
 | 文档解析 | Apache POI（DOCX）、PDFBox（PDF 文本层） | POI 5.4.1 / PDFBox 3.0.5 |
 | 图形 | 服务端投影 + SVG | — |
@@ -51,7 +55,7 @@
 │     │  └─ bootstrap/              配置、会话过滤器、文件存储、种子数据
 │     ├─ main/resources/
 │     │  ├─ application.yml
-│     │  ├─ db/migration/V1__schema.sql
+│     │  ├─ db/migration/V1～V19
 │     │  └─ seed/                   指南与示例文书
 │     └─ test/java/                 单元测试 + 集成/API 测试
 ├─ frontend/                        Vue 3 前端
@@ -150,7 +154,7 @@ npm run dev
 | student_b | 周同学 | STUDENT | 未提交对照 |
 | newuser | 未授权普通用户 | 无 | 演示角色申请 |
 
-> 演示口令仅用于本地课程演示。正式部署请设置 `LAWARG_SEED_DEMO=false`、`LAWARG_SEED_PASSWORD`、`LAWARG_DB_PASSWORD`、`LAWARG_CSRF_SECRET`。
+> Docker 演示默认绑定回环地址。正式部署使用全新的配置与数据库，设置 `LAWARG_PROFILE=production`、专用数据库口令和至少 32 字符的随机 CSRF 密钥，并使用 HTTPS 入口。该配置关闭演示初始化并使用 Secure Cookie；已有管理员和业务数据以授权迁移方式建立。
 
 ### 3.5 一分钟走通主流程
 

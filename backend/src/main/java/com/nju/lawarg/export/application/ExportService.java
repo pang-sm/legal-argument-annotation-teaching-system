@@ -7,7 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.annotation.application.SegmentationService;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.port.ResultEvidencePort;
 import com.nju.lawarg.common.port.ScopeReadPort;
 import com.nju.lawarg.common.port.TaskLockPort;
@@ -78,7 +78,7 @@ public class ExportService {
     private final ResultEvidencePort evidence;
     private final ScopeReadPort scopes;
     private final com.nju.lawarg.common.AuditLog auditLog;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
 
     public ExportService(AuthorizationPolicy auth, TaskContextPort taskContext, GuideService guides,
                          AnnotationService annotations, SegmentationService segmentation,
@@ -86,7 +86,7 @@ public class ExportService {
                          RelationValidator validator, ExpressionFormatter formatter,
                          GraphProjector projector, SvgRenderer svgRenderer, FileStore files,
                          TaskLockPort taskLocks, ResultEvidencePort evidence, ScopeReadPort scopes,
-                               com.nju.lawarg.common.AuditLog auditLog, ReceiptRepository receipts) {
+                               com.nju.lawarg.common.AuditLog auditLog, OperationReceipts receipts) {
         this.auth = auth;
         this.taskContext = taskContext;
         this.guides = guides;

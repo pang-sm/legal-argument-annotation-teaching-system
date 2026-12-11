@@ -4,7 +4,7 @@ import com.nju.lawarg.common.ErrorCodes;
 
 import com.nju.lawarg.annotation.domain.AnnotationDraft;
 import com.nju.lawarg.annotation.infrastructure.DraftRepository;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.annotation.infrastructure.SegmentationRepository;
 import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
 import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -76,7 +77,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     private final SegmentationRepository segmentation;
     private final DraftRepository drafts;
     private final SnapshotRepository snapshots;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final ValidityRepository validity;
     private final RelationValidator validator;
     private final ExpressionFormatter formatter;
@@ -86,7 +87,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
 
     public AnnotationService(AuthorizationPolicy auth, TaskContextPort taskContext, TaskMemberPort taskMembers,
                              GuideService guides, SegmentationRepository segmentation, DraftRepository drafts,
-                             SnapshotRepository snapshots, ReceiptRepository receipts,
+                             SnapshotRepository snapshots, OperationReceipts receipts,
                              ValidityRepository validity, RelationValidator validator,
                              ExpressionFormatter formatter, GraphProjector projector,
                              com.nju.lawarg.common.port.TaskLockPort taskLocks,
@@ -335,6 +336,39 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     @Override
     public SnapshotView load(UUID taskId, UUID snapshotId) {
         return snapshots.load(taskId, snapshotId);
+    }
+
+    public record SnapshotHeader(UUID id, UUID ownerId, String sourceKind, UUID segVersionId, String contentHash) {}
+
+    public Optional<SnapshotHeader> snapshotHeader(UUID taskId, UUID snapshotId) {
+        return snapshots.find(taskId, snapshotId)
+                .map(row -> new SnapshotHeader(row.id(), row.ownerId(), row.sourceKind(), row.segVersionId(), row.contentHash()));
+    }
+
+    public boolean hasFinalSnapshot(UUID taskId) {
+        return snapshots.existsFinal(taskId);
+    }
+
+    public List<Integer> boundaryEnds(UUID segVersionId) {
+        return snapshots.segmentEnds(segVersionId);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void persistAdjudicatedSnapshot(UUID id, TaskContext context, String hash, List<ElementItem> elements,
+                                           NormalizedRelations relations) {
+        boolean demo = "DEMO".equals(context.kind());
+        snapshots.insertSnapshot(id, context.taskId(), null, demo ? "DEMO" : "FINAL", context.activeSegId(),
+                context.guideVersionId(), hash, null);
+        snapshots.insertNormalized(id, context.activeSegId(), context.guideVersionId(), elements, relations);
+    }
+
+    public String validityState(String kind, UUID id) {
+        return validity.current(kind, id);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordValidity(String kind, UUID id, String state, String reason, UUID basis, UUID actor) {
+        validity.append(kind, id, state, reason, basis, actor);
     }
 
     @Override

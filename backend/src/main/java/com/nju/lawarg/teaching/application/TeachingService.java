@@ -5,7 +5,7 @@ import com.nju.lawarg.common.ErrorCodes;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.argument.application.RelationValidator;
 import com.nju.lawarg.argument.application.ValidationResult;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.annotation.application.PublishedDemoReader;
 import com.nju.lawarg.argument.application.ExpressionFormatter;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
@@ -15,7 +15,6 @@ import com.nju.lawarg.common.port.SnapshotReadPort;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
-import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.IfMatch;
 import com.nju.lawarg.common.PageRequest;
 import com.nju.lawarg.common.PageView;
@@ -125,14 +124,14 @@ public class TeachingService {
     private final TeachingRepository repository;
     private final RelationValidator validator;
     private final AnswerComparator comparator;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final PublishedDemoReader demos;
     private final GraphProjector graphs;
     private final ExpressionFormatter expressions;
 
     public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users, RoleQueryPort roles,
                            ScopeReadPort scopes, GuideService guides, TeachingRepository repository,
-                           RelationValidator validator, AnswerComparator comparator, ReceiptRepository receipts,
+                           RelationValidator validator, AnswerComparator comparator, OperationReceipts receipts,
                            PublishedDemoReader demos, GraphProjector graphs, ExpressionFormatter expressions) {
         this.auth = auth;
         this.users = users;
@@ -967,7 +966,7 @@ public class TeachingService {
         }
     }
 
-    private static void requireMatchingReceipt(String requestHash, ReceiptRepository.Receipt receipt) {
+    private static void requireMatchingReceipt(String requestHash, OperationReceipts.Receipt receipt) {
         if (!receipt.requestHash().equals(requestHash)) {
             throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他请求");
         }

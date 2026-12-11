@@ -58,6 +58,7 @@ class CourseFinalTaskContractIT extends AbstractFlowIT {
         assertThat(page(reader, "/api/v1/tasks?kind=DEMO").get("total")).isEqualTo(0);
         assertThat(page(reader, "/api/v1/tasks?stage=COMPLETED").get("total")).isEqualTo(0);
         assertThat(api().get(reader, "/api/v1/tasks?pageSize=101", Map.class).getStatusCode().value()).isEqualTo(422);
+        assertThat(api().get(reader, "/api/v1/tasks?page=invalid", Map.class).getStatusCode().value()).isEqualTo(422);
     }
 
     @Test

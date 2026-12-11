@@ -6,9 +6,8 @@ import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.Cand
 import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.HistoricalSubmission;
 import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.Member;
 import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository.Round;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
-import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
-import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
+import com.nju.lawarg.common.OperationReceipts;
+import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.AuditLog;
@@ -43,23 +42,21 @@ public class ComparisonRoundService {
 
     private final ComparisonRoundRepository rounds;
     private final AdjudicationRepository adjudication;
-    private final SnapshotRepository snapshots;
-    private final ValidityRepository validity;
+    private final AnnotationService annotations;
     private final AuthorizationPolicy auth;
     private final TaskContextPort tasks;
     private final TaskLockPort locks;
     private final TaskPointerPort pointers;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final AuditLog audit;
 
     public ComparisonRoundService(ComparisonRoundRepository rounds, AdjudicationRepository adjudication,
-                                  SnapshotRepository snapshots, ValidityRepository validity, AuthorizationPolicy auth,
+                                  AnnotationService annotations, AuthorizationPolicy auth,
                                   TaskContextPort tasks, TaskLockPort locks, TaskPointerPort pointers,
-                                  ReceiptRepository receipts, AuditLog audit) {
+                                  OperationReceipts receipts, AuditLog audit) {
         this.rounds = rounds;
         this.adjudication = adjudication;
-        this.snapshots = snapshots;
-        this.validity = validity;
+        this.annotations = annotations;
         this.auth = auth;
         this.tasks = tasks;
         this.locks = locks;
@@ -123,19 +120,19 @@ public class ComparisonRoundService {
             throw ApiException.conflict("UNCHANGED_COMPARISON_SOURCES", "所选来源与当前比较轮相同");
         }
         UUID baseFinal = task.currentFinalId();
-        if (baseFinal != null && !"VALID".equals(validity.current("ANNOTATION_SNAPSHOT", baseFinal))) {
+        if (baseFinal != null && !"VALID".equals(annotations.validityState("ANNOTATION_SNAPSHOT", baseFinal))) {
             baseFinal = null;
         }
         Round round = rounds.freeze(task, actor, baseFinal, snapshotIds.stream().map(eligible::get).toList());
         ArgumentPayload empty = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), List.of(), List.of(), List.of());
         adjudication.upsertDraft(taskId, task.activeSegId(), task.guideVersionId(), Json.write(empty), false, round.id());
         var newDraft = adjudication.draft(taskId).orElseThrow();
-        if (!"VALID".equals(validity.current("ADJUDICATION_DRAFT", newDraft.id()))) {
-            validity.append("ADJUDICATION_DRAFT", newDraft.id(), "VALID", null, round.id(), actor);
+        if (!"VALID".equals(annotations.validityState("ADJUDICATION_DRAFT", newDraft.id()))) {
+            annotations.recordValidity("ADJUDICATION_DRAFT", newDraft.id(), "VALID", null, round.id(), actor);
         }
         if (task.currentFinalId() != null) {
             if (baseFinal != null) {
-                validity.append("ANNOTATION_SNAPSHOT", baseFinal, "STALE", "COMPARISON_ROUND_REPLACED", round.id(), actor);
+                annotations.recordValidity("ANNOTATION_SNAPSHOT", baseFinal, "STALE", "COMPARISON_ROUND_REPLACED", round.id(), actor);
             }
             pointers.setFinalSnapshot(taskId, null);
         } else {
@@ -157,15 +154,15 @@ public class ComparisonRoundService {
         locks.lockTask(taskId);
         var access = auth.requireTaskRead(taskId);
         UUID actor = CurrentUserHolder.require().userId();
-        var source = snapshots.find(taskId, snapshotId)
+        var source = annotations.snapshotHeader(taskId, snapshotId)
                 .filter(s -> "PERSONAL".equals(s.sourceKind()) && (access.canAdjudicate()
                         || access.canWriteOwnAnnotation() && actor.equals(s.ownerId())))
                 .orElseThrow(() -> ApiException.notFound("提交不存在或不可访问"));
         if (reason == null || reason.isBlank()) {
             throw ApiException.invalid(ErrorCodes.MISSING_REASON, "撤回或判定来源失效必须说明理由");
         }
-        if ("VALID".equals(validity.current("ANNOTATION_SNAPSHOT", source.id()))) {
-            validity.append("ANNOTATION_SNAPSHOT", source.id(), "STALE",
+        if ("VALID".equals(annotations.validityState("ANNOTATION_SNAPSHOT", source.id()))) {
+            annotations.recordValidity("ANNOTATION_SNAPSHOT", source.id(), "STALE",
                     access.canAdjudicate() && !actor.equals(source.ownerId()) ? "SOURCE_INVALIDATED" : "SOURCE_WITHDRAWN",
                     null, actor);
             audit.record(actor, "COMPARISON_SOURCE_WITHDRAWN", "ANNOTATION_SNAPSHOT", source.id(), null,

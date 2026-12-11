@@ -133,8 +133,10 @@ class TransactionCorrectnessIT extends SupportFlows {
                 Map.of("reason", "old graph", "expectedRevision", reviewed, "expectedSegVersionId", f.segVersionId()), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(409);
         assertThat(response.getBody().get("latestRevision")).isEqualTo((int) latest);
-        var missing = decide(session, f.taskId(), Map.of("action", "CONFIRM_GRAPH", "reason", "missing revision"));
-        assertThat(missing.getStatusCode().is4xxClientError()).isTrue();
+        var missing = api().postWrite(session, "/api/v1/tasks/" + f.taskId() + "/decisions",
+                Map.of("action", "CONFIRM_GRAPH", "reason", "missing revision", "segVersionId", f.segVersionId()),
+                null, Map.class);
+        assertThat(missing.getStatusCode().value()).isEqualTo(428);
         var after = adjudicationDraft(session, f.taskId());
         assertThat(after.get("graphConfirmed")).isEqualTo(false);
         assertThat(revision(after)).isEqualTo(latest);
@@ -159,7 +161,14 @@ class TransactionCorrectnessIT extends SupportFlows {
                 () -> decide(session, f.taskId(), Map.of("action", "RELABEL", "targetKind", "ELEMENT",
                         "targetKey", f.segmentIds().get(0), "newValue", Map.of("labelCode", "GF"),
                         "reason", "edit", "expectedRevision", expected)));
-        assertThat(replies.stream().map(r -> r.getStatusCode().value()).toList()).containsExactlyInAnyOrder(200, 409);
+        int graphStatus = replies.get(0).getStatusCode().value();
+        int decisionStatus = replies.get(1).getStatusCode().value();
+        if (graphStatus == 200) {
+            assertThat(decisionStatus).isEqualTo(412);
+        } else {
+            assertThat(graphStatus).isEqualTo(409);
+            assertThat(decisionStatus).isEqualTo(200);
+        }
         assertThat(revision(adjudicationDraft(session, f.taskId()))).isEqualTo(expected + 1);
     }
 

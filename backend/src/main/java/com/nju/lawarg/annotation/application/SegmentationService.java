@@ -7,14 +7,13 @@ import com.nju.lawarg.annotation.domain.MetricRecord;
 import com.nju.lawarg.annotation.domain.Segment;
 import com.nju.lawarg.annotation.domain.SegmentationVersion;
 import com.nju.lawarg.annotation.infrastructure.MetricRepository;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.annotation.infrastructure.SegmentationRepository;
 import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
-import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.PageRequest;
 import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.common.port.ScopeReadPort;
@@ -87,21 +86,20 @@ public class SegmentationService {
     private final SegmentationRepository segmentation;
     private final MetricRepository metrics;
     private final ValidityRepository validity;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final com.nju.lawarg.common.port.UserDirectoryPort users;
     private final com.nju.lawarg.common.port.TaskPointerPort taskPointers;
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
     private final com.nju.lawarg.common.AuditLog auditLog;
-    private final OperationReceipts operations;
 
     public SegmentationService(AuthorizationPolicy auth, TaskContextPort taskContext, ScopeReadPort scopes,
                                TaskMemberPort taskMembers,
                                SegmentationRepository segmentation, MetricRepository metrics,
-                               ValidityRepository validity, ReceiptRepository receipts,
+                               ValidityRepository validity, OperationReceipts receipts,
                                com.nju.lawarg.common.port.UserDirectoryPort users,
                                com.nju.lawarg.common.port.TaskPointerPort taskPointers,
                                com.nju.lawarg.common.port.TaskLockPort taskLocks,
-                               com.nju.lawarg.common.AuditLog auditLog, OperationReceipts operations) {
+                               com.nju.lawarg.common.AuditLog auditLog) {
         this.auth = auth;
         this.taskContext = taskContext;
         this.scopes = scopes;
@@ -114,7 +112,6 @@ public class SegmentationService {
         this.taskPointers = taskPointers;
         this.taskLocks = taskLocks;
         this.auditLog = auditLog;
-        this.operations = operations;
     }
 
     // ------------------------------------------------------------ 个人提案
@@ -191,7 +188,7 @@ public class SegmentationService {
         auth.requireTaskAnnotator(taskId);
         var key = new OperationReceipts.Key(user.userId(), "PROPOSAL_SUBMIT", taskId, operationId);
         String requestHash = OperationReceipts.requestHash(revision);
-        var replay = operations.replay(key, requestHash, ProposalSubmission.class);
+        var replay = receipts.replay(key, requestHash, ProposalSubmission.class);
         if (replay.isPresent()) return replay.get();
         var previous = receipts.find(user.userId(), "TASK", taskId, operationId);
         if (!previous.isEmpty()) {
@@ -214,7 +211,7 @@ public class SegmentationService {
                 CodePoints.length(ctx.reasonText()));
         segmentation.markSubmitted(proposal.id());
         var result = new ProposalSubmission(proposal.id(), "SUBMITTED", revision + 1);
-        operations.save(key, requestHash, proposal.id(), "SEGMENTATION_PROPOSAL", result);
+        receipts.save(key, requestHash, proposal.id(), "SEGMENTATION_PROPOSAL", result);
         return result;
     }
 
@@ -237,7 +234,7 @@ public class SegmentationService {
                 .orElseThrow(() -> ApiException.notFound("已提交提案不存在"));
         var key = new OperationReceipts.Key(actor.userId(), "PROPOSAL_RETURN", proposalId, operation);
         var hash = OperationReceipts.requestHash(List.of(expected, note.strip()));
-        var replay = operations.replay(key, hash, SegmentationRepository.ProposalFeedback.class);
+        var replay = receipts.replay(key, hash, SegmentationRepository.ProposalFeedback.class);
         if (replay.isPresent()) return replay.get();
         if (source.revision() != expected) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "提案修订号已变化", source.revision());
@@ -246,7 +243,7 @@ public class SegmentationService {
             throw ApiException.conflict("PROPOSAL_ALREADY_RETURNED", "该提案已有退修记录");
         }
         var feedback = segmentation.addFeedback(taskId, proposalId, actor.userId(), note.strip());
-        operations.save(key, hash, proposalId, "PROPOSAL_FEEDBACK", feedback);
+        receipts.save(key, hash, proposalId, "PROPOSAL_FEEDBACK", feedback);
         return feedback;
     }
 
@@ -258,7 +255,7 @@ public class SegmentationService {
         auth.requireTaskAnnotator(taskId);
         var key = new OperationReceipts.Key(actor.userId(), "PROPOSAL_REVISE", taskId, operation);
         var hash = OperationReceipts.requestHash(expected);
-        var replay = operations.replay(key, hash, ProposalView.class);
+        var replay = receipts.replay(key, hash, ProposalView.class);
         if (replay.isPresent()) return replay.get();
         var source = segmentation.findProposal(taskId, actor.userId())
                 .orElseThrow(() -> ApiException.notFound("已提交提案不存在"));
@@ -270,7 +267,7 @@ public class SegmentationService {
         }
         UUID draftId = segmentation.reviseProposal(source);
         var view = getOwnProposal(taskId);
-        operations.save(key, hash, draftId, "SEGMENTATION_PROPOSAL", view);
+        receipts.save(key, hash, draftId, "SEGMENTATION_PROPOSAL", view);
         return view;
     }
 

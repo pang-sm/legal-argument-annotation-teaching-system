@@ -3,7 +3,6 @@ package com.nju.lawarg.bootstrap;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.port.FileStore;
-import com.nju.lawarg.identity.infrastructure.AccountRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;

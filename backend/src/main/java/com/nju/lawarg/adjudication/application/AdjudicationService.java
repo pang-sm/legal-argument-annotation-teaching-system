@@ -14,9 +14,7 @@ import com.nju.lawarg.adjudication.application.AdjudicationDraftView.RelationTar
 import com.nju.lawarg.adjudication.application.AdjudicationDraftView.BaseFinalRoot;
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.annotation.application.SegmentationService;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
-import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
-import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.argument.application.DifferenceEngine;
 import com.nju.lawarg.argument.application.ExpressionFormatter;
 import com.nju.lawarg.argument.application.RelationValidator;
@@ -81,26 +79,23 @@ public class AdjudicationService implements ReviewProgressPort {
     private final GuideService guides;
     private final SegmentationService segmentation;
     private final AnnotationService annotations;
-    private final SnapshotRepository snapshots;
     private final AdjudicationRepository repository;
-    private final ValidityRepository validity;
     private final RelationValidator validator;
     private final ExpressionFormatter formatter;
     private final GraphProjector projector;
     private final DifferenceEngine differenceEngine;
     private final UserDirectoryPort users;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
     private final com.nju.lawarg.common.AuditLog auditLog;
 
     public AdjudicationService(AuthorizationPolicy auth, TaskContextPort taskContext, ComparisonRoundRepository rounds,
                                TaskPointerPort taskPointers, GuideService guides,
                                SegmentationService segmentation, AnnotationService annotations,
-                               SnapshotRepository snapshots, AdjudicationRepository repository,
-                               ValidityRepository validity, RelationValidator validator,
+                               AdjudicationRepository repository, RelationValidator validator,
                                ExpressionFormatter formatter, GraphProjector projector,
                                DifferenceEngine differenceEngine, UserDirectoryPort users,
-                               ReceiptRepository receipts,
+                               OperationReceipts receipts,
                                com.nju.lawarg.common.port.TaskLockPort taskLocks,
                                com.nju.lawarg.common.AuditLog auditLog, AdjudicationMaterializer materializer) {
         this.materializer = materializer;
@@ -111,9 +106,7 @@ public class AdjudicationService implements ReviewProgressPort {
         this.guides = guides;
         this.segmentation = segmentation;
         this.annotations = annotations;
-        this.snapshots = snapshots;
         this.repository = repository;
-        this.validity = validity;
         this.validator = validator;
         this.formatter = formatter;
         this.projector = projector;
@@ -146,14 +139,14 @@ public class AdjudicationService implements ReviewProgressPort {
                 if (round != null) {
                     comparisonRoundId = round.id();
                     var members = requireValidRound(ctx, round);
-                    members.forEach(member -> views.add(snapshots.load(taskId, member.snapshotId())));
+                    members.forEach(member -> views.add(annotations.load(taskId, member.snapshotId())));
                 }
             } else {
                 views.addAll(annotations.personalSnapshots(taskId, ctx.activeSegId()));
             }
         } else {
             for (UUID id : new LinkedHashSet<>(snapshotIds)) {
-                SnapshotReadPort.SnapshotView view = snapshots.load(taskId, id);
+                SnapshotReadPort.SnapshotView view = annotations.load(taskId, id);
                 if (!"PERSONAL".equals(view.sourceKind()) && !isDemoPreparation(ctx, view)) {
                     throw ApiException.unprocessable(ErrorCodes.NOT_A_SUBMISSION, "只能比较个人独立提交");
                 }
@@ -173,7 +166,7 @@ public class AdjudicationService implements ReviewProgressPort {
                 var a = views.get(i);
                 var b = views.get(j);
                 var report = differenceEngine.compare(a, b,
-                        snapshots.segmentEnds(a.segVersionId()), snapshots.segmentEnds(b.segVersionId()));
+                        annotations.boundaryEnds(a.segVersionId()), annotations.boundaryEnds(b.segVersionId()));
                 diffs.add(new PairDiff(a.snapshotId().toString(), b.snapshotId().toString(), report));
             }
         }
@@ -182,27 +175,33 @@ public class AdjudicationService implements ReviewProgressPort {
 
     // ------------------------------------------------------------ 裁定草稿
 
+    public record DraftRead(AdjudicationDraftView workspace, boolean initialized, UUID guideVersionId,
+                            long taskRevision) {}
+
     @Transactional
-    public AdjudicationDraftView getDraft(UUID taskId) {
+    public DraftRead getDraft(UUID taskId) {
         requireAdjudicator(taskId);
         // The response's graph, context and revision must describe one reviewed state.
         taskLocks.lockTask(taskId);
         auth.requireTaskAdjudicator(taskId);
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.activeSegId() == null) {
-            throw ApiException.conflict(ErrorCodes.NO_UNIFIED_SEGMENTATION, "任务尚未确认统一切割");
+            return new DraftRead(null, false, ctx.guideVersionId(), ctx.revision());
         }
+        boolean initialized = repository.draft(taskId).isPresent();
         Round round = rounds.current(taskId);
         boolean blocked = round != null && rounds.members(round.id()).stream().anyMatch(member -> !member.valid());
         try {
             var materialized = blocked || (ComparisonRoundService.formal(ctx) && round == null)
                     ? materializer.empty() : materializer.materialize(taskId, ctx, roundId(round));
-            return view(taskId, ctx, round, blocked, materialized);
+            return new DraftRead(view(taskId, ctx, round, blocked, materialized), initialized,
+                    ctx.guideVersionId(), ctx.revision());
         } catch (ApiException ex) {
             if (!"COMPARISON_BASE_SOURCE_INVALID".equals(ex.code())) {
                 throw ex;
             }
-            return view(taskId, ctx, round, true, materializer.empty());
+            return new DraftRead(view(taskId, ctx, round, true, materializer.empty()), initialized,
+                    ctx.guideVersionId(), ctx.revision());
         }
     }
 
@@ -242,7 +241,7 @@ public class AdjudicationService implements ReviewProgressPort {
         }
         String action = input.action() == null ? "" : input.action().toUpperCase(java.util.Locale.ROOT);
         if (Set.of("ADOPT", "EXCLUDE", "KEEP_CURRENT").contains(action)
-                && input.sourceSnapshotId() != null && snapshots.find(taskId, input.sourceSnapshotId()).isEmpty()) {
+                && input.sourceSnapshotId() != null && annotations.snapshotHeader(taskId, input.sourceSnapshotId()).isEmpty()) {
             throw ApiException.notFound("提交不存在或不可访问");
         }
         Round round = rounds.current(taskId);
@@ -286,7 +285,7 @@ public class AdjudicationService implements ReviewProgressPort {
                     throw ApiException.conflict("NO_COMPARISON_ROUND", "明确不采纳须基于已冻结的比较轮");
                 }
 
-                SnapshotReadPort.SnapshotView source = snapshots.load(taskId, requestedSource);
+                SnapshotReadPort.SnapshotView source = annotations.load(taskId, requestedSource);
                 String expectedKind = keep ? "FINAL" : "PERSONAL";
                 if (!expectedKind.equals(source.sourceKind()) && (keep || !isDemoPreparation(ctx, source))) {
                     throw ApiException.unprocessable(ErrorCodes.NOT_A_SUBMISSION, "裁定来源类型不符合本次操作");
@@ -391,7 +390,7 @@ public class AdjudicationService implements ReviewProgressPort {
         // 结构变更使原最终成果退出当前有效状态，但保留其正文与来源
         UUID activeResult = currentPreparedResult(ctx);
         if (activeResult != null && !"CONFIRM_GRAPH".equals(action)) {
-            validity.append("ANNOTATION_SNAPSHOT", activeResult, "STALE",
+            annotations.recordValidity("ANNOTATION_SNAPSHOT", activeResult, "STALE",
                     "ADJUDICATION_CHANGED", decisionId, actor.userId());
             if ("DEMO".equals(ctx.kind())) {
                 taskPointers.setDemoPreparation(taskId, null, null);
@@ -608,14 +607,11 @@ public class AdjudicationService implements ReviewProgressPort {
         UUID finalId = UUID.randomUUID();
         String contentHash = Hashes.sha256(m.payloadJson());
         boolean demo = "DEMO".equals(ctx.kind());
-        snapshots.insertSnapshot(finalId, taskId, null, demo ? "DEMO" : "FINAL", ctx.activeSegId(),
-                ctx.guideVersionId(), contentHash, null);
         List<SnapshotReadPort.ElementItem> elements = new ArrayList<>();
         for (var e : m.payload().elements()) {
             elements.add(new SnapshotReadPort.ElementItem(e.segmentId(), e.labelCode(), e.propositionText()));
         }
-        snapshots.insertNormalized(finalId, ctx.activeSegId(), ctx.guideVersionId(),
-                elements, validation.normalized());
+        annotations.persistAdjudicatedSnapshot(finalId, ctx, contentHash, elements, validation.normalized());
         if (round != null) {
             rounds.bindFinal(ctx, finalId, round.id());
         }
@@ -625,10 +621,10 @@ public class AdjudicationService implements ReviewProgressPort {
         UUID previous = currentPreparedResult(ctx);
         repository.recordFinalization(taskId, finalId, actor.userId(), ctx.activeSegId(), previous, roundId(round));
         if (previous != null) {
-            validity.append("ANNOTATION_SNAPSHOT", previous, "SUPERSEDED",
+            annotations.recordValidity("ANNOTATION_SNAPSHOT", previous, "SUPERSEDED",
                     demo ? "DEMO_REPLACED" : "FINAL_REPLACED", finalId, actor.userId());
         }
-        validity.append("ANNOTATION_SNAPSHOT", finalId, "VALID", null, null, actor.userId());
+        annotations.recordValidity("ANNOTATION_SNAPSHOT", finalId, "VALID", null, null, actor.userId());
         auditLog.record(actor.userId(), demo ? "DEMO_PREPARED" : "FINAL_SNAPSHOT_CREATED", "ANNOTATION_SNAPSHOT", finalId,
                 operationId, java.util.Map.of("decisions", m.decisionIds().size()));
         if (demo) {
@@ -656,8 +652,8 @@ public class AdjudicationService implements ReviewProgressPort {
     }
 
     private FinalizeResult replayLegacyFinal(UUID taskId, long revision, boolean graphConfirmed,
-                                              ReceiptRepository.Receipt receipt) {
-        var source = snapshots.find(taskId, receipt.resultId()).orElse(null);
+                                              OperationReceipts.Receipt receipt) {
+        var source = annotations.snapshotHeader(taskId, receipt.resultId()).orElse(null);
         var draft = repository.draft(taskId).orElse(null);
         var context = taskContext.context(taskId);
         if (graphConfirmed && source != null && "FINAL".equals(source.sourceKind())
@@ -680,7 +676,7 @@ public class AdjudicationService implements ReviewProgressPort {
 
     @Override
     public boolean finalExists(UUID taskId) {
-        return snapshots.existsFinal(taskId);
+        return annotations.hasFinalSnapshot(taskId);
     }
 
     // ------------------------------------------------------------ 视图
@@ -709,7 +705,7 @@ public class AdjudicationService implements ReviewProgressPort {
         List<Member> members = round == null ? List.of() : rounds.members(round.id());
         var memberBySnapshot = members.stream().collect(java.util.stream.Collectors.toMap(Member::snapshotId, member -> member));
         var sourceViews = ComparisonRoundService.formal(ctx)
-                ? members.stream().map(member -> snapshots.load(taskId, member.snapshotId())).toList()
+                ? members.stream().map(member -> annotations.load(taskId, member.snapshotId())).toList()
                 : annotations.personalSnapshots(taskId, ctx.activeSegId());
         List<AdjudicationDraftView.SubmissionColumn> submissions = new ArrayList<>();
         for (var s : sourceViews) {
@@ -749,11 +745,11 @@ public class AdjudicationService implements ReviewProgressPort {
         }
 
         var draft = repository.draft(taskId).orElse(null);
-        String draftValidity = blocked ? "STALE" : draft == null ? "VALID" : validity.current("ADJUDICATION_DRAFT", draft.id());
+        String draftValidity = blocked ? "STALE" : draft == null ? "VALID" : annotations.validityState("ADJUDICATION_DRAFT", draft.id());
         List<BaseFinalRoot> baseFinalRoots = List.of();
         if (round != null && round.baseFinalSnapshotId() != null && !blocked
                 && !rounds.hasInvalidFinalDependencies(round.baseFinalSnapshotId())) {
-            var base = snapshots.load(taskId, round.baseFinalSnapshotId());
+            var base = annotations.load(taskId, round.baseFinalSnapshotId());
             var keys = RelationKeys.of(base);
             var baseExpressions = expressionsOf(base, labeler, ordinalBySegment::get, guide);
             var roots = new ArrayList<BaseFinalRoot>();
@@ -821,7 +817,7 @@ public class AdjudicationService implements ReviewProgressPort {
         Map<String, List<RelationSource>> targets = new LinkedHashMap<>();
         Set<String> invalid = new HashSet<>();
         for (Member member : members) {
-            var snapshot = snapshots.load(taskId, member.snapshotId());
+            var snapshot = annotations.load(taskId, member.snapshotId());
             var keys = RelationKeys.of(snapshot);
             for (String root : snapshot.roots()) {
                 String target = canonicalRoot(snapshot, keys, root);

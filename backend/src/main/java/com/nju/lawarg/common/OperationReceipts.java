@@ -4,6 +4,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -44,16 +45,24 @@ public class OperationReceipts {
                 Integer.class, scope);
     }
 
-    public record Receipt(String requestHash, String responseBody) {}
+    public record Receipt(UUID resultId, String resultKind, String requestHash, String responseBody) {}
 
     public Optional<Receipt> find(Key key) {
+        return find(key.actorId(), key.scopeKind(), key.scopeId(), key.operationId()).stream().findFirst();
+    }
+
+    public void lock(UUID actorId, String scopeKind, UUID scopeId, UUID operationId) {
+        lock(actorId + ":" + scopeKind + ":" + scopeId + ":" + operationId);
+    }
+
+    public List<Receipt> find(UUID actorId, String scopeKind, UUID scopeId, UUID operationId) {
         return jdbc.query("""
-                select request_hash, response_body::text
+                select result_id, result_kind, request_hash, response_body::text
                 from operation_receipt
                 where actor_id = ? and scope_kind = ? and scope_id = ? and operation_id = ?
                 """,
-                (rs, row) -> new Receipt(rs.getString(1), rs.getString(2)),
-                key.actorId(), key.scopeKind(), key.scopeId(), key.operationId()).stream().findFirst();
+                (rs, row) -> new Receipt(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4)),
+                actorId, scopeKind, scopeId, operationId);
     }
 
     public <T> Optional<T> replay(Key key, String requestHash, Class<T> responseType) {
@@ -64,12 +73,22 @@ public class OperationReceipts {
     }
 
     public void save(Key key, String requestHash, UUID resultId, String resultKind, Object response) {
+        insert(key.actorId(), key.scopeKind(), key.scopeId(), key.operationId(), requestHash, resultId, resultKind,
+                Json.write(response));
+    }
+
+    public void insert(UUID actorId, String scopeKind, UUID scopeId, UUID operationId,
+                       String requestHash, UUID resultId, String resultKind) {
+        insert(actorId, scopeKind, scopeId, operationId, requestHash, resultId, resultKind, null);
+    }
+
+    public void insert(UUID actorId, String scopeKind, UUID scopeId, UUID operationId,
+                       String requestHash, UUID resultId, String resultKind, String response) {
         jdbc.update("""
                 insert into operation_receipt
                     (id, actor_id, scope_kind, scope_id, operation_id, request_hash, result_id, result_kind, response_body)
                 values (?, ?, ?, ?, ?, ?, ?, ?, cast(? as jsonb))
-                """, UUID.randomUUID(), key.actorId(), key.scopeKind(), key.scopeId(), key.operationId(),
-                requestHash, resultId, resultKind, Json.write(response));
+                """, UUID.randomUUID(), actorId, scopeKind, scopeId, operationId, requestHash, resultId, resultKind, response);
     }
 
     public static void requireMatchingHash(String stored, String received) {

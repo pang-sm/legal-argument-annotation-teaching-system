@@ -116,9 +116,11 @@ abstract class SupportFlows extends AbstractFlowIT {
         Map<String, Object> request = new java.util.LinkedHashMap<>(body);
         var current = adjudicationDraft(adjudicator, taskId);
         request.putIfAbsent("expectedSegVersionId", current.get("segVersionId"));
-        long revision = request.get("expectedRevision") instanceof Number provided
+        long revision = request.remove("expectedRevision") instanceof Number provided
                 ? provided.longValue() : revision(current);
-        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, revision, Map.class);
+        Object providedKey = request.remove("operationId");
+        UUID operation = providedKey == null ? UUID.randomUUID() : UUID.fromString(providedKey.toString());
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, revision, operation, Map.class);
     }
 
     @SuppressWarnings("unchecked")

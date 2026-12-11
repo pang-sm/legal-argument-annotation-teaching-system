@@ -13,7 +13,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DatabaseIntegrityIT extends SupportFlows {
     @ParameterizedTest
     @ValueSource(strings = {"draft-seg", "snapshot-seg", "seg-scope", "active-proposal", "personal-final",
-            "export-task", "decision-previous", "final-mapping", "formal-double-role", "frozen-document", "frozen-validity"})
+            "export-task", "decision-previous", "final-mapping", "formal-double-role", "frozen-document", "frozen-validity",
+            "receipt-result", "receipt-kind", "audit-resource", "audit-owner"})
     void databaseRejectsInvalidReferencesAndFrozenMutation(String mutation) {
         World world = world("db-guard");
         UUID a = UUID.fromString(createFormalTask(world, "A").get("id").toString());
@@ -47,6 +48,18 @@ class DatabaseIntegrityIT extends SupportFlows {
             }
             case "formal-double-role" -> () -> jdbc.update("insert into task_member(id,task_id,user_id,member_kind) values(?,?,?,'ANNOTATOR')",
                     UUID.randomUUID(), a, world.adjudicatorId());
+            case "receipt-result", "receipt-kind" -> () -> jdbc.update("""
+                    insert into operation_receipt
+                        (id, actor_id, scope_kind, scope_id, operation_id, request_hash, result_id, result_kind)
+                    values (?, ?, 'TASK', ?, ?, ?, ?, ?)
+                    """, UUID.randomUUID(), world.annotatorAId(), a, UUID.randomUUID(), Hashes.sha256("guard"),
+                    mutation.equals("receipt-result") ? snapB : snapA,
+                    mutation.equals("receipt-result") ? "ANNOTATION_SNAPSHOT" : "NOT_A_RESOURCE");
+            case "audit-resource", "audit-owner" -> () -> jdbc.update("""
+                    insert into audit_event (id, actor_id, action, resource_kind, resource_id, summary)
+                    values (?, ?, 'ANNOTATION_SUBMITTED', 'ANNOTATION_SNAPSHOT', ?, jsonb_build_object('taskId', ?::text))
+                    """, UUID.randomUUID(), world.annotatorAId(),
+                    mutation.equals("audit-owner") ? snapB : UUID.randomUUID(), a);
             case "frozen-document" -> () -> jdbc.update("update document_revision set frozen_text='篡改原文' where id=(select document_revision_id from reason_scope where id=?)", world.scopeId());
             case "frozen-validity" -> {
                 UUID event = UUID.randomUUID();

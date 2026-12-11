@@ -71,7 +71,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleOther(Exception ex, HttpServletRequest request) {
         String requestId = requestId(request);
         if (ex instanceof org.springframework.web.method.annotation.MethodArgumentTypeMismatchException mismatch) {
-            boolean query = mismatch.getParameter().hasParameterAnnotation(org.springframework.web.bind.annotation.RequestParam.class);
+            boolean query = mismatch.getParameter() != null
+                    && mismatch.getParameter().hasParameterAnnotation(org.springframework.web.bind.annotation.RequestParam.class);
             var status = query ? HttpStatus.UNPROCESSABLE_ENTITY : HttpStatus.BAD_REQUEST;
             return ResponseEntity.status(status).body(body(ErrorCodes.INVALID_ARGUMENT, "请求参数格式非法",
                     requestId, List.of(Map.of("path", mismatch.getName())), null));

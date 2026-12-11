@@ -10,7 +10,7 @@ FROM eclipse-temurin:21-jre
 
 # 健康检查需要 curl；安装后清理 apt 缓存以减小镜像
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+    && apt-get install -y --no-install-recommends curl libc6 libc-bin libc-gconv-modules-extra locales \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 1001 lawarg \

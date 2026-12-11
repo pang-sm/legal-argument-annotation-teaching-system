@@ -43,9 +43,15 @@ export function sliceCp(text: string, startCp: number, endCp: number): string {
 /** 列出字符串中指定标点的码点位置，用于切割候选点 */
 export function punctuationPositions(text: string, chars: string): number[] {
   const positions: number[] = []
+  const closingQuotes: Record<string, string> = { '“': '”', '‘': '’', '「': '」', '『': '』', '"': '"' }
+  const openQuotes: string[] = []
   let cp = 0
   for (const ch of text) {
-    if (chars.includes(ch)) {
+    if (ch === openQuotes.at(-1)) {
+      openQuotes.pop()
+    } else if (closingQuotes[ch]) {
+      openQuotes.push(closingQuotes[ch])
+    } else if (openQuotes.length === 0 && chars.includes(ch)) {
       positions.push(cp + 1)
     }
     cp++

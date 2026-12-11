@@ -83,9 +83,8 @@ def teaching(browser, base, teacher, actors, existing_activity_id):
     owner = actors['adjudicator']
     source = owner.get('/activities/' + existing_activity_id)
     activity = owner.post('/activities', {
-        'name': 'Answer history browser fixture', 'scopeId': source['scopeId'], 'guideVersionId': source['guideVersionId'],
-        'segments': [{'key': 'S1', 'startCp': 0, 'endCp': source['segments'][-1]['endCp']}],
-        'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,))
+        'name': 'Answer history browser fixture', 'demoSnapshotId': source['demoFinalSnapshotId'],
+        'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,), operation=uuid4())
     activity_id = activity['id']
     path = '/activities/' + activity_id
     def publish(label):
@@ -121,6 +120,12 @@ def teaching(browser, base, teacher, actors, existing_activity_id):
     expect(table.get_by_role('cell', name='v2', exact=True)).to_be_visible()
     table.locator('summary').last.click()
     expect(table.get_by_text('标准：', exact=False).last).to_be_visible()
+    table.get_by_label('关联到教学笔记').last.check()
+    teacher.get_by_label('教学笔记内容').fill('合成验收笔记')
+    with teacher.expect_response(lambda r: r.url.endswith('/notes') and r.request.method == 'POST') as sent:
+        teacher.get_by_role('button', name='记录', exact=True).click()
+    assert sent.value.status == 201, sent.value.text()
+    expect(teacher.get_by_text('合成验收笔记', exact=False)).to_contain_text('关联反馈')
 
 
 def archive(page, actor, result):

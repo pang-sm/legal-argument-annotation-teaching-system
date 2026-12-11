@@ -124,12 +124,19 @@ public class ExportService {
             return o == null ? "?" : "P" + o;
         };
         GraphView graph = projector.project(validation.normalized(), labeler, ordinals::get);
-        List<String> expressions = formatter.formatRoots(validation.normalized(), labeler);
+        List<String> expressions = formatter.formatRoots(validation.normalized(), labeler, ordinals::get);
 
         boolean current = snapshot.segVersionId().equals(ctx.activeSegId()) &&
                 (!"FINAL".equals(snapshot.sourceKind()) || snapshot.snapshotId().equals(ctx.currentFinalId()));
         boolean valid = validation.ok() && snapshot.valid() && current;
         ObjectNode json = buildJson(ctx, snapshot, guide, segments, expressions, user, validation, valid);
+        var identities = com.nju.lawarg.argument.domain.IdentityGroup.representatives(validation.normalized(), ordinals::get);
+        if (!identities.segments().isEmpty()) {
+            json.set("identityRepresentatives", Json.mapper().valueToTree(identities.segments()));
+            json.set("identityRelationRepresentatives", Json.mapper().valueToTree(identities.relations()));
+        }
+        var roles = com.nju.lawarg.argument.application.PropositionRoles.derive(validation.normalized(), ordinals::get);
+        if (!roles.isEmpty()) json.set("propositionRoles", Json.mapper().valueToTree(roles));
         Map<String, String> svgMetadata = new LinkedHashMap<>(Map.of(
                 "snapshotId", snapshot.snapshotId().toString(),
                 "guideVersionId", snapshot.guideVersionId().toString(),

@@ -9,6 +9,7 @@ import com.nju.lawarg.guide.domain.GuideEntry;
 import com.nju.lawarg.guide.domain.GuideRuleSet;
 import com.nju.lawarg.guide.domain.GuideVersion;
 import com.nju.lawarg.guide.domain.LabelDefinition;
+import com.nju.lawarg.argument.domain.RelationKind;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -58,6 +59,31 @@ class GraphProjectorTest {
     private final GraphProjector projector = new GraphProjector();
     private final GuideRuleSet guide = guide();
     private final Map<String, String> labels = Map.of(P1, "SF", P2, "SM", P3, "GM-L", P4, "GM-L", P5, "SM");
+
+    @Test
+    void identityRepresentativesAndSupportRolesShareTheSamePropositions() {
+        var identity = new NormalizedRelations.NormalizedNode("i", RelationKind.I,
+                List.of(new NormalizedRelations.SegmentArg("P1"), new NormalizedRelations.SegmentArg("P2")), "");
+        var first = new NormalizedRelations.NormalizedNode("s1", RelationKind.S,
+                List.of(new NormalizedRelations.SegmentArg("P1"), new NormalizedRelations.SegmentArg("P3")), "");
+        var second = new NormalizedRelations.NormalizedNode("s2", RelationKind.S,
+                List.of(new NormalizedRelations.SegmentArg("P3"), new NormalizedRelations.SegmentArg("P4")), "");
+        var relations = new NormalizedRelations(List.of(identity, first, second), List.of("i", "s1", "s2"), Map.of());
+        java.util.function.Function<String, Integer> ordinal = id -> Integer.parseInt(id.substring(1));
+
+        assertThat(new com.nju.lawarg.argument.application.ExpressionFormatter()
+                .formatRoots(relations, id -> id, ordinal)).containsExactly("I(P1, P2)", "S(P2, P3)", "S(P3, P4)");
+        assertThat(com.nju.lawarg.argument.application.PropositionRoles.derive(relations, ordinal))
+                .containsExactlyInAnyOrderEntriesOf(Map.of("P2", "PREMISE", "P3", "INTERMEDIATE_CONCLUSION",
+                        "P4", "CONCLUSION"));
+        var third = new NormalizedRelations.NormalizedNode("s3", RelationKind.S,
+                List.of(new NormalizedRelations.SegmentArg("P4"), new NormalizedRelations.NodeArg("i")), "");
+        var byReference = new NormalizedRelations(List.of(identity, third), List.of("i", "s3"), Map.of());
+        assertThat(new com.nju.lawarg.argument.application.ExpressionFormatter()
+                .formatRoots(byReference, id -> id, ordinal)).containsExactly("I(P1, P2)", "S(P4, P2)");
+        assertThat(com.nju.lawarg.argument.application.PropositionRoles.derive(byReference, ordinal))
+                .containsExactlyInAnyOrderEntriesOf(Map.of("P4", "PREMISE", "P2", "CONCLUSION"));
+    }
 
     @Test
     void identityDisplaysMembersInOneRectangleAndUsesLargestOrdinalAsRepresentative() {

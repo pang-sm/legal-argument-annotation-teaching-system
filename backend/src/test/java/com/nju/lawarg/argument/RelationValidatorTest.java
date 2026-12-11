@@ -41,6 +41,31 @@ class RelationValidatorTest {
                 .extracting(ValidationResult.Issue::code).contains("DUPLICATE_CANONICAL");
     }
 
+    @Test
+    void matchingWarnsWhenACombinationContainsGeneralJudgments() {
+        String general = id(), individual = id(), target = id(), joint = id(), match = id();
+        var payload = new ArgumentPayload("1.0", List.of(), List.of(
+                new ArgumentPayload.RelationNodeInput(joint, "J", List.of(seg(general), seg(individual))),
+                new ArgumentPayload.RelationNodeInput(match, "M", List.of(rel(joint), seg(target)))), List.of(match));
+        var result = validate(payload, Map.of(general, "GF", individual, "SF", target, "GM-L"));
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.warnings()).extracting(ValidationResult.Issue::code).contains("MATCH_SOURCE_NOT_INDIVIDUAL");
+    }
+
+    @Test
+    void malformedMatchArgumentsKeepStructuralDiagnostics() {
+        String joint = id(), match = id();
+        var missingChild = new ArgumentPayload.RelationNodeInput(match, "M",
+                java.util.Arrays.asList(rel(id()), null));
+        var emptyJoint = new ArgumentPayload.RelationNodeInput(joint, "J", null);
+        var invalidJoint = new ArgumentPayload.RelationNodeInput(id(), "M",
+                java.util.Arrays.asList(rel(joint), null));
+        var payload = new ArgumentPayload("1.0", List.of(), List.of(missingChild, emptyJoint, invalidJoint),
+                List.of(match, invalidJoint.id()));
+        assertThat(validate(payload, Map.of()).errors()).extracting(ValidationResult.Issue::code)
+                .contains("EMPTY_ARG", "UNKNOWN_RELATION_REF", "INVALID_ARG_COUNT");
+    }
+
     private final RelationValidator validator = new RelationValidator(500, 30);
     private final GuideRuleSet guide = guide();
 

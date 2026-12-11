@@ -60,6 +60,15 @@ public class GuideService {
         return rulesFor(version);
     }
 
+    /** Public guide queries retain published history while keeping unapproved drafts private. */
+    public GuideRuleSet readRuleSet(UUID versionId, boolean canReadDraft) {
+        GuideVersion version = getVersion(versionId);
+        if (!canReadDraft && "DRAFT".equals(version.state())) {
+            throw ApiException.notFound("指南版本不存在或不可访问");
+        }
+        return rulesFor(version);
+    }
+
     private GuideRuleSet rulesFor(GuideVersion version) {
         return new GuideRuleSet(version, repository.entries(version.id()), repository.labels(version.id()));
     }

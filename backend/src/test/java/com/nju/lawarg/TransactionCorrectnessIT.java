@@ -27,8 +27,15 @@ class TransactionCorrectnessIT extends SupportFlows {
                 "reason", "B-2 regression", "operationId", operation));
     }
 
+    private long taskRevision(Flow f) {
+        return jdbc.queryForObject("select revision from annotation_task where id=?", Long.class, f.taskId());
+    }
+
     private ResponseEntity<Map> unify(Flow f, TestApi.Session session, Map<String, Object> body) {
-        Long revision = jdbc.queryForObject("select revision from annotation_task where id=?", Long.class, f.taskId());
+        return unify(f, session, body, taskRevision(f));
+    }
+
+    private ResponseEntity<Map> unify(Flow f, TestApi.Session session, Map<String, Object> body, long revision) {
         return versionedPost(session, "/api/v1/tasks/" + f.taskId() + "/unified-segmentations", body, revision);
     }
 
@@ -38,17 +45,18 @@ class TransactionCorrectnessIT extends SupportFlows {
         var session = login(f.world().adjudicatorLogin());
         UUID operation = UUID.randomUUID();
         var body = unifiedBody(f, operation);
-        var first = unify(f, session, body);
+        long revision = taskRevision(f);
+        var first = unify(f, session, body, revision);
         assertThat(first.getStatusCode().value()).isEqualTo(200);
         int events = count("version_validity", "changed_by", f.world().adjudicatorId());
-        var replay = unify(f, session, body);
+        var replay = unify(f, session, body, revision);
         assertThat(replay.getBody()).isEqualTo(first.getBody());
         assertThat(count("version_validity", "changed_by", f.world().adjudicatorId())).isEqualTo(events);
         assertThat(count("segmentation_version", "task_id", f.taskId())).isEqualTo(4);
         assertThat(jdbc.queryForObject("select count(*) from operation_receipt where operation_id=?",
                 Integer.class, operation)).isEqualTo(1);
         jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code='ADJUDICATOR'", f.world().adjudicatorId());
-        assertThat(unify(f, session, body).getStatusCode().value()).isEqualTo(403);
+        assertThat(unify(f, session, body, revision).getStatusCode().value()).isEqualTo(403);
     }
 
     @Test
@@ -56,10 +64,11 @@ class TransactionCorrectnessIT extends SupportFlows {
         Flow f = prepareFlow("unified-key", "SF", "SF");
         var session = login(f.world().adjudicatorLogin());
         var body = unifiedBody(f, UUID.randomUUID());
-        var first = unify(f, session, body);
+        long revision = taskRevision(f);
+        var first = unify(f, session, body, revision);
         assertThat(first.getStatusCode().value()).isEqualTo(200);
         body.put("reason", "different rationale");
-        var conflict = unify(f, session, body);
+        var conflict = unify(f, session, body, revision);
         assertThat(conflict.getStatusCode().value()).isEqualTo(409);
         assertThat(conflict.getBody().get("code")).isEqualTo("IDEMPOTENCY_CONFLICT");
         assertThat(count("segmentation_version", "task_id", f.taskId())).isEqualTo(4);
@@ -70,7 +79,8 @@ class TransactionCorrectnessIT extends SupportFlows {
         Flow f = prepareFlow("unified-concurrent", "SF", "SF");
         var session = login(f.world().adjudicatorLogin());
         var body = unifiedBody(f, UUID.randomUUID());
-        var replies = concurrently(() -> unify(f, session, body));
+        long revision = taskRevision(f);
+        var replies = concurrently(() -> unify(f, session, body, revision));
         assertThat(replies).allSatisfy(r -> assertThat(r.getStatusCode().value()).isEqualTo(200));
         assertThat(replies.get(0).getBody()).isEqualTo(replies.get(1).getBody());
         assertThat(count("segmentation_version", "task_id", f.taskId())).isEqualTo(4);
@@ -204,12 +214,8 @@ class TransactionCorrectnessIT extends SupportFlows {
         UUID teacherId = fixtures.user(teacher, "TEACHER"), studentId = fixtures.user(student, "STUDENT");
         var guide = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "教学文本", true);
-        var created = api().post(login(teacher), "/api/v1/activities", Map.of("name", "receipt regression",
-                "scopeId", source.scopeId(), "guideVersionId", guide,
-                "segments", List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)),
-                "memberIds", List.of(studentId)), Map.class);
-        assertThat(created.getStatusCode().value()).isEqualTo(201);
-        UUID activity = UUID.fromString(created.getBody().get("id").toString());
+        UUID activity = legacyActivity("receipt regression", teacherId, source.scopeId(), guide, source.text(),
+                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(studentId));
         var session = login(student);
         var saved = api().put(session, "/api/v1/activities/" + activity + "/attempts/me", Map.of(
                 "expectedRevision", 0, "payload", Map.of("schemaVersion", "1.0", "elements",

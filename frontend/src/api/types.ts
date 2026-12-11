@@ -214,6 +214,7 @@ export interface GraphView {
 }
 
 export interface DraftView {
+  propositionRoles?: Record<string, string>
   segVersionId: string
   guideVersionId: string
   revision: number
@@ -482,6 +483,7 @@ export interface AttemptView {
 }
 
 export interface FeedbackView {
+  feedbackId?: string | null
   itemKey: string
   dimension: string
   expected: string

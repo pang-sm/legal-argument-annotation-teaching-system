@@ -43,10 +43,7 @@ public class AnnotationController {
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch,
             @RequestBody AnnotationService.SaveDraftRequest request) {
-        if (ifNoneMatch != null && (!"*".equals(ifNoneMatch) || ifMatch != null)) {
-            throw ApiException.badRequest("新建草稿应单独使用 If-None-Match: *");
-        }
-        long revision = ifNoneMatch == null ? IfMatch.require(ifMatch) : 0;
+        long revision = IfMatch.draftRevision(ifMatch, ifNoneMatch);
         var view = IfMatch.precondition(() -> annotations.saveDraft(taskId, request, revision));
         return ResponseEntity.ok().eTag(String.valueOf(view.revision())).body(view);
     }

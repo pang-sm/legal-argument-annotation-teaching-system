@@ -15,6 +15,7 @@ import com.nju.lawarg.argument.domain.ArgumentPayload;
 import com.nju.lawarg.argument.domain.NormalizedRelations;
 import com.nju.lawarg.argument.graph.GraphProjector;
 import com.nju.lawarg.argument.graph.GraphView;
+import com.nju.lawarg.argument.application.PropositionRoles;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
@@ -58,7 +59,8 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                             GraphView graph, String graphStatus,
                             List<ValidationResult.Issue> warnings, boolean submitted,
                             String validity, long taskRevision,
-                            String activeSegVersionId, boolean staleSegmentation) {
+                            String activeSegVersionId, boolean staleSegmentation,
+                            Map<String, String> propositionRoles) {
     }
 
     public record SaveDraftRequest(String segVersionId, String guideVersionId,
@@ -138,13 +140,17 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         ValidationResult result = validator.validate(payload, guide, labels, !stale, false);
         boolean submitted = snapshots.existsPersonal(taskId, user.userId(), ctx.activeSegId());
         String validityState = draft == null ? "VALID" : validity.current("ANNOTATION_DRAFT", draft.id());
+        var ordinals = new HashMap<String, Integer>();
+        for (var segment : segments) ordinals.put(segment.id().toString(), segment.ordinal());
+        java.util.function.Function<String, String> labeler = id -> ordinals.containsKey(id) ? "P" + ordinals.get(id) : "?";
         return new DraftView(draft == null ? ctx.activeSegId().toString() : draft.segVersionId().toString(),
                 ctx.guideVersionId().toString(),
                 draft == null ? 0 : draft.revision(), segmentViews,
                 safe(payload.elements()), safe(payload.relationNodes()), safe(payload.roots()),
-                formatter.formatRoots(result.normalized(), labeler(segments)),
-                project(result.normalized(), segments), "OK", result.warnings(), submitted,
-                validityState, ctx.revision(), ctx.activeSegId().toString(), stale);
+                formatter.formatRoots(result.normalized(), labeler, ordinals::get),
+                projector.project(result.normalized(), labeler, ordinals::get), "OK", result.warnings(), submitted,
+                validityState, ctx.revision(), ctx.activeSegId().toString(), stale,
+                PropositionRoles.derive(result.normalized(), ordinals::get));
     }
 
     @Transactional
@@ -389,30 +395,6 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
 
     private static <T> List<T> safe(List<T> list) {
         return list == null ? List.of() : list;
-    }
-
-    private GraphView project(NormalizedRelations relations,
-                              List<com.nju.lawarg.annotation.domain.Segment> segments) {
-        return projector.project(relations, labeler(segments), segment -> {
-            for (var s : segments) {
-                if (s.id().toString().equals(segment)) {
-                    return s.ordinal();
-                }
-            }
-            return 0;
-        });
-    }
-
-    private static java.util.function.Function<String, String> labeler(
-            List<com.nju.lawarg.annotation.domain.Segment> segments) {
-        Map<String, Integer> ordinals = new HashMap<>();
-        for (var s : segments) {
-            ordinals.put(s.id().toString(), s.ordinal());
-        }
-        return segmentId -> {
-            Integer o = ordinals.get(segmentId);
-            return o == null ? "?" : "P" + o;
-        };
     }
 
 }

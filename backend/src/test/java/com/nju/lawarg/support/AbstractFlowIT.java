@@ -76,6 +76,47 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         return response.getBody();
     }
 
+    /** Seeds an activity created before published-DEMO binding was required. */
+    protected UUID legacyActivity(String name, UUID teacher, UUID scope, UUID guide, String text,
+                                  List<Map<String, Object>> plan, List<UUID> learners) {
+        UUID id = UUID.randomUUID();
+        var segments = plan.stream().map(span -> {
+            int start = (Integer) span.get("startCp");
+            int end = (Integer) span.get("endCp");
+            return Map.of("key", span.get("key"), "startCp", start, "endCp", end,
+                    "quote", CodePoints.substring(text, start, end));
+        }).toList();
+        jdbc.update("""
+                insert into teaching_activity(id,name,teacher_id,scope_id,guide_version_id,state,revision,segment_plan)
+                values (?, ?, ?, ?, ?, 'OPEN', 0, ?::jsonb)
+                """, id, name, teacher, scope, guide, com.nju.lawarg.common.Json.write(segments));
+        for (UUID learner : learners) {
+            String eligibility = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    select exists(select 1 from role_grant where user_id=? and role_code='STUDENT' and revoked_at is null)
+                    """, Boolean.class, learner)) ? "STUDENT" : "TRAINED_ANNOTATOR";
+            jdbc.update("""
+                    insert into activity_member(id,activity_id,learner_id,eligibility) values (gen_random_uuid(),?,?,?)
+                    """, id, learner, eligibility);
+        }
+        return id;
+    }
+
+    protected <T> ResponseEntity<T> idempotentPost(TestApi.Session session, String path, Object body,
+                                                   UUID key, Class<T> type) {
+        HttpHeaders headers = api().headers(session, true);
+        headers.set("Idempotency-Key", key.toString());
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), type);
+    }
+
+    protected ResponseEntity<Map> changeTaskMembers(TestApi.Session actor, String taskPath, Object body) {
+        var current = api().get(actor, taskPath, Map.class);
+        assertThat(current.getStatusCode().value()).isEqualTo(200);
+        HttpHeaders headers = api().headers(actor, true);
+        headers.set(HttpHeaders.IF_MATCH, current.getHeaders().getETag());
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        return rest.exchange(taskPath + "/members", HttpMethod.PATCH, new HttpEntity<>(body, headers), Map.class);
+    }
+
     protected List<Map<String, Object>> defaultSpans(String reasonText) {
         int length = CodePoints.length(reasonText);
         int first = Math.max(1, length / 3);

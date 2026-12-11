@@ -26,5 +26,7 @@ describe('码点偏移换算', () => {
 
   it('列出标点码点位置作为切割候选', () => {
     expect(punctuationPositions('甲乙。丙丁；戊', '。；')).toEqual([3, 6])
+    expect(punctuationPositions('“甲。『𠮷；』乙。”；丙。', '。；')).toEqual([11, 13])
+    expect(punctuationPositions('"甲。"乙。', '。')).toEqual([6])
   })
 })

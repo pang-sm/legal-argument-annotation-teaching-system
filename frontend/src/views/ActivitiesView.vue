@@ -107,6 +107,8 @@ function toggleStudent(id: string) {
   }
 }
 
+let pendingCreation: { signature: string; key: string } | undefined
+
 async function createActivity() {
   if (!form.value.demoTaskId || plan.value.length === 0) {
     toastWarn('请选择已发布的 DEMO 示范作为教学素材')
@@ -114,7 +116,7 @@ async function createActivity() {
   }
   busy.value = true
   try {
-    const activity = await api.post<ActivityView>('/activities', {
+    const body = {
       name: form.value.name,
       demoTaskId: selectedSample.value?.id,
       demoFinalSnapshotId: selectedSample.value?.currentFinalId,
@@ -123,7 +125,11 @@ async function createActivity() {
       guideVersionId: selectedSample.value?.guideVersionId,
       segments: plan.value.map((segment) => ({ key: segment.key, startCp: segment.startCp, endCp: segment.endCp })),
       memberIds: form.value.memberIds
-    })
+    }
+    const signature = JSON.stringify(body)
+    if (pendingCreation?.signature !== signature) pendingCreation = { signature, key: crypto.randomUUID() }
+    const activity = await api.post<ActivityView>('/activities', body, { idempotencyKey: pendingCreation.key })
+    pendingCreation = undefined
     toastOk('教学活动已创建')
     await router.push(`/activities/${activity.id}`)
   } catch (e) {

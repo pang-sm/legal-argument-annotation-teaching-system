@@ -36,16 +36,8 @@ class TeachingIT extends AbstractFlowIT {
         plan.add(Map.of("key", "S3", "startCp", 40, "endCp", 60));
 
         TestApi.Session teacherSession = login(teacher);
-        Map<String, Object> body = new java.util.LinkedHashMap<>();
-        body.put("name", prefix + " 教学活动");
-        body.put("scopeId", document.scopeId().toString());
-        body.put("guideVersionId", guideId.toString());
-        body.put("segments", plan);
-        body.put("memberIds", withMembers ? List.of(studentOneId.toString(), studentTwoId.toString())
-                : List.of());
-        ResponseEntity<Map> created = api().post(teacherSession, "/api/v1/activities", body, Map.class);
-        assertThat(created.getStatusCode().value()).as(String.valueOf(created.getBody())).isEqualTo(201);
-        UUID activityId = UUID.fromString(String.valueOf(created.getBody().get("id")));
+        UUID activityId = legacyActivity(prefix + " 教学活动", teacherId, document.scopeId(),
+                guideId, document.text(), plan, withMembers ? List.of(studentOneId, studentTwoId) : List.of());
 
         String relationId = UUID.randomUUID().toString();
         List<Map<String, Object>> items = List.of(
@@ -240,6 +232,79 @@ class TeachingIT extends AbstractFlowIT {
             jdbc.update("update answer_key_version set state='PUBLISHED' where id=?", key);
         }
         return key;
+    }
+
+
+    @Test
+    void teacherPreviewDoesNotGrantWriteAccessOrCountNonMembers() {
+        Setup setup = createActivity("teacher-preview", true);
+        var teacher = login(setup.teacherLogin());
+        String activity = "/api/v1/activities/" + setup.activityId();
+        String ownAttempt = activity + "/attempts/me";
+
+        assertThat(api().get(teacher, ownAttempt, Map.class).getStatusCode().value()).isEqualTo(200);
+        assertThat(api().put(teacher, ownAttempt,
+                Map.of("payload", attemptPayload(setup.relationId(), "SF", true), "expectedRevision", 0),
+                0L, Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().post(teacher, activity + "/attempts/submit",
+                Map.of("revision", 0, "operationId", UUID.randomUUID()), Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(jdbc.queryForObject("select count(*) from training_attempt where activity_id=?", Integer.class,
+                setup.activityId())).isZero();
+
+        jdbc.update("""
+                insert into training_attempt(id,activity_id,learner_id,payload,revision,state)
+                values (?,?,?,'{}',1,'SUBMITTED')
+                """, UUID.randomUUID(), setup.activityId(), UUID.fromString(teacher.userId()));
+        assertThat(api().get(teacher, activity + "/summary", Map.class).getBody())
+                .containsEntry("memberCount", 2).containsEntry("submittedCount", 0)
+                .containsEntry("historicalSubmittedCount", 0);
+        assertThat(api().get(teacher, activity, Map.class).getBody()).containsEntry("submittedCount", 0);
+    }
+
+    @Test
+    void teacherNotesOnlyAcceptExistingFeedbackFromTheirActivity() {
+        Setup own = createActivity("own-note", true);
+        Setup other = createActivity("other-note", true);
+        var owner = login(own.teacherLogin());
+        String ownPath = "/api/v1/activities/" + own.activityId();
+        String otherPath = "/api/v1/activities/" + other.activityId();
+        String ownFeedbackPath = submitAnswers(login(own.studentOneLogin()), ownPath, own, "SF");
+        submitAnswers(login(other.studentOneLogin()), otherPath, other, "SF");
+        assertThat(api().get(owner, ownFeedbackPath, List.class).getStatusCode().value()).isEqualTo(200);
+        UUID ownFeedback = firstFeedbackId(own.activityId());
+        UUID foreignFeedback = firstFeedbackId(other.activityId());
+
+        var ownNote = Map.of("kind", "DIFFICULT_ITEM", "content", "核对本人活动的反馈",
+                "sourceFeedbackIds", List.of(ownFeedback));
+        UUID noteKey = UUID.randomUUID();
+        var saved = idempotentPost(owner, ownPath + "/notes", ownNote, noteKey, Map.class);
+        assertThat(saved.getStatusCode().value()).isEqualTo(201);
+        assertThat(idempotentPost(owner, ownPath + "/notes", ownNote, noteKey, Map.class).getBody())
+                .isEqualTo(saved.getBody());
+        assertThat(jdbc.queryForObject("select source_feedback_ids::text from teaching_note where id=?", String.class,
+                UUID.fromString(saved.getBody().get("id").toString()))).contains(ownFeedback.toString());
+
+        for (String invalid : List.of(foreignFeedback.toString(), UUID.randomUUID().toString(), "invalid-id")) {
+            var rejected = idempotentPost(owner, ownPath + "/notes",
+                    Map.of("kind", "CALIBRATION_SUGGESTION", "content", "待校准",
+                            "sourceFeedbackIds", List.of(ownFeedback.toString(), invalid)), UUID.randomUUID(), Map.class);
+            assertThat(rejected.getStatusCode().value()).isEqualTo(422);
+            assertThat(rejected.getBody()).containsEntry("code", "INVALID_NOTE_FEEDBACK_SOURCE");
+        }
+        var notes = api().get(owner, ownPath + "/notes", List.class).getBody();
+        assertThat(notes).hasSize(1);
+        assertThat(((Map<?, ?>) notes.getFirst()).get("sourceFeedbackIds")).isEqualTo(List.of(ownFeedback.toString()));
+        assertThat(api().get(owner, ownFeedbackPath, List.class).getBody().stream()
+                .anyMatch(row -> ownFeedback.toString().equals(((Map<?, ?>) row).get("feedbackId")))).isTrue();
+    }
+
+    private UUID firstFeedbackId(UUID activityId) {
+        return jdbc.queryForObject("""
+                select f.id from training_feedback f
+                join training_snapshot s on s.id=f.training_snapshot_id
+                join training_attempt a on a.id=s.attempt_id
+                where a.activity_id=? order by f.id limit 1
+                """, UUID.class, activityId);
     }
 
 

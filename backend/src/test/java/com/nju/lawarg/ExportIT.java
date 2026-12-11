@@ -186,8 +186,8 @@ class ExportIT extends SupportFlows {
         assertThat(next.getStatusCode().value()).as(String.valueOf(next.getBody())).isEqualTo(200);
         String newcomer = uniqueLogin("history-new");
         UUID newcomerId = fixtures.user(newcomer, "ANNOTATOR");
-        var changed = api().patch(login(flow.world().creatorLogin()), task + "/members",
-                Map.of("annotatorIds", List.of(flow.world().annotatorAId(), newcomerId)), Void.class);
+        var changed = changeTaskMembers(login(flow.world().creatorLogin()), task,
+                Map.of("annotatorIds", List.of(flow.world().annotatorAId(), newcomerId)));
         assertThat(changed.getStatusCode().is2xxSuccessful()).isTrue();
 
         var reader = login(newcomer);

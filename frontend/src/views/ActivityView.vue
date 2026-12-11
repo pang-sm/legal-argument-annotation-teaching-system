@@ -19,7 +19,7 @@ const ruleSet = ref<RuleSet | null>(null)
 const attempt = ref<AttemptView | null>(null)
 const summary = ref<SummaryView | null>(null)
 const answerKey = ref<AnswerKeyView | null>(null)
-const notes = ref<{ id: string; note_kind: string; content: string; created_at: string }[]>([])
+const notes = ref<{ id: string; note_kind: string; content: string; created_at: string; sourceFeedbackIds?: string[] }[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -35,6 +35,15 @@ const memberSearch = ref('')
 const guideSection = ref('§5.1')
 const noteKind = ref<'DIFFICULT_ITEM' | 'CALIBRATION_SUGGESTION'>('DIFFICULT_ITEM')
 const noteContent = ref('')
+const noteSources = ref<string[]>([])
+let pendingNote: { signature: string; key: string } | undefined
+const noteSourceLabels = computed(() => new Map(
+  [...(summary.value?.rows ?? []), ...(summary.value?.formerRows ?? [])].flatMap(row =>
+    row.differences.flatMap(item => item.feedbackId
+      ? [[item.feedbackId, row.displayName + ' · ' + teachingQuestionTitle(item.dimension, item.itemKey)] as const]
+      : [])
+  )
+))
 const addMemberId = ref('')
 const candidates = ref<{ id: string; displayName: string; loginName: string; roles: string[] }[]>([])
 
@@ -196,6 +205,12 @@ async function refreshNotes() {
   }
 }
 
+function noteOperationKey() {
+  const signature = JSON.stringify([noteKind.value, noteContent.value.trim(), [...noteSources.value].sort()])
+  if (pendingNote?.signature !== signature) pendingNote = { signature, key: crypto.randomUUID() }
+  return pendingNote.key
+}
+
 async function addNote() {
   if (!noteContent.value.trim()) return
   busy.value = true
@@ -203,9 +218,11 @@ async function addNote() {
     await api.post(`/activities/${activityId}/notes`, {
       kind: noteKind.value,
       content: noteContent.value.trim(),
-      sourceFeedbackIds: []
-    })
+      sourceFeedbackIds: [...noteSources.value].sort()
+    }, { idempotencyKey: noteOperationKey() })
+    pendingNote = undefined
     noteContent.value = ''
+    noteSources.value = []
     await refreshNotes()
     toastOk('已记录')
   } catch (e) {
@@ -324,12 +341,16 @@ onMounted(loadAll)
                     <td>
                       <details v-if="row.differences?.length">
                         <summary>查看 {{ row.differences.length }} 项</summary>
-                        <section v-for="item in row.differences" :key="item.itemKey" class="mt-sm">
+                        <section v-for="item in row.differences" :key="item.feedbackId ?? item.itemKey" class="mt-sm">
                           <b>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</b>
                           <p>{{ teachingFeedbackStatus(item) }}</p>
                           <p>作答：{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</p>
                           <p>标准：{{ teachingAnswerText(item.expected, item.dimension, labelOptions) }}</p>
                           <p>{{ item.difference }}<span v-if="item.guideRef"> · {{ guideReferenceText(item.guideRef) }}</span></p>
+                          <label v-if="item.feedbackId" class="note">
+                            <input v-model="noteSources" type="checkbox" :value="item.feedbackId" :disabled="busy" />
+                            关联到教学笔记
+                          </label>
                         </section>
                       </details>
                       <span v-else>{{ row.comparable ? '各项一致' : row.configured === 0 ? '未配置' : '—' }}</span>
@@ -418,6 +439,7 @@ onMounted(loadAll)
           <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" aria-label="教学笔记内容" placeholder="记录教学中的典型分歧与处理建议" />
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
         </div>
+        <p v-if="noteSources.length" class="note">已关联 {{ noteSources.length }} 项教学反馈</p>
         <LoadError :error="notesError" stale :loading="notesLoading" @retry="refreshNotes" />
         <div v-if="notesLoading" class="note">刷新教学记录…</div>
         <div v-if="notes.length" class="mt">
@@ -425,7 +447,9 @@ onMounted(loadAll)
             <span :class="note.note_kind === 'DIFFICULT_ITEM' ? 'pill pill-demo' : 'pill pill-formal'">
               {{ note.note_kind === 'DIFFICULT_ITEM' ? '疑难题' : '校准建议' }}
             </span>
-            <span style="flex: 1">{{ note.content }}</span>
+            <span style="flex: 1">{{ note.content }}<span v-if="note.sourceFeedbackIds?.length" class="note">
+                · 关联反馈 {{ note.sourceFeedbackIds.map(id => noteSourceLabels.get(id) ?? id).join('、') }}
+              </span></span>
             <span class="note">{{ formatDate(note.created_at) }}</span>
           </div>
         </div>

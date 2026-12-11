@@ -51,9 +51,9 @@ class ComparisonRoundIT extends SupportFlows {
         String thirdLogin = uniqueLogin("annotator-third");
         UUID thirdId = fixtures.user(thirdLogin, "ANNOTATOR");
         String path = "/api/v1/tasks/" + flow.taskId();
-        var members = api().patch(login(flow.world().creatorLogin()), path + "/members", Map.of(
+        var members = changeTaskMembers(login(flow.world().creatorLogin()), path, Map.of(
                 "annotatorIds", List.of(flow.world().annotatorAId(), flow.world().annotatorBId(), thirdId),
-                "adjudicatorId", flow.world().adjudicatorId()), Map.class);
+                "adjudicatorId", flow.world().adjudicatorId()));
         assertThat(members.getStatusCode().value()).isEqualTo(204);
         var saved = saveDraft(thirdLogin, flow.taskId(), flow.segmentIds().stream()
                 .map(id -> Map.<String, Object>of("segmentId", id, "labelCode", "GF")).toList(),
@@ -98,8 +98,8 @@ class ComparisonRoundIT extends SupportFlows {
             UUID nextA = fixtures.user(uniqueLogin("replacement-a"), "ANNOTATOR");
             UUID nextB = fixtures.user(uniqueLogin("replacement-b"), "ANNOTATOR");
             String path = "/api/v1/tasks/" + flow.taskId();
-            var membership = api().patch(login(flow.world().creatorLogin()), path + "/members",
-                    Map.of("annotatorIds", List.of(nextA, nextB), "adjudicatorId", flow.world().adjudicatorId()), Map.class);
+            var membership = changeTaskMembers(login(flow.world().creatorLogin()), path,
+                    Map.of("annotatorIds", List.of(nextA, nextB), "adjudicatorId", flow.world().adjudicatorId()));
             assertThat(membership.getStatusCode().value()).isEqualTo(204);
             var adjudicator = login(flow.world().adjudicatorLogin());
             var attempted = freeze(adjudicator, flow.taskId(), List.of(flow.snapshotA(), flow.snapshotB()));
@@ -179,6 +179,18 @@ class ComparisonRoundIT extends SupportFlows {
         assertThat(adjudicationDraft(adjudicator, flow.taskId()).get("roundBlocked")).isEqualTo(true);
         assertThat(api().get(adjudicator, path + "/results/" + result.getBody().get("finalSnapshotId"), Map.class)
                 .getBody().get("valid")).isEqualTo(false);
+    }
+
+    @Test
+    void withdrawnSubmissionDoesNotCountAsCurrentProgress() {
+        Flow flow = prepareUnfrozenFlow("withdraw-progress", "SF", "SF");
+        var adjudicator = login(flow.world().adjudicatorLogin());
+        String path = "/api/v1/tasks/" + flow.taskId();
+        assertThat(api().get(adjudicator, path, Map.class).getBody().get("submittedCount")).isEqualTo(2);
+        withdraw(adjudicator, flow, flow.snapshotA());
+        assertThat(api().get(adjudicator, path, Map.class).getBody().get("submittedCount")).isEqualTo(1);
+        assertThat(api().get(login(flow.world().annotatorALogin()), path + "/drafts/me", Map.class)
+                .getBody().get("submitted")).isEqualTo(false);
     }
 
     @Test

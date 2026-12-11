@@ -29,6 +29,14 @@ public final class IfMatch {
         }
     }
 
+    public static long draftRevision(String ifMatch, String ifNoneMatch) {
+        if (ifNoneMatch == null) return require(ifMatch);
+        if (!"*".equals(ifNoneMatch) || ifMatch != null) {
+            throw ApiException.badRequest("新建草稿应单独使用 If-None-Match: *");
+        }
+        return 0;
+    }
+
     public static <T> T precondition(Supplier<T> action) {
         try {
             return action.get();

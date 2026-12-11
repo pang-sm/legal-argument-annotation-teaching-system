@@ -22,6 +22,12 @@ public class ReceiptRepository {
         this.jdbc = jdbc;
     }
 
+    public void lock(UUID actorId, String scopeKind, UUID scopeId, UUID operationId) {
+        String key = actorId + ":" + scopeKind + ":" + scopeId + ":" + operationId;
+        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (org.springframework.jdbc.core.ResultSetExtractor<Void>) result -> null, key);
+    }
+
     public List<Receipt> find(UUID actorId, String scopeKind, UUID scopeId, UUID operationId) {
         return jdbc.query("select result_id, result_kind, request_hash, response_body::text from operation_receipt "
                         + "where actor_id = ? and scope_kind = ? and scope_id = ? and operation_id = ?",

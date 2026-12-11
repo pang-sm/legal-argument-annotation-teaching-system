@@ -21,12 +21,6 @@ public class TeachingRepository {
                               Instant createdAt, UUID demoTaskId, UUID demoFinalSnapshotId, UUID standardSegVersionId) {
     }
 
-    public record DemoSource(UUID taskId, UUID scopeId, UUID guideVersionId, UUID finalSnapshotId, UUID segVersionId) {
-    }
-
-    public record DemoSegment(UUID id, int ordinal, int startCp, int endCp, String quote) {
-    }
-
     public record MemberRow(UUID id, UUID activityId, UUID learnerId, String eligibility,
                             Instant joinedAt, Instant endedAt) {
     }
@@ -40,7 +34,7 @@ public class TeachingRepository {
     }
 
     public record AttemptRow(UUID id, UUID activityId, UUID learnerId, String payload, long revision,
-                             String state, Instant updatedAt) {
+                             String state, int attemptNo) {
     }
 
     public record SnapshotRow(UUID id, UUID attemptId, UUID answerKeyId, Integer answerVersion, String payload,
@@ -52,6 +46,14 @@ public class TeachingRepository {
     }
 
     public record LearnerSubmission(UUID learnerId, boolean active, boolean submitted, SnapshotRow snapshot) {
+    }
+
+    public record SubmissionHistory(UUID snapshotId, int attemptNo, Instant submittedAt, Integer answerVersion) {
+    }
+
+    public record NoteRow(UUID id, UUID issueId, int version, UUID previousRevisionId, String noteKind,
+                          String content, List<String> sourceFeedbackIds, UUID createdBy, Instant createdAt,
+                          UUID revisedBy, Instant revisedAt, boolean current) {
     }
 
     private static final RowMapper<ActivityRow> ACTIVITY_MAPPER = (rs, i) -> new ActivityRow(
@@ -81,29 +83,6 @@ public class TeachingRepository {
                 row.standardSegVersionId());
     }
 
-    public Optional<DemoSource> lockPublishedDemo(UUID snapshotId) {
-        return jdbc.query("""
-                select t.id, t.scope_id, t.guide_version_id, t.current_final_id, t.active_seg_id
-                from annotation_task t
-                join annotation_snapshot s on s.id = t.current_final_id and s.seg_version_id = t.active_seg_id
-                where s.id = ? and t.kind = 'DEMO' and t.demo_state = 'PUBLISHED'
-                  and coalesce((select v.state from version_validity v
-                    where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
-                    order by v.event_order desc limit 1), 'VALID') = 'VALID'
-                for share of t
-                """, (rs, i) -> new DemoSource(rs.getObject("id", UUID.class), rs.getObject("scope_id", UUID.class),
-                rs.getObject("guide_version_id", UUID.class), rs.getObject("current_final_id", UUID.class),
-                rs.getObject("active_seg_id", UUID.class)), snapshotId).stream().findFirst();
-    }
-
-    public List<DemoSegment> demoSegments(UUID segVersionId) {
-        return jdbc.query("""
-                select id, ordinal, start_cp, end_cp, quote_text
-                from segment where seg_version_id = ? order by ordinal
-                """, (rs, i) -> new DemoSegment(rs.getObject("id", UUID.class), rs.getInt("ordinal"),
-                rs.getInt("start_cp"), rs.getInt("end_cp"), rs.getString("quote_text")), segVersionId);
-    }
-
     public Optional<ActivityRow> findActivity(UUID id) {
         return jdbc.query("select * from teaching_activity where id = ?", ACTIVITY_MAPPER, id)
                 .stream().findFirst();
@@ -112,6 +91,11 @@ public class TeachingRepository {
     /** Locks exist even before the learner's first draft, unlike SELECT on an absent attempt. */
     public Optional<ActivityRow> lockActivity(UUID id) {
         return jdbc.query("select * from teaching_activity where id = ? for update", ACTIVITY_MAPPER, id)
+                .stream().findFirst();
+    }
+
+    public Optional<ActivityRow> lockActivityForAttempt(UUID id) {
+        return jdbc.query("select * from teaching_activity where id = ? for share", ACTIVITY_MAPPER, id)
                 .stream().findFirst();
     }
 
@@ -136,6 +120,10 @@ public class TeachingRepository {
     public void setState(UUID activityId, String state) {
         jdbc.update("update teaching_activity set state = ?, revision = revision + 1, updated_at = now() "
                 + "where id = ?", state, activityId);
+    }
+
+    public void bumpActivityRevision(UUID activityId) {
+        jdbc.update("update teaching_activity set revision = revision + 1, updated_at = now() where id = ?", activityId);
     }
 
     // ------------------------------------------------------------ 成员
@@ -197,9 +185,19 @@ public class TeachingRepository {
                 ANSWER_KEY_MAPPER, id, activityId).stream().findFirst();
     }
 
-    public List<AnswerKeyRow> answerKeys(UUID activityId) {
-        return jdbc.query("select * from answer_key_version where activity_id = ? order by version_no desc",
-                ANSWER_KEY_MAPPER, activityId);
+    public List<AnswerKeyRow> answerKeys(UUID activityId, Integer version, String state, long offset, int limit) {
+        return jdbc.query("""
+                select * from answer_key_version where activity_id = ?
+                    and (?::integer is null or version_no = ?) and (?::text is null or state = ?)
+                order by version_no desc limit ? offset ?
+                """, ANSWER_KEY_MAPPER, activityId, version, version, state, state, limit, offset);
+    }
+
+    public long countAnswerKeys(UUID activityId, Integer version, String state) {
+        return jdbc.queryForObject("""
+                select count(*) from answer_key_version where activity_id = ?
+                    and (?::integer is null or version_no = ?) and (?::text is null or state = ?)
+                """, Long.class, activityId, version, version, state, state);
     }
 
     public int nextAnswerVersion(UUID activityId) {
@@ -233,40 +231,46 @@ public class TeachingRepository {
 
     // ------------------------------------------------------------ 试标
 
+    private static final RowMapper<AttemptRow> ATTEMPT_MAPPER = (rs, i) -> new AttemptRow(
+            rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
+            rs.getObject("learner_id", UUID.class), rs.getString("payload"), rs.getLong("revision"),
+            rs.getString("state"), rs.getInt("attempt_no"));
+
+    private static final String LATEST_ATTEMPT = """
+            select * from training_attempt where activity_id = ? and learner_id = ?
+            order by attempt_no desc limit 1
+            """;
+
     public Optional<AttemptRow> findAttempt(UUID activityId, UUID learnerId) {
-        return jdbc.query("select * from training_attempt where activity_id = ? and learner_id = ?",
-                (rs, i) -> new AttemptRow(
-                        rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
-                        rs.getObject("learner_id", UUID.class), rs.getString("payload"),
-                        rs.getLong("revision"), rs.getString("state"),
-                        rs.getTimestamp("updated_at").toInstant()),
-                activityId, learnerId).stream().findFirst();
+        return jdbc.query(LATEST_ATTEMPT, ATTEMPT_MAPPER, activityId, learnerId).stream().findFirst();
     }
 
     public Optional<AttemptRow> findAttemptById(UUID attemptId) {
-        return jdbc.query("select * from training_attempt where id = ?",
-                (rs, i) -> new AttemptRow(
-                        rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
-                        rs.getObject("learner_id", UUID.class), rs.getString("payload"),
-                        rs.getLong("revision"), rs.getString("state"),
-                        rs.getTimestamp("updated_at").toInstant()),
-                attemptId).stream().findFirst();
+        return jdbc.query("select * from training_attempt where id = ?", ATTEMPT_MAPPER, attemptId)
+                .stream().findFirst();
     }
 
     public Optional<AttemptRow> lockAttempt(UUID activityId, UUID learnerId) {
-        return jdbc.query("select * from training_attempt where activity_id = ? and learner_id = ? "
-                        + "for update",
-                (rs, i) -> new AttemptRow(
-                        rs.getObject("id", UUID.class), rs.getObject("activity_id", UUID.class),
-                        rs.getObject("learner_id", UUID.class), rs.getString("payload"),
-                        rs.getLong("revision"), rs.getString("state"),
-                        rs.getTimestamp("updated_at").toInstant()),
-                activityId, learnerId).stream().findFirst();
+        return jdbc.query(LATEST_ATTEMPT + " for update", ATTEMPT_MAPPER, activityId, learnerId).stream().findFirst();
     }
 
-    public void insertAttempt(UUID id, UUID activityId, UUID learnerId, String payload) {
-        jdbc.update("insert into training_attempt (id, activity_id, learner_id, payload, revision, state) "
-                + "values (?, ?, ?, ?::jsonb, 1, 'DRAFT')", id, activityId, learnerId, payload);
+    public void insertAttempt(UUID id, UUID activityId, UUID learnerId, String payload, long revision, int attemptNo) {
+        jdbc.update("""
+                insert into training_attempt (id, activity_id, learner_id, payload, revision, attempt_no, state)
+                values (?, ?, ?, ?::jsonb, ?, ?, 'DRAFT')
+                """, id, activityId, learnerId, payload, revision, attemptNo);
+    }
+
+    public List<SubmissionHistory> submissionHistory(UUID activityId, UUID learnerId) {
+        return jdbc.query("""
+                select s.id, a.attempt_no, s.submitted_at, k.version_no
+                from training_attempt a join training_snapshot s on s.attempt_id = a.id
+                left join answer_key_version k on k.id = s.answer_key_id
+                where a.activity_id = ? and a.learner_id = ?
+                order by a.attempt_no desc, s.submitted_at desc, s.id
+                """, (rs, i) -> new SubmissionHistory(rs.getObject("id", UUID.class), rs.getInt("attempt_no"),
+                rs.getTimestamp("submitted_at").toInstant(), rs.getObject("version_no", Integer.class)),
+                activityId, learnerId);
     }
 
     public void updateAttempt(UUID id, String payload) {
@@ -347,21 +351,22 @@ public class TeachingRepository {
                     select learner_id, bool_or(ended_at is null) as active, min(joined_at) as first_join
                     from activity_member where activity_id = ? group by learner_id
                 )
-                select roster.learner_id, roster.active, a.state, s.*, k.version_no from roster
-                left join training_attempt a on a.activity_id = ? and a.learner_id = roster.learner_id
+                select roster.learner_id, roster.active, s.*, k.version_no from roster
                 left join lateral (
-                    select * from training_snapshot where attempt_id = a.id order by submitted_at desc, id limit 1
+                    select snap.* from training_attempt a join training_snapshot snap on snap.attempt_id = a.id
+                    where a.activity_id = ? and a.learner_id = roster.learner_id and a.state = 'SUBMITTED'
+                    order by a.attempt_no desc, snap.submitted_at desc, snap.id limit 1
                 ) s on true
                 left join answer_key_version k on k.id = s.answer_key_id
-                where roster.active or a.state = 'SUBMITTED' order by roster.first_join, roster.learner_id
+                where roster.active or s.id is not null order by roster.first_join, roster.learner_id
                 """, (rs, i) -> new LearnerSubmission(rs.getObject("learner_id", UUID.class),
-                rs.getBoolean("active"), "SUBMITTED".equals(rs.getString("state")),
+                rs.getBoolean("active"), rs.getObject("id") != null,
                 rs.getObject("id") == null ? null : SNAPSHOT_MAPPER.mapRow(rs, i)), activityId, activityId);
     }
 
     public int countAttempts(UUID activityId, String state) {
         Integer n = jdbc.queryForObject("""
-                select count(*) from training_attempt a where a.activity_id = ? and a.state = ?
+                select count(distinct a.learner_id) from training_attempt a where a.activity_id = ? and a.state = ?
                   and exists(select 1 from activity_member m where m.activity_id = a.activity_id
                              and m.learner_id = a.learner_id)
                 """, Integer.class, activityId, state);
@@ -378,21 +383,45 @@ public class TeachingRepository {
                 """, Integer.class, activityId, sourceIds);
     }
 
-    public void insertNote(UUID id, UUID activityId, String sourceFeedbackIds, String kind, String content,
-                           UUID createdBy) {
-        jdbc.update("insert into teaching_note (id, activity_id, source_feedback_ids, note_kind, content, "
-                        + "created_by) values (?, ?, ?::jsonb, ?, ?, ?)",
-                id, activityId, sourceFeedbackIds, kind, content, createdBy);
+    public void insertNote(UUID activityId, NoteRow row) {
+        jdbc.update("""
+                insert into teaching_note (id, activity_id, source_feedback_ids, note_kind, content, created_by,
+                    created_at, issue_id, version_no, previous_revision_id, revised_by, revised_at)
+                values (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, row.id(), activityId, Json.write(row.sourceFeedbackIds()), row.noteKind(), row.content(),
+                row.createdBy(), java.sql.Timestamp.from(row.createdAt()), row.issueId(), row.version(),
+                row.previousRevisionId(), row.revisedBy(), java.sql.Timestamp.from(row.revisedAt()));
     }
 
-    public List<java.util.Map<String, Object>> notes(UUID activityId) {
+    private static final RowMapper<NoteRow> NOTE_MAPPER = (rs, i) -> new NoteRow(
+            rs.getObject("id", UUID.class), rs.getObject("issue_id", UUID.class), rs.getInt("version_no"),
+            rs.getObject("previous_revision_id", UUID.class), rs.getString("note_kind"), rs.getString("content"),
+            Json.readList(rs.getString("source_feedback_ids"), String.class), rs.getObject("created_by", UUID.class),
+            rs.getTimestamp("created_at").toInstant(), rs.getObject("revised_by", UUID.class),
+            rs.getTimestamp("revised_at").toInstant(), rs.getBoolean("is_current"));
+
+    public List<NoteRow> notes(UUID activityId, String kind, long offset, int pageSize) {
         return jdbc.query("""
-                select id, note_kind, content, created_by, created_at, source_feedback_ids::text
-                from teaching_note where activity_id = ? order by created_at, id
-                """, (rs, i) -> Map.of("id", rs.getObject("id", UUID.class),
-                "note_kind", rs.getString("note_kind"), "content", rs.getString("content"),
-                "created_by", rs.getObject("created_by", UUID.class), "created_at", rs.getTimestamp("created_at"),
-                "sourceFeedbackIds", Json.read(rs.getString("source_feedback_ids"), List.class)), activityId);
+                select * from (
+                    select distinct on (issue_id) *, true as is_current from teaching_note
+                    where activity_id = ? and (?::text is null or note_kind = ?)
+                    order by issue_id, version_no desc
+                ) current_notes order by revised_at desc, id limit ? offset ?
+                """, NOTE_MAPPER, activityId, kind, kind, pageSize, offset);
+    }
+
+    public long countNotes(UUID activityId, String kind) {
+        return jdbc.queryForObject("""
+                select count(distinct issue_id) from teaching_note
+                where activity_id = ? and (?::text is null or note_kind = ?)
+                """, Long.class, activityId, kind, kind);
+    }
+
+    public List<NoteRow> noteVersions(UUID activityId, UUID issueId) {
+        return jdbc.query("""
+                select *, row_number() over (order by version_no desc) = 1 as is_current
+                from teaching_note where activity_id = ? and issue_id = ? order by version_no desc
+                """, NOTE_MAPPER, activityId, issueId);
     }
 
     public static String asJson(Object value) {

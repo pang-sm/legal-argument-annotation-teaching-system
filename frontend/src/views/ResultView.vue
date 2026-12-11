@@ -45,6 +45,9 @@ const bundle = ref<ResultBundle | null>(null)
 const exports = ref<ExportRecordView[]>([])
 const exportsError = ref('')
 const exportsLoading = ref(false)
+const exportPage = ref(1)
+const exportTotal = ref(0)
+let pendingExport: { snapshotId: string; format: string; key: string } | undefined
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
@@ -64,6 +67,7 @@ const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
 const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId && result.value?.provenance?.sourceKind === 'FINAL'))
+const sourceLabel = (kind?: string) => kind === 'DEMO' ? '教学示范' : kind === 'FINAL' ? '最终版' : '个人版'
 
 const metadataLabels: Record<string, string> = {
   caseNo: '案号', courtName: '法院', courtLevel: '法院层级', trialLevel: '审级',
@@ -114,14 +118,14 @@ async function loadAll() {
     task.value = await api.get<TaskView>(`/tasks/${taskId}`)
     snapshots.value = await api.get<SnapshotSummary[]>(`/tasks/${taskId}/snapshots`)
     const preferred =
-      snapshots.value.find((s) => s.snapshotId === task.value?.currentFinalId && s.valid) ??
+      snapshots.value.find((s) => s.snapshotId === (task.value?.publishedDemoId ?? task.value?.currentFinalId) && s.valid) ??
       snapshots.value.find((s) => s.valid) ?? snapshots.value[0]
     const snapshotId = requestedSnapshot || preferred?.snapshotId
     if (snapshotId) {
       selected.value = snapshotId
       await loadResult(snapshotId)
     }
-    exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
+    await refreshExports()
   } catch (e) {
     error.value = errorMessage(e)
     toastError(error.value)
@@ -165,10 +169,14 @@ async function choose(snapshotId: string) {
   }
 }
 
-async function refreshExports() {
+async function refreshExports(page = 1) {
   exportsLoading.value = true
   try {
-    exports.value = await api.get<ExportRecordView[]>(`/tasks/${taskId}/exports`)
+    const records = await api.get<{ items: ExportRecordView[]; page: number; total: number }>(
+      `/tasks/${taskId}/exports?page=${page}`)
+    exports.value = records.items
+    exportPage.value = records.page
+    exportTotal.value = records.total
     exportsError.value = ''
   } catch (e) {
     exportsError.value = errorMessage(e)
@@ -182,11 +190,13 @@ async function exportAs(format: 'JSON' | 'SVG') {
   if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
   busy.value = true
   try {
+    if (!pendingExport || pendingExport.snapshotId !== selected.value || pendingExport.format !== format) {
+      pendingExport = { snapshotId: selected.value, format, key: crypto.randomUUID() }
+    }
     const res = await api.post<ExportResult>(`/tasks/${taskId}/exports`, {
-      snapshotId: selected.value,
-      format,
-      operationId: crypto.randomUUID()
-    })
+      snapshotId: selected.value, format
+    }, { idempotencyKey: pendingExport.key })
+    pendingExport = undefined
     toastOk(`${format} 已生成`)
     window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
     await refreshExports()
@@ -259,7 +269,7 @@ onMounted(loadAll)
             @click="choose(snapshot.snapshotId)"
           >
             <div class="si-head">
-              <b>{{ snapshot.sourceKind === 'FINAL' ? '最终版' : '个人版' }}</b>
+              <b>{{ sourceLabel(snapshot.sourceKind) }}</b>
               <span class="pill" :class="snapshot.valid ? 'pill-ok' : 'pill-err'">
                 {{ snapshot.valid ? '有效' : '历史失效' }}
               </span>
@@ -292,7 +302,14 @@ onMounted(loadAll)
         </p>
 
         <h4 class="mt">导出记录</h4>
-        <LoadError :error="exportsError" stale :loading="exportsLoading" @retry="refreshExports" />
+        <LoadError :error="exportsError" stale :loading="exportsLoading" @retry="refreshExports(exportPage)" />
+        <div v-if="exportTotal > 20" class="row" aria-label="导出记录分页">
+          <button type="button" class="btn-mini" :disabled="exportsLoading || exportPage === 1"
+            @click="refreshExports(exportPage - 1)">上一页</button>
+          <span>第 {{ exportPage }} 页</span>
+          <button type="button" class="btn-mini" :disabled="exportsLoading || exportPage * 20 >= exportTotal"
+            @click="refreshExports(exportPage + 1)">下一页</button>
+        </div>
         <div v-if="exportsLoading" class="note">刷新导出记录…</div>
         <div v-else-if="!exportsError && exports.length === 0" class="note">尚无导出记录。</div>
         <div v-else-if="exports.length" class="table-wrap">
@@ -339,11 +356,16 @@ onMounted(loadAll)
             <dt>文书类型</dt><dd>{{ documentTypeLabel(result.document?.documentType) }} · {{ result.document?.title }}</dd>
             <template v-for="field in caseFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template>
             <dt v-if="result.documentRevision?.revisionNo">文书修订</dt><dd v-if="result.documentRevision?.revisionNo">第 {{ result.documentRevision.revisionNo }} 版</dd>
+            <dt v-if="result.documentRevision?.redaction">脱敏记录</dt>
+            <dd v-if="result.documentRevision?.redaction">
+              {{ result.documentRevision.redaction.applied ? result.documentRevision.redaction.scope : '未登记脱敏处理' }}
+              <p v-if="result.documentRevision.redaction.applied">{{ result.documentRevision.redaction.note }}</p>
+            </dd>
             <dt>片段数</dt><dd>{{ segments.length }}</dd>
             <dt>要素数</dt><dd>{{ elements.length }}</dd>
             <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
             <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
-            <dt>来源</dt><dd>{{ result.provenance?.sourceKind === 'FINAL' ? '最终裁定成果' : '个人独立提交' }} · {{ selectedSnapshot?.ownerName }}</dd>
+            <dt>来源</dt><dd>{{ sourceLabel(result.provenance?.sourceKind) }} · {{ selectedSnapshot?.ownerName }}</dd>
           </dl>
 
           <details class="ref-box technical-details mt">

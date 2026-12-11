@@ -297,7 +297,8 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
 
         UUID snapshotId = UUID.randomUUID();
         String contentHash = Hashes.sha256(Json.write(payload) + ":" + draft.contentHash());
-        snapshots.insertSnapshot(snapshotId, taskId, user.userId(), "PERSONAL", ctx.activeSegId(),
+        String sourceKind = "DEMO".equals(ctx.kind()) ? "DEMO" : "PERSONAL";
+        snapshots.insertSnapshot(snapshotId, taskId, user.userId(), sourceKind, ctx.activeSegId(),
                 ctx.guideVersionId(), contentHash, draft.revision());
         List<SnapshotReadPort.ElementItem> snapshotElements = new ArrayList<>();
         for (ArgumentPayload.ElementInput e : safe(payload.elements())) {
@@ -355,11 +356,13 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         var access = auth.requireTaskRead(taskId);
         SnapshotView view = snapshots.load(taskId, snapshotId);
         if (access.canAdjudicate()) return view;
-        if ("PERSONAL".equals(view.sourceKind())) {
+        if (view.ownerId() != null) {
             if (access.canWriteOwnAnnotation() && user.userId().equals(view.ownerId())) return view;
         } else {
             var ctx = taskContext.context(taskId);
-            if (view.valid() && snapshotId.equals(ctx.currentFinalId()) && view.segVersionId().equals(ctx.activeSegId())) {
+            boolean active = "DEMO".equals(view.sourceKind())
+                    ? snapshotId.equals(ctx.publishedDemoId()) : snapshotId.equals(ctx.currentFinalId());
+            if (view.valid() && active && view.segVersionId().equals(ctx.activeSegId())) {
                 return view;
             }
         }

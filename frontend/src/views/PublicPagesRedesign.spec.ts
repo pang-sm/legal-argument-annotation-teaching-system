@@ -25,7 +25,7 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); session.user = null })
 
 it('首页不重复账号身份，已有两种可申请角色时仍可展开查看申请状态', async () => {
-  vi.mocked(api.get).mockImplementation(async path => path === '/role-applications/me' ? [{ id: 'a', requestedRole: 'STUDENT', state: 'APPROVED' }] : [])
+  vi.mocked(api.get).mockImplementation(async path => path === '/role-applications/me' ? [{ id: 'a', requestedRole: 'STUDENT', state: 'APPROVED' }] : { items: [] })
   const w = await render(HomeView)
   expect(w.find('.page-head').text()).not.toContain('chen')
   expect(w.find('.page-head').text()).not.toContain('ANNOTATOR')
@@ -35,7 +35,7 @@ it('首页不重复账号身份，已有两种可申请角色时仍可展开查�
 })
 
 it('任务主动作去重且保留不同工作台授权入口，成员身份使用中文', async () => {
-  vi.mocked(api.get).mockResolvedValue([{ id: 't', name: '任务', kind: 'FORMAL', myRole: 'ANNOTATOR', canAnnotate: true, canAdjudicate: true, members: [{ userId: 'u', displayName: '李同学', memberKind: 'ANNOTATOR', active: true }] }])
+  vi.mocked(api.get).mockResolvedValue({ page: 1, total: 1, items: [{ id: 't', name: '任务', kind: 'FORMAL', myRole: 'ANNOTATOR', canAnnotate: true, canAdjudicate: true, members: [{ userId: 'u', displayName: '李同学', memberKind: 'ANNOTATOR', active: true }] }] })
   const w = await render(TaskListView)
   expect(w.findAll('a[href="/tasks/t/workbench"]')).toHaveLength(1)
   expect(w.find('a[href="/tasks/t/workbench"]').text()).toBe('进入标注工作台')
@@ -46,7 +46,7 @@ it('任务主动作去重且保留不同工作台授权入口，成员身份使�
 })
 
 it('可选案件元数据默认折叠但保留导入值，文档标识收进详情', async () => {
-  vi.mocked(api.get).mockImplementation(async path => path === '/documents/mine' ? { items: [{ id: 'document-uuid', title: '文书', documentType: 'ORDINARY' }] } : [])
+  vi.mocked(api.get).mockImplementation(async path => path === '/guides?state=ACTIVE' ? { items: [] } : path === '/documents/mine' ? { items: [{ id: 'document-uuid', title: '文书', documentType: 'ORDINARY' }] } : [])
   vi.mocked(api.form).mockResolvedValue({ documentId: 'document-uuid', revisionId: 'r', title: '文书', frozenText: '甲。', textLengthCp: 2, candidateStartCp: 0, candidateEndCp: 2, warnings: [] })
   const w = await render(DocumentsView)
   expect(w.find('.metadata-details').attributes('open')).toBeUndefined()
@@ -72,7 +72,7 @@ it('示范选择器只展示任务名，真实文书全名在摘要完整保留�
 })
 
 it('文书范围预览保留 Unicode 码点边界及相邻真实上下文', async () => {
-  vi.mocked(api.get).mockImplementation(async path => path === '/documents/mine' ? { items: [] } : [])
+  vi.mocked(api.get).mockImplementation(async path => path === '/guides?state=ACTIVE' ? { items: [] } : path === '/documents/mine' ? { items: [] } : [])
   vi.mocked(api.form).mockResolvedValue({ documentId: 'd', revisionId: 'r', title: '文书', frozenText: '前𠀀段。理由正文。后𠀀段', textLengthCp: 12, candidateStartCp: 4, candidateEndCp: 9, warnings: [] })
   const w = await render(DocumentsView)
   await w.get('textarea').setValue('前𠀀段。理由正文。后𠀀段')

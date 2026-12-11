@@ -10,9 +10,8 @@ import { sliceCp } from '@/utils/codepoints'
 
 interface DirectoryUser {
   id: string
-  loginName: string
   displayName: string
-  roles: string[]
+  role: string
 }
 
 const router = useRouter()
@@ -23,6 +22,8 @@ const form = reactive({
   sourceUri: '',
   answerPublic: false,
   text: '',
+  redactionScope: '',
+  redactionNote: '',
   file: null as File | null
 })
 const metadata = reactive<CaseMetadata>({})
@@ -32,6 +33,27 @@ const importPanelOpen = ref(true)
 const scopeStart = ref(0)
 const scopeEnd = ref(0)
 const scopeId = ref<string | null>(null)
+const pendingWrites = new Map<string, { signature: string; key: string }>()
+let importFile: File | null = null
+type RevisionSummary = { id: string; revisionNo: number; parseNote: string; createdAt: string }
+type RevisionDetail = RevisionSummary & {
+  frozenText: string; redaction: { applied: boolean; scope?: string; note?: string }
+}
+const history = ref<{ documentId: string; items: RevisionSummary[]; page: number; total: number } | null>(null)
+const revision = ref<RevisionDetail | null>(null)
+const revisionText = ref('')
+const revisionScope = ref('')
+const revisionNote = ref('')
+const historyLoading = ref(false)
+
+function operation(name: string, body: unknown): string {
+  const signature = JSON.stringify(body)
+  const previous = pendingWrites.get(name)
+  if (previous?.signature === signature) return previous.key
+  const key = crypto.randomUUID()
+  pendingWrites.set(name, { signature, key })
+  return key
+}
 
 // 确认只对应一组具体边界，后续编辑必须重新确认。
 watch([scopeStart, scopeEnd], () => { scopeId.value = null })
@@ -95,6 +117,8 @@ async function doImport() {
     data.append('answerPublic', String(form.answerPublic))
     data.append('metadata', metadataPayload())
     if (form.sourceUri.trim()) data.append('sourceUri', form.sourceUri.trim())
+    if (form.redactionScope.trim()) data.append('redactionScope', form.redactionScope.trim())
+    if (form.redactionNote.trim()) data.append('redactionNote', form.redactionNote.trim())
     if (form.file) {
       data.append('file', form.file)
     } else if (form.text.trim()) {
@@ -103,14 +127,15 @@ async function doImport() {
       toastWarn('请上传文件或粘贴文书正文')
       return
     }
-    const result = await api.form<ImportResult>('/documents/import', data)
-    imported.value = result
-    importPanelOpen.value = false
-    scopeStart.value = result.candidateStartCp
-    scopeEnd.value = result.candidateEndCp
-    scopeId.value = null
-    taskForm.name = result.title + ' 标注任务'
-    taskForm.kind = result.answerPublic ? 'DEMO' : 'FORMAL'
+    if (importFile !== form.file) pendingWrites.delete('import')
+    importFile = form.file
+    const signature = [...data.entries()].map(([field, value]) =>
+      [field, typeof value === 'string' ? value : value.name])
+    const result = await api.form<ImportResult>('/documents/import', data, {
+      idempotencyKey: operation('import', signature)
+    })
+    pendingWrites.delete('import')
+    displayImported(result)
     if (result.warnings.length) {
       toastWarn('文书已导入，但范围识别存在提示，请人工确认边界')
     } else {
@@ -124,15 +149,80 @@ async function doImport() {
   }
 }
 
+function displayImported(result: ImportResult) {
+  imported.value = result
+  importPanelOpen.value = false
+  scopeStart.value = result.candidateStartCp
+  scopeEnd.value = result.candidateEndCp
+  scopeId.value = null
+  taskForm.name = result.title + ' 标注任务'
+  taskForm.kind = result.answerPublic ? 'DEMO' : 'FORMAL'
+}
+
+async function loadHistory(documentId: string, page = 1) {
+  historyLoading.value = true
+  history.value = null
+  revision.value = null
+  try {
+    const data = await api.get<{ items: RevisionSummary[]; page: number; total: number }>(
+      `/documents/${documentId}/revisions?page=${page}`
+    )
+    history.value = { documentId, ...data }
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function readRevision(item: RevisionSummary) {
+  if (!history.value) return
+  historyLoading.value = true
+  revision.value = null
+  try {
+    revision.value = await api.get<RevisionDetail>(`/documents/${history.value.documentId}/revisions/${item.id}`)
+    revisionText.value = revision.value.frozenText
+    revisionScope.value = revision.value.redaction.scope ?? ''
+    revisionNote.value = revision.value.redaction.note ?? ''
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function saveRevision() {
+  if (!history.value || !revision.value) return
+  const source = history.value.documentId
+  const expected = revision.value.revisionNo
+  const body = { text: revisionText.value, redactionScope: revisionScope.value, redactionNote: revisionNote.value }
+  busy.value = true
+  try {
+    const result = await api.post<ImportResult>(`/documents/${source}/revisions`, body, {
+      ifMatch: expected, idempotencyKey: operation('revision', [source, expected, body])
+    })
+    pendingWrites.delete('revision')
+    displayImported(result)
+    await loadHistory(source)
+    toastOk('新修订已保存，请确认新版本的裁判理由范围')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
 async function confirmScope() {
   if (!imported.value) return
   busy.value = true
   try {
-    const scope = await api.post<{ id: string }>(`/documents/${imported.value.documentId}/scopes`, {
-      revisionId: imported.value.revisionId,
-      startCp: scopeStart.value,
-      endCp: scopeEnd.value
+    const path = `/documents/${imported.value.documentId}/scopes`
+    const body = { revisionId: imported.value.revisionId, startCp: scopeStart.value, endCp: scopeEnd.value }
+    const revision = imported.value.revisionNo
+    const scope = await api.post<{ id: string }>(path, body, {
+      ifMatch: revision, idempotencyKey: operation('scope', [path, revision, body])
     })
+    pendingWrites.delete('scope')
     scopeId.value = scope.id
     toastOk('裁判理由范围已确认，可以创建任务')
   } catch (e) {
@@ -145,14 +235,16 @@ async function confirmScope() {
 async function createTask() {
   busy.value = true
   try {
-    const task = await api.post<TaskView>('/tasks', {
+    const body = {
       name: taskForm.name,
       scopeId: scopeId.value,
       guideVersionId: taskForm.guideVersionId,
       kind: taskForm.kind,
       annotatorIds: taskForm.annotatorIds,
       adjudicatorId: taskForm.adjudicatorId
-    })
+    }
+    const task = await api.post<TaskView>('/tasks', body, { idempotencyKey: operation('task', body) })
+    pendingWrites.delete('task')
     toastOk('任务已创建')
     await router.push(`/tasks/${task.id}/result`)
   } catch (e) {
@@ -182,8 +274,8 @@ async function loadDocuments() {
 async function loadOptions() {
   optionsLoading.value = true
   try {
-    const guides = await api.get<GuideVersion[]>('/guides')
-    const active = guides.find((v) => v.state === 'ACTIVE')
+    const { items: guides } = await api.get<{ items: GuideVersion[] }>('/guides?state=ACTIVE')
+    const active = guides[0]
     const loadedAnnotators = await api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
     const loadedAdjudicators = await api.get<DirectoryUser[]>('/directory/users?role=ADJUDICATOR')
     guideVersions.value = guides
@@ -300,6 +392,13 @@ onMounted(async () => {
         </label>
 
         <label class="fld">原始文书来源 URI（可选）<input v-model="form.sourceUri" maxlength="2048" placeholder="https://…" /></label>
+        <details class="ref-box mt">
+          <summary>登记已实施的脱敏（可选）</summary>
+          <div class="form-grid">
+            <label class="fld">处理范围<input v-model="form.redactionScope" maxlength="1000" /></label>
+            <label class="fld">处理说明<input v-model="form.redactionNote" maxlength="2000" /></label>
+          </div>
+        </details>
         <details class="metadata-details ref-box mt">
           <summary>填写案件元数据（可选）</summary>
           <div v-if="form.documentType === 'ORDINARY'" class="form-grid">
@@ -436,7 +535,7 @@ onMounted(async () => {
             <select v-model="taskForm.adjudicatorId">
               <option value="">请选择</option>
               <option v-for="user in adjudicators" :key="user.id" :value="user.id">
-                {{ user.displayName }}（{{ user.loginName }}）
+                {{ user.displayName }}
               </option>
             </select>
           </label>
@@ -452,7 +551,7 @@ onMounted(async () => {
               @change="toggleAnnotator(user.id)"
             />
             <b>{{ user.displayName }}</b>
-            <span class="mono">{{ user.loginName }}</span>
+
             <span class="spacer"></span>
             <span v-if="taskForm.adjudicatorId === user.id" class="pill pill-err">同时被选为裁定者（正式任务禁止兼任）</span>
           </label>
@@ -491,11 +590,38 @@ onMounted(async () => {
                   {{ document.answerPublic ? '是（仅示范/试标）' : '否' }}
                 </span>
               </td>
-              <td><details class="document-technical"><summary>文档标识</summary><code>{{ document.id }}</code></details></td>
+              <td>
+                <button type="button" class="btn-mini" :disabled="historyLoading || busy" @click="loadHistory(document.id)">修订历史</button>
+                <details class="document-technical"><summary>文档标识</summary><code>{{ document.id }}</code></details>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <section v-if="history" class="mt">
+        <h3>文书修订历史</h3>
+        <div class="row">
+          <button v-for="item in history.items" :key="item.id" type="button" class="btn-mini"
+            :disabled="historyLoading || busy" @click="readRevision(item)">第 {{ item.revisionNo }} 版</button>
+          <button v-if="history.page > 1" type="button" class="btn-mini"
+            @click="loadHistory(history.documentId, history.page - 1)">上一页</button>
+          <button v-if="history.page * 20 < history.total" type="button" class="btn-mini"
+            @click="loadHistory(history.documentId, history.page + 1)">下一页</button>
+        </div>
+        <template v-if="revision">
+          <p>{{ revision.redaction.applied ? '脱敏范围｜' + revision.redaction.scope : '未登记脱敏处理' }}</p>
+          <p v-if="revision.redaction.applied">{{ revision.redaction.note }}</p>
+          <form v-if="history.page === 1 && history.items[0]?.id === revision.id" class="mt" @submit.prevent="saveRevision">
+            <label class="fld">新版本正文<textarea v-model="revisionText" rows="6" required /></label>
+            <div class="form-grid mt">
+              <label class="fld">已实施的脱敏范围<input v-model="revisionScope" maxlength="1000" /></label>
+              <label class="fld">处理说明<input v-model="revisionNote" maxlength="2000" /></label>
+            </div>
+            <button type="submit" class="btn btn-primary mt" :disabled="busy || !revisionText.trim()">保存为新修订</button>
+          </form>
+          <div v-else class="text-frame reason-preview">{{ revision.frozenText }}</div>
+        </template>
+      </section>
     </div>
   </section>
 </template>

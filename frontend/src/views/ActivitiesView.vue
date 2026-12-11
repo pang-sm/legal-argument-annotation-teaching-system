@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, TaskView } from '@/api/types'
+import type { ActivityView, PageView, TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole } from '@/stores/session'
@@ -10,18 +10,19 @@ import { toastError, toastOk, toastWarn } from '@/stores/toast'
 
 interface DirectoryUser {
   id: string
-  loginName: string
   displayName: string
-  roles: string[]
 }
 
 const router = useRouter()
 
 const activities = ref<ActivityView[]>([])
+const page = ref(1)
+const total = ref(0)
+const pageSize = 20
 const samples = ref<TaskView[]>([])
 const students = ref<DirectoryUser[]>([])
 const studentSearch = ref('')
-const filteredStudents = computed(() => students.value.filter(student => `${student.displayName} ${student.loginName}`.toLocaleLowerCase().includes(studentSearch.value.trim().toLocaleLowerCase())))
+const filteredStudents = computed(() => students.value.filter(student => student.displayName.toLocaleLowerCase().includes(studentSearch.value.trim().toLocaleLowerCase())))
 function selectVisibleStudents() { form.value.memberIds = [...new Set([...form.value.memberIds, ...filteredStudents.value.map(student => student.id)])] }
 const loading = ref(true)
 const error = ref('')
@@ -40,17 +41,24 @@ const plan = ref<{ key: string; startCp: number; endCp: number; quote: string }[
 
 const selectedSample = computed(() => samples.value.find((sample) => sample.id === form.value.demoTaskId) ?? null)
 
-async function load() {
+async function load(targetPage = page.value) {
   loading.value = true
   try {
-    const loadedActivities = await api.get<ActivityView[]>('/activities')
+    const query = targetPage > 1 ? `?page=${targetPage}&pageSize=${pageSize}` : ''
+    const loadedActivities = await api.get<PageView<ActivityView>>(`/activities${query}`)
     let loadedSamples = samples.value
     let loadedStudents = students.value
     if (hasRole('TEACHER')) {
       loadedSamples = await api.get<TaskView[]>('/demo-samples')
-      loadedStudents = await api.get<DirectoryUser[]>('/directory/users?role=STUDENT')
+      const groups = await Promise.all([
+        api.get<DirectoryUser[]>('/directory/users?role=STUDENT'),
+        api.get<DirectoryUser[]>('/directory/users?role=ANNOTATOR')
+      ])
+      loadedStudents = [...new Map(groups.flat().map(user => [user.id, user])).values()]
     }
-    activities.value = loadedActivities
+    activities.value = loadedActivities.items
+    page.value = loadedActivities.page
+    total.value = loadedActivities.total
     samples.value = loadedSamples
     students.value = loadedStudents
     loaded.value = true
@@ -119,7 +127,7 @@ async function createActivity() {
     const body = {
       name: form.value.name,
       demoTaskId: selectedSample.value?.id,
-      demoFinalSnapshotId: selectedSample.value?.currentFinalId,
+      demoSnapshotId: selectedSample.value?.publishedDemoId,
       standardSegVersionId: selectedSample.value?.activeSegId,
       scopeId: selectedSample.value?.scopeId,
       guideVersionId: selectedSample.value?.guideVersionId,
@@ -149,18 +157,18 @@ onMounted(load)
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动' }]"
   >
     <template #actions>
-      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button>
+      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load()">刷新</button>
     </template>
   </PageHeader>
 
-  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />
+  <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load()" />
 
   <div v-if="loading" class="empty">加载教学活动…</div>
   <template v-else-if="!error || loaded">
     <section class="section-block">
       <div class="section-title-bar">
         <h2>{{ hasRole('TEACHER') ? '我管理的教学活动' : '我参与的教学活动' }}</h2>
-        <span class="note">共 {{ activities.length }} 项</span>
+        <span class="note">共 {{ total }} 项</span>
       </div>
       <div v-if="activities.length === 0" class="empty">暂无教学活动。</div>
       <div v-else class="grid-3">
@@ -168,14 +176,19 @@ onMounted(load)
           <b>{{ activity.name }}</b>
           <em>{{ activity.documentTitle }}</em>
           <div class="row tight mt-sm">
-            <span class="note">当前成员 {{ activity.memberCount }} 人 · 累计已提交 {{ activity.submittedCount }} 人</span>
+            <span v-if="activity.myRole === 'TEACHER'" class="note">当前成员 {{ activity.memberCount }} 人 · 累计已提交 {{ activity.submittedCount }} 人</span>
           </div>
-          <div class="mt-sm">
+          <div v-if="activity.myRole === 'TEACHER'" class="mt-sm">
             <span :class="activity.answerPublished ? 'chip chip-ok' : 'chip chip-half'">
               {{ activity.answerPublished ? `标准答案已发布${activity.answerVersion == null ? '' : ` v${activity.answerVersion}`}` : '待配置标准答案' }}
             </span>
           </div>
         </router-link>
+      </div>
+      <div v-if="total > pageSize" class="row mt">
+        <button type="button" class="btn btn-ghost sm" :disabled="page <= 1" @click="load(page - 1)">上一页</button>
+        <span class="note">第 {{ page }} 页</span>
+        <button type="button" class="btn btn-ghost sm" :disabled="page * pageSize >= total" @click="load(page + 1)">下一页</button>
       </div>
     </section>
 
@@ -219,7 +232,7 @@ onMounted(load)
       <h4 class="mt">学生成员</h4>
       <div v-if="students.length === 0" class="note">暂无可选学生账号。</div>
       <template v-else>
-      <label class="fld mt">搜索学生<input v-model="studentSearch" aria-label="搜索学生姓名或账号" placeholder="输入姓名或账号" /></label>
+      <label class="fld mt">搜索学生<input v-model="studentSearch" aria-label="搜索学生姓名" placeholder="输入姓名" /></label>
       <div class="row member-selection-actions"><button type="button" class="btn btn-ghost sm" :disabled="!filteredStudents.length" @click="selectVisibleStudents">全选当前结果</button><button type="button" class="btn btn-ghost sm" :disabled="!form.memberIds.length" @click="form.memberIds = []">清空选择</button><span class="note">当前显示 {{ filteredStudents.length }} / {{ students.length }} 人</span></div>
       <div class="member-list">
         <label v-for="student in filteredStudents" :key="student.id" class="member-row" style="cursor: pointer">
@@ -229,7 +242,6 @@ onMounted(load)
             @change="toggleStudent(student.id)"
           />
           <b>{{ student.displayName }}</b>
-          <span class="mono">{{ student.loginName }}</span>
         </label>
       </div>
       <p v-if="!filteredStudents.length" class="empty">没有匹配的学生账号。</p>

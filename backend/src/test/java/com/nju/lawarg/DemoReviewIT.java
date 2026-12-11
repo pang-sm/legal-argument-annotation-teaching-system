@@ -2,6 +2,8 @@ package com.nju.lawarg;
 
 import com.nju.lawarg.support.TestApi;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
 import java.util.List;
@@ -78,6 +80,11 @@ class DemoReviewIT extends SupportFlows {
         ResponseEntity<Map> finalized = finalizeTask(reviewerSession, taskId,
                 ((Number) adjudication.get("revision")).longValue(), true);
         assertThat(finalized.getStatusCode().value()).as(String.valueOf(finalized.getBody())).isEqualTo(200);
+        UUID preparedId = UUID.fromString(finalized.getBody().get("finalSnapshotId").toString());
+        assertThat(jdbc.queryForObject("select source_kind from annotation_snapshot where id=?", String.class, preparedId))
+                .isEqualTo("DEMO");
+        assertThat(api().get(creatorSession, "/api/v1/tasks/" + taskId, Map.class).getBody())
+                .doesNotContainKeys("currentFinalId", "publishedDemoId");
 
         // 未审核前不能出现在示范列表
         List<Map<String, Object>> before = api().get(login(annotator), "/api/v1/demo-samples",
@@ -102,10 +109,37 @@ class DemoReviewIT extends SupportFlows {
         assertThat(api().post(creatorSession, "/api/v1/tasks/" + taskId + "/demo/submit", Map.of(), Map.class)
                 .getStatusCode().value()).isEqualTo(200);
 
-        ResponseEntity<Map> approved = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
-                Map.of("approve", true, "note", "已人工核对示范答案"), Map.class);
+        String publicationPath = "/api/v1/tasks/" + taskId + "/demo-publications";
+        var publicationBody = Map.of("segVersionId", segVersionId, "graphConfirmed", true,
+                "reviewNote", "已人工核对示范答案");
+        assertThat(api().post(reviewerSession, publicationPath, publicationBody, Map.class)
+                .getStatusCode().value()).isEqualTo(428);
+        var headers = api().headers(reviewerSession, true);
+        headers.set("If-Match", "\"" + (revision(adjudication) + 1) + "\"");
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        assertThat(rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(publicationBody, headers),
+                Map.class).getStatusCode().value()).isEqualTo(412);
+        headers.set("If-Match", "\"" + revision(adjudication) + "\"");
+        var incomplete = new java.util.HashMap<String, Object>(publicationBody);
+        incomplete.put("graphConfirmed", false);
+        assertThat(rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(incomplete, headers),
+                Map.class).getStatusCode().value()).isEqualTo(422);
+        var approved = rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(publicationBody, headers), Map.class);
         assertThat(approved.getStatusCode().value()).isEqualTo(200);
-        assertThat(approved.getBody().get("demoState")).isEqualTo("PUBLISHED");
+        assertThat(approved.getBody()).containsEntry("demoState", "PUBLISHED")
+                .containsEntry("snapshotId", preparedId.toString())
+                .containsEntry("publishedDemoId", preparedId.toString());
+        assertThat(rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(publicationBody, headers),
+                Map.class).getBody()).isEqualTo(approved.getBody());
+        assertThat(jdbc.queryForObject("select published_demo_id from annotation_task where id=?", UUID.class, taskId))
+                .isEqualTo(preparedId);
+        var reviewedResult = api().get(reviewerSession, "/api/v1/tasks/" + taskId + "/results/" + preparedId, Map.class);
+        assertThat(reviewedResult.getStatusCode().value()).isEqualTo(200);
+        var reviewedProvenance = com.nju.lawarg.common.Json.mapper().valueToTree(reviewedResult.getBody())
+                .at("/result/provenance");
+        assertThat(reviewedProvenance.path("sourceKind").asText()).isEqualTo("DEMO");
+        assertThat(reviewedProvenance.path("decisions").isArray()).isTrue();
+
 
         List<Map<String, Object>> after = api().get(login(annotator), "/api/v1/demo-samples",
                 List.class).getBody();
@@ -114,13 +148,16 @@ class DemoReviewIT extends SupportFlows {
         fixtures.user(learner, "STUDENT");
         List<Map<String, Object>> publicSamples = api().get(login(learner), "/api/v1/demo-samples", List.class).getBody();
         assertThat(publicSamples).extracting(m -> m.get("id")).contains(taskId.toString());
-        assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
-                + finalized.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(200);
+        var result = api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/" + preparedId, String.class);
+        assertThat(result.getStatusCode().value()).isEqualTo(200);
+        assertThat(result.getBody()).contains("\"sourceKind\":\"DEMO\"");
 
         var replacement = finalizeTask(reviewerSession, taskId, revision(adjudicationDraft(reviewerSession, taskId)), true);
         assertThat(replacement.getStatusCode().value()).isEqualTo(200);
         assertThat(api().get(creatorSession, "/api/v1/tasks/" + taskId, Map.class).getBody().get("demoState"))
                 .isEqualTo("PREPARING");
+        assertThat(jdbc.queryForObject("select published_demo_id from annotation_task where id=?", UUID.class, taskId))
+                .isNull();
         assertThat(api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/"
                 + replacement.getBody().get("finalSnapshotId"), Map.class).getStatusCode().value()).isEqualTo(403);
     }

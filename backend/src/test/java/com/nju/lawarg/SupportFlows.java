@@ -114,10 +114,11 @@ abstract class SupportFlows extends AbstractFlowIT {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> decide(TestApi.Session adjudicator, UUID taskId, Map<String, Object> body) {
         Map<String, Object> request = new java.util.LinkedHashMap<>(body);
-        if (!request.containsKey("expectedRevision") && !"CONFIRM_GRAPH".equals(request.get("action"))) {
-            request.put("expectedRevision", revision(adjudicationDraft(adjudicator, taskId)));
-        }
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, Map.class);
+        var current = adjudicationDraft(adjudicator, taskId);
+        request.putIfAbsent("expectedSegVersionId", current.get("segVersionId"));
+        long revision = request.get("expectedRevision") instanceof Number provided
+                ? provided.longValue() : revision(current);
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, revision, Map.class);
     }
 
     @SuppressWarnings("unchecked")
@@ -135,10 +136,9 @@ abstract class SupportFlows extends AbstractFlowIT {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> finalizeTask(TestApi.Session adjudicator, UUID taskId,
                                                long revision, boolean graphConfirmed) {
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/finalizations", Map.of(
-                "draftRevision", revision,
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/finalizations", Map.of(
                 "graphConfirmed", graphConfirmed,
-                "operationId", UUID.randomUUID().toString()), Map.class);
+                "segVersionId", adjudicationDraft(adjudicator, taskId).get("segVersionId")), revision, Map.class);
     }
 
     protected long revision(Map<String, Object> draft) {

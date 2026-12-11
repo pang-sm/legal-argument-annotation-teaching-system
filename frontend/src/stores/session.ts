@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { api, setCsrfToken } from '@/api/client'
 import type { Me, RoleCode } from '@/api/types'
+import { retryKey } from '@/utils/retryKey'
 
 export const session = reactive({
   user: null as Me | null,
@@ -32,8 +33,12 @@ export async function login(loginName: string, password: string): Promise<void> 
   session.error = ''
 }
 
+const registration = retryKey()
+
 export async function register(loginName: string, displayName: string, password: string) {
-  await api.post('/auth/register', { loginName, displayName, password })
+  const input = { loginName, displayName, password }
+  await api.post('/auth/register', input, { idempotencyKey: registration.forRequest(input) })
+  registration.clear()
 }
 
 export async function logout(): Promise<void> {

@@ -227,6 +227,10 @@ public class RelationValidator {
                     } else if (!nodeById.containsKey(relId)) {
                         b.error(ErrorCodes.UNKNOWN_RELATION_REF, "关系引用了不存在的子关系: " + relId,
                                 argPath, relId, "§5.2");
+                    } else if (kind == RelationKind.I && RelationKind.parse(nodeById.get(relId).kind())
+                            .filter(RelationKind.I::equals).isEmpty()) {
+                        b.error(ErrorCodes.INVALID_ARGUMENT, "同一关系仅可引用命题或已有同一组",
+                                argPath, relId, "§5.1.5");
                     }
                 }
                 String key = hasSegment ? "p:" + arg.segmentId() : "r:" + arg.relationId();

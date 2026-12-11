@@ -10,7 +10,7 @@ const options = { global: { stubs: { RouterLink: { props: ['to'], template: '<a 
 beforeEach(() => {
   vi.clearAllMocks()
   session.user = { userId: 'me', loginName: 'me', displayName: '测试', csrfToken: '', roles: ['CREATOR'] }
-  vi.mocked(api.get).mockImplementation(async (path) => path === '/tasks' ? [{ id: 'task', myRole: 'MANAGER', canAnnotate: false, canAdjudicate: false, name: '任务', kind: 'DEMO' }] : [])
+  vi.mocked(api.get).mockImplementation(async (path) => path === '/tasks' ? { items: [{ id: 'task', myRole: 'MANAGER', canAnnotate: false, canAdjudicate: false, name: '任务', kind: 'DEMO' }] } : [])
 })
 describe('首页业务入口', () => {
   it('创建者进入只读成果，不被送入无资格的裁定台', async () => {

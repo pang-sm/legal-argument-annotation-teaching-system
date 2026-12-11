@@ -11,5 +11,6 @@ public record RoleApplication(
         String reason,
         UUID decidedBy,
         Instant decidedAt,
-        Instant createdAt) {
+        Instant createdAt,
+        long revision) {
 }

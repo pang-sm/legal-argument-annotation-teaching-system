@@ -10,7 +10,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), put: vi.fn(), post: vi.fn(
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 vi.mock('@/stores/session', () => ({ hasRole: () => true }))
 const segments = ['S1', 'S2', 'S3'].map((key, index) => ({ key, quote: `片段原文${index + 1}`, startCp: index, endCp: index + 1 }))
-const activity = { id: 'activity', name: '练习', myRole: 'TEACHER', guideVersionId: 'guide', segments, members: [], answerKeyId: null }
+const activity = { id: 'activity', name: '练习', myRole: 'TEACHER', guideVersionId: 'guide', revision: 0, segments, members: [], answerKeyId: null }
 const attempt = { revision: '0', submitted: false, elements: [], relationNodes: [], roots: [] }
 const guide = { labels: [{ code: 'SF', definition: '个别事实判断：关于个案事实。' }, { code: 'SM-C', definition: '合同及合同解释：来源于合同。' }], sections: [] }
 const wrappers: VueWrapper[] = []
@@ -18,23 +18,23 @@ async function render(component: any) { const w = mount(component, { global: { s
 function button(w: VueWrapper, text: string) { return w.findAll('button').find(b => b.text() === text)! }
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : path.endsWith('/attempts/me') ? attempt : activity))
+  vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : path.endsWith('/attempts/me') ? attempt : activity))
 })
 afterEach(() => wrappers.splice(0).forEach(w => w.unmount()))
 
 describe('教学视觉重构的信息边界', () => {
   it('过滤掉已选学生后清除隐式选择，不能把旧学生加入活动', async () => {
-    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.startsWith('/directory') ? [{ id: 'alice', displayName: '甲同学', loginName: 'alice' }, { id: 'bob', displayName: '乙同学', loginName: 'bob' }] : path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? [] : activity))
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.startsWith('/directory') ? [{ id: 'alice', displayName: '甲同学', loginName: 'alice' }, { id: 'bob', displayName: '乙同学', loginName: 'bob' }] : path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : activity))
     const w = await render(ActivityView)
     await w.get('select[aria-label="选择学生账号"]').setValue('alice')
-    await w.get('input[aria-label="搜索可加入学生姓名或账号"]').setValue('bob')
+    await w.get('input[aria-label="搜索可加入学生姓名"]').setValue('乙')
     expect((w.get('select[aria-label="选择学生账号"]').element as HTMLSelectElement).value).toBe('')
     expect(button(w, '加入活动').attributes('disabled')).toBeDefined()
     await button(w, '加入活动').trigger('click')
     expect(api.patch).not.toHaveBeenCalled()
   })
   it('活动当前成员与累计提交分别展示，不把已移除学生的历史提交当作当前完成率', async () => {
-    vi.mocked(api.get).mockImplementation(async path => structuredClone(path === '/activities' ? [{ ...activity, memberCount: 0, submittedCount: 1 }] : []))
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path === '/activities' ? { items: [{ ...activity, memberCount: 0, submittedCount: 1 }], page: 1, pageSize: 20, total: 1 } : []))
     const w = mount(ActivitiesView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
     wrappers.push(w)
     await flushPromises()
@@ -63,7 +63,7 @@ describe('教学视觉重构的信息边界', () => {
     const item = { itemKey: 'S1', dimension: 'ELEMENT_LABEL', actual: 'SF', expected: 'SM-C', correct: false, guideRef: '§4.2', difference: '实际类型与标准结果不同' }
     const former = { learnerId: 'former', displayName: '原成员甲', state: 'SUBMITTED', answerVersion: 1, correct: 0, comparable: 1, differences: [item] }
     const summary = { memberCount: 1, submittedCount: 0, historicalSubmittedCount: 1, formerRows: [former], rows: [{ learnerId: 'new', displayName: '新成员乙', state: 'NOT_SUBMITTED', differences: [] }] }
-    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? guide : path.endsWith('/feedback') ? [item] : path.endsWith('/attempts/me') ? { ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 1 } : path.endsWith('/summary') ? summary : path.endsWith('/notes') || path.startsWith('/directory') ? [] : { ...activity, answerVersion: 2, answerPublished: true }))
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? guide : path.endsWith('/feedback') ? [item] : path.endsWith('/attempts/me') ? { ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 1 } : path.endsWith('/summary') ? summary : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : { ...activity, answerVersion: 2, answerPublished: true }))
     const response = await render(AttemptView)
     expect(response.get('.feedback-report').text()).toContain('本次答案版本 v1')
     expect(response.get('.feedback-report').text()).not.toContain('v2')
@@ -142,16 +142,16 @@ describe('教学视觉重构的信息边界', () => {
       labels: [{ code: 'IS', definition: '入题句：开启说理。', sectionKey: 'bound-non-proposition' }]
     }
     const item = { itemKey: 'S1', dimension: 'ELEMENT_LABEL', expected: 'IS', actual: 'SF', correct: false, difference: '类型不同', guideRef: 'bound-non-proposition' }
-    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? boundGuide : path.endsWith('/feedback') ? [item] : path.endsWith('/attempts/me') ? { ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 1 } : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : activity))
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.includes('/guides/') ? boundGuide : path.endsWith('/feedback') ? [item] : path.endsWith('/attempts/me') ? { ...attempt, submitted: true, snapshotId: 'snapshot', answerVersion: 1 } : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : activity))
     const teacher = await render(ActivityView)
     await teacher.get('select[aria-label="S1 标准要素类型"]').setValue('IS')
     expect(teacher.get('.question-preview').text()).toContain('4.1 非命题要素')
     vi.mocked(api.post).mockResolvedValue({ id: 'key', versionNo: 1 })
     await button(teacher, '生成并发布新答案版本').trigger('click')
     await flushPromises()
-    expect(api.post).toHaveBeenCalledWith('/activities/activity/answer-keys', { items: [
+    expect(api.post).toHaveBeenCalledWith('/activities/activity/answer-keys', { publish: true, items: [
       { itemKey: 'S1', dimension: 'ELEMENT_LABEL', expectedValue: { labelCode: 'IS' }, enabled: true, guideSection: 'bound-non-proposition' }
-    ] })
+    ] }, { ifMatch: 0, idempotencyKey: expect.any(String) })
     const learner = mount(AttemptView, { global: { stubs: { RouterLink: {
       props: ['to'], template: '<a :data-target="JSON.stringify(to)"><slot /></a>'
     } } } })
@@ -170,11 +170,13 @@ describe('教学视觉重构的信息边界', () => {
     vi.mocked(api.post).mockResolvedValueOnce({ id: 'key', versionNo: 2 }).mockResolvedValueOnce({})
     await button(w, '生成并发布新答案版本').trigger('click')
     await flushPromises()
-    expect(api.post).toHaveBeenCalledWith('/activities/activity/answer-keys', { items: [{ itemKey: 'S(P:S2,P:S1)', dimension: 'RELATION_KEY', expectedValue: { canonicalKey: 'S(P:S2,P:S1)' }, guideSection: '§5.1', enabled: true }] })
-    expect(api.post).toHaveBeenCalledWith('/activities/activity/answer-keys/key/publish', {})
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith('/activities/activity/answer-keys', { publish: true, items: [
+      { itemKey: 'S(P:S2,P:S1)', dimension: 'RELATION_KEY', expectedValue: { canonicalKey: 'S(P:S2,P:S1)' }, guideSection: '§5.1', enabled: true }
+    ] }, { ifMatch: 0, idempotencyKey: expect.any(String) })
   })
   it('教师配置中文展示已有答案，把原始数据收进高级详情', async () => {
-    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.endsWith('/answer-keys/current') ? { id: 'key', versionNo: 1, state: 'PUBLISHED', items: [{ id: 'i', itemKey: 'S1', dimension: 'ELEMENT_LABEL', expectedValue: '{"labelCode":"SF"}', enabled: true, guideSection: '§4.2' }] } : path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : { ...activity, answerKeyId: 'key' }))
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.endsWith('/answer-keys/current') ? { id: 'key', versionNo: 1, state: 'PUBLISHED', items: [{ id: 'i', itemKey: 'S1', dimension: 'ELEMENT_LABEL', expectedValue: '{"labelCode":"SF"}', enabled: true, guideSection: '§4.2' }] } : path.includes('/guides/') ? guide : path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : { ...activity, answerKeyId: 'key' }))
     const w = await render(ActivityView)
     expect(w.find('.answer-table').text()).toContain('SF · 个别事实判断')
     expect(w.find('.answer-table').text()).not.toContain('ELEMENT_LABEL')
@@ -182,9 +184,9 @@ describe('教学视觉重构的信息边界', () => {
     expect(w.find('details.answer-technical').exists()).toBe(true)
   })
   it('建课成员可搜索、全选当前结果、清空，隐藏内部角色码', async () => {
-    vi.mocked(api.get).mockImplementation(async path => path === '/directory/users?role=STUDENT' ? [{ id: 'a', displayName: '张同学', loginName: '001', roles: ['STUDENT'] }, { id: 'b', displayName: '李同学', loginName: '002', roles: ['STUDENT'] }] : [])
+    vi.mocked(api.get).mockImplementation(async path => path === '/directory/users?role=STUDENT' ? [{ id: 'a', displayName: '张同学', loginName: '001', roles: ['STUDENT'] }, { id: 'b', displayName: '李同学', loginName: '002', roles: ['STUDENT'] }] : path === '/activities' ? { items: [], page: 1, pageSize: 20, total: 0 } : [])
     const w = await render(ActivitiesView)
-    await w.find('input[aria-label="搜索学生姓名或账号"]').setValue('张')
+    await w.find('input[aria-label="搜索学生姓名"]').setValue('张')
     expect(w.findAll('.member-row')).toHaveLength(1)
     await button(w, '全选当前结果').trigger('click')
     expect(w.text()).toContain('已选 1 名学生')

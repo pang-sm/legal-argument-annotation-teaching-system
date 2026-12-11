@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
-import type { RoleApplication, TaskView } from '@/api/types'
+import type { PageView, RoleApplication, TaskView } from '@/api/types'
+import { retryKey } from '@/utils/retryKey'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
@@ -17,6 +18,7 @@ const loaded = ref(false)
 const applyRole = ref<'STUDENT' | 'ANNOTATOR'>('STUDENT')
 const applyReason = ref('')
 const applying = ref(false)
+const applicationRequest = retryKey()
 
 const quickLinks = computed(() => {
   const entries: { title: string; to: string }[] = []
@@ -69,7 +71,8 @@ function taskEntryLink(task: TaskView): string {
 async function load() {
   loading.value = true
   try {
-    const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR') ? await api.get<TaskView[]>('/tasks') : []
+    const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')
+      ? (await api.get<PageView<TaskView>>('/tasks')).items : []
     const loadedApplications = await api.get<RoleApplication[]>('/role-applications/me')
     tasks.value = loadedTasks
     applications.value = loadedApplications
@@ -86,7 +89,9 @@ async function load() {
 async function submitApplication() {
   applying.value = true
   try {
-    await api.post('/role-applications', { requestedRole: applyRole.value, reason: applyReason.value })
+    const input = { requestedRole: applyRole.value, reason: applyReason.value }
+    await api.post('/role-applications', input, { idempotencyKey: applicationRequest.forRequest(input) })
+    applicationRequest.clear()
     toastOk('申请已提交，等待管理员审批')
     applyReason.value = ''
     await load()

@@ -25,6 +25,9 @@ public class TestFixtures {
     public static final String REASON_TEXT = "依法成立的合同，自成立时生效。当事人应当按照约定全面履行自己的义务。"
             + "本案中，原、被告之间系劳务合同关系，原告已依约提供劳务。";
 
+    private static final String FIXTURE_PASSWORD_HASH =
+            new BCryptPasswordEncoder().encode(AbstractIntegrationTest.DEMO_PASSWORD);
+
     private final AccountRepository accounts;
     private final RoleGrantRepository grants;
     private final GuideService guides;
@@ -44,7 +47,7 @@ public class TestFixtures {
         UUID id = accounts.findByLoginName(login).map(UserAccount::id).orElseGet(() -> {
             UUID newId = UUID.randomUUID();
             accounts.insert(new UserAccount(newId, login, login + " 显示名",
-                    new BCryptPasswordEncoder().encode(AbstractIntegrationTest.DEMO_PASSWORD),
+                    FIXTURE_PASSWORD_HASH,
                     "ACTIVE", 0, Instant.now(), Instant.now()));
             return newId;
         });
@@ -77,8 +80,19 @@ public class TestFixtures {
                     seed.path("labels").forEach(l -> labels.add(new GuideService.LabelInput(
                             l.path("code").asText(), l.path("baseType").asText(), l.path("proposition").asBoolean(),
                             l.path("sectionKey").asText(), l.path("definition").asText())));
-                    GuideVersion version = guides.register(adminId, "v1.2-test", "test-source", sections, labels);
-                    return guides.activate(adminId, version.id()).id();
+                    UUID id = UUID.randomUUID();
+                    guideRepository.insertVersion(new GuideVersion(id, "v1.2-test", null, Hashes.sha256("test-source"),
+                            "DRAFT", null, null, Instant.now()));
+                    for (int i = 0; i < sections.size(); i++) {
+                        var section = sections.get(i);
+                        guideRepository.insertEntry(new com.nju.lawarg.guide.domain.GuideEntry(UUID.randomUUID(), id,
+                                section.sectionKey(), section.title(), section.body(), section.exampleRef(), i));
+                    }
+                    labels.forEach(label -> guideRepository.insertLabel(new com.nju.lawarg.guide.domain.LabelDefinition(
+                            UUID.randomUUID(), id, label.code(), label.baseType(), label.proposition(), label.sectionKey(),
+                            label.definition())));
+                    guideRepository.activate(id, adminId);
+                    return id;
                 });
     }
 

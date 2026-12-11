@@ -6,7 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.adjudication.domain.AdjudicationDecision;
 import com.nju.lawarg.adjudication.infrastructure.AdjudicationRepository;
 import com.nju.lawarg.adjudication.infrastructure.ComparisonRoundRepository;
-import com.nju.lawarg.annotation.infrastructure.SnapshotRepository;
+import com.nju.lawarg.annotation.application.SegmentationService;
+import com.nju.lawarg.argument.application.RelationKeys;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Json;
@@ -23,35 +24,35 @@ import java.util.*;
 public class AdjudicationMaterializer {
     private final GuideService guides;
     private final AdjudicationRepository repository;
-    private final SnapshotRepository snapshots;
+    private final SnapshotReadPort snapshots;
+    private final SegmentationService segmentation;
 
     private final ComparisonRoundRepository rounds;
 
     public AdjudicationMaterializer(GuideService guides, AdjudicationRepository repository,
-                                   SnapshotRepository snapshots, ComparisonRoundRepository rounds) {
+                                   SnapshotReadPort snapshots, ComparisonRoundRepository rounds,
+                                   SegmentationService segmentation) {
         this.guides = guides;
         this.repository = repository;
         this.snapshots = snapshots;
         this.rounds = rounds;
+        this.segmentation = segmentation;
     }
 
-    String validateRelabel(RelationPreview preview, UUID taskId, TaskContext ctx, UUID roundId, Set<String> segments,
+    RelationPreview validateRelabel(ArgumentPayload.RelationNodeInput preview, UUID taskId, TaskContext ctx,
+                          UUID roundId, Map<String, Integer> ordinals,
                           com.nju.lawarg.argument.application.RelationValidator validator) {
         Materialized current = materialize(taskId, ctx, roundId);
         Map<String, ArgumentPayload.RelationNodeInput> nodes = new LinkedHashMap<>();
         for (var node : current.payload().relationNodes()) { nodes.put(node.id(), node); }
-        Map<String, String> references = new HashMap<>();
-        for (String id : nodes.keySet()) {
-            references.put(canonicalOfPayloadNode(id, nodes), id);
-            references.put(id, id);
-        }
-        var candidate = resolveRelabel(preview.node(), references, UUID.randomUUID());
+        Map<String, String> references = nodeReferences(nodes, ordinals, false);
+        var candidate = resolveRelabel(preview, references, UUID.randomUUID());
         if (candidate == null) {
             throw ApiException.unprocessable(ErrorCodes.UNRESOLVED_RELATION, "重标关系的子关系尚未裁定或不存在");
         }
         nodes.put(candidate.id(), candidate);
         Map<String, String> labels = new HashMap<>();
-        for (String segment : segments) { labels.put(segment, ""); }
+        for (String segment : ordinals.keySet()) { labels.put(segment, ""); }
         for (var element : current.payload().elements()) { labels.put(element.segmentId(), element.labelCode()); }
         var payload = new ArgumentPayload("1.0", current.payload().elements(),
                 new ArrayList<>(nodes.values()), List.of(candidate.id()));
@@ -60,7 +61,8 @@ public class AdjudicationMaterializer {
             throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "重标关系结构校验未通过",
                     result.errors().stream().map(com.nju.lawarg.argument.application.ValidationResult.Issue::toDetails).toList());
         }
-        return canonicalOfPayloadNode(candidate.id(), nodes);
+        String key = RelationKeys.of(result.normalized(), ordinals::get).comparison().get(candidate.id());
+        return new RelationPreview(key, candidate);
     }
     // ------------------------------------------------------------ 物化
 
@@ -90,6 +92,16 @@ public class AdjudicationMaterializer {
     private Materialized materialize(UUID taskId, TaskContext ctx, UUID roundId, boolean legacyNodeIds) {
         GuideRuleSet guide = guides.ruleSet(ctx.guideVersionId());
         List<AdjudicationDecision> decisions = repository.decisions(taskId);
+        var roundKeys = new HashMap<UUID, RelationKeys>();
+        Map<String, Set<String>> aliases = new HashMap<>();
+        if (!legacyNodeIds && roundId != null) {
+            for (var member : rounds.members(roundId)) {
+                var keys = roundKeys.computeIfAbsent(member.snapshotId(), id -> RelationKeys.of(snapshots.load(taskId, id)));
+                keys.original().forEach((id, oldKey) -> aliases.computeIfAbsent(oldKey, ignored -> new HashSet<>())
+                        .add(keys.comparison().get(id)));
+            }
+        }
+        var effectiveTargets = new HashMap<UUID, String>();
         Set<UUID> revoked = new HashSet<>();
         Set<String> revokedTargets = new HashSet<>();
         Map<String, AdjudicationDecision> elementDecisions = new LinkedHashMap<>();
@@ -109,10 +121,11 @@ public class AdjudicationMaterializer {
                         elementDecisions.remove(d.targetKey());
                     }
                 } else if ("RELATION".equals(d.targetKind())) {
-                    AdjudicationDecision rel = relationDecisions.get(d.targetKey());
+                    String key = effectiveTargets.getOrDefault(d.previousDecisionId(), d.targetKey());
+                    AdjudicationDecision rel = relationDecisions.get(key);
                     if (rel != null && rel.id().equals(d.previousDecisionId())) {
-                        relationDecisions.remove(d.targetKey());
-                        revokedTargets.add(d.targetKey());
+                        relationDecisions.remove(key);
+                        revokedTargets.add(key);
                     }
                 }
                 continue;
@@ -128,8 +141,16 @@ public class AdjudicationMaterializer {
                 elementDecisions.put(d.targetKey(), d);
                 graphConfirmed = false; // 结构变更后需重新复核图示
             } else if ("RELATION".equals(d.targetKind())) {
-                relationDecisions.put(d.targetKey(), d);
-                revokedTargets.remove(d.targetKey());
+                String key = d.targetKey();
+                if (!legacyNodeIds && d.sourceSnapshotId() != null && d.sourceItemId() != null) {
+                    var keys = roundKeys.computeIfAbsent(d.sourceSnapshotId(), id -> RelationKeys.of(snapshots.load(taskId, id)));
+                    key = keys.comparison().getOrDefault(d.sourceItemId(), key);
+                } else if (aliases.containsKey(key) && aliases.get(key).size() == 1) {
+                    key = aliases.get(key).iterator().next();
+                }
+                effectiveTargets.put(d.id(), key);
+                relationDecisions.put(key, d);
+                revokedTargets.remove(key);
                 graphConfirmed = false;
             }
         }
@@ -200,24 +221,23 @@ public class AdjudicationMaterializer {
         }
 
         // 重标关系可能引用其他已物化关系，按依赖顺序多轮解析
-        Map<String, String> canonicalToNode = new HashMap<>();
-        for (var entry : rootByCanonical.entrySet()) {
-            canonicalToNode.put(entry.getKey(), entry.getValue());
-        }
-        for (String id : nodes.keySet()) {
-            canonicalToNode.put(canonicalOfPayloadNode(id, nodes), id);
-            canonicalToNode.put(id, id);
+        Map<String, Integer> ordinals = new HashMap<>();
+        if (!legacyNodeIds && !pendingRelabels.isEmpty()) {
+            for (var segment : segmentation.segments(ctx.activeSegId())) {
+                ordinals.put(segment.id().toString(), segment.ordinal());
+            }
         }
         boolean progress = true;
         while (!pendingRelabels.isEmpty() && progress) {
             progress = false;
             List<AdjudicationDecision> remaining = new ArrayList<>();
             for (AdjudicationDecision d : pendingRelabels) {
-                RelationPreview preview = relationFromJson(Json.readTree(d.decidedValue()), guide);
+                var preview = relationFromJson(Json.readTree(d.decidedValue()));
                 if (preview == null) {
                     continue;
                 }
-                ArgumentPayload.RelationNodeInput built = resolveRelabel(preview.node(), canonicalToNode, d.id());
+                ArgumentPayload.RelationNodeInput built = resolveRelabel(preview,
+                        nodeReferences(nodes, ordinals, legacyNodeIds), d.id());
                 if (built == null) {
                     remaining.add(d);
                     continue;
@@ -228,7 +248,6 @@ public class AdjudicationMaterializer {
                 if (!rootByCanonical.containsKey(canonical)) {
                     rootByCanonical.put(canonical, built.id());
                     roots.add(built.id());
-                    canonicalToNode.put(canonical, built.id());
                 }
             }
             pendingRelabels = remaining;
@@ -322,7 +341,7 @@ public class AdjudicationMaterializer {
         return new ArgumentPayload.RelationNodeInput(id, node.kind(), args);
     }
 
-    RelationPreview relationFromJson(JsonNode value, GuideRuleSet guide) {
+    ArgumentPayload.RelationNodeInput relationFromJson(JsonNode value) {
         if (value == null || !value.hasNonNull("kind") || !value.path("args").isArray()) {
             return null;
         }
@@ -350,49 +369,18 @@ public class AdjudicationMaterializer {
         if (index == 0) {
             return null;
         }
-        ArgumentPayload.RelationNodeInput node = new ArgumentPayload.RelationNodeInput(
-                UUID.randomUUID().toString(), kind.toUpperCase(), args);
-        return new RelationPreview(canonicalFromParts(kind.toUpperCase(), args), node);
+        return new ArgumentPayload.RelationNodeInput(UUID.randomUUID().toString(), kind, args);
     }
 
-    private static String canonicalFromParts(String kind, List<ArgumentPayload.ArgInput> args) {
-        List<String> parts = new ArrayList<>();
-        for (var a : args) {
-            parts.add(a.segmentId() != null ? "P:" + a.segmentId() : a.relationId());
-        }
-        boolean ordered = com.nju.lawarg.argument.domain.RelationKind.parse(kind)
-                .map(com.nju.lawarg.argument.domain.RelationKind::ordered).orElse(true);
-        List<String> effective = ordered ? parts : new ArrayList<>(new java.util.TreeSet<>(parts));
-        return kind + "(" + String.join(",", effective) + ")";
-    }
-
-    static String canonicalOf(SnapshotReadPort.SnapshotView snapshot,
-                                      SnapshotReadPort.RelationItem node) {
-        Map<String, SnapshotReadPort.RelationItem> byId = new HashMap<>();
-        for (var n : snapshot.relationNodes()) {
-            byId.put(n.nodeId(), n);
-        }
-        return canonicalOfNode(node.nodeId(), byId);
-    }
-
-    private static String canonicalOfNode(String nodeId,
-                                          Map<String, SnapshotReadPort.RelationItem> byId) {
-        SnapshotReadPort.RelationItem node = byId.get(nodeId);
-        if (node == null) {
-            return null;
-        }
-        List<String> parts = new ArrayList<>();
-        for (var arg : node.args()) {
-            if (arg.relationRef()) {
-                String child = canonicalOfNode(arg.segmentOrRelationId(), byId);
-                parts.add(child == null ? "?" : child);
-            } else {
-                parts.add("P:" + arg.segmentOrRelationId());
-            }
-        }
-        List<String> effective = "J".equals(node.kind()) || "I".equals(node.kind())
-                ? new ArrayList<>(new java.util.TreeSet<>(parts)) : parts;
-        return node.kind() + "(" + String.join(",", effective) + ")";
+    private static Map<String, String> nodeReferences(Map<String, ArgumentPayload.RelationNodeInput> nodes,
+                                                       Map<String, Integer> ordinals, boolean legacy) {
+        var keys = RelationKeys.of(nodes.values(), ordinals::get);
+        Map<String, String> references = new LinkedHashMap<>();
+        if (!legacy) keys.comparison().forEach((id, key) -> references.putIfAbsent(key, id));
+        // 优先保留历史原键的精确指向。新重标保存的子关系节点 ID 无需按表达式重解析。
+        keys.original().forEach((id, key) -> references.put(key, id));
+        nodes.keySet().forEach(id -> references.put(id, id));
+        return references;
     }
 
     private static String canonicalOfPayloadNode(String nodeId,

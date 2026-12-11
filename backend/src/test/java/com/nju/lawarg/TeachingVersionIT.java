@@ -30,6 +30,117 @@ class TeachingVersionIT extends SupportFlows {
     private record Learner(UUID id, TestApi.Session session) {}
 
     @Test
+    void repeatedAttemptsFreezePreviousAnswersAndOnlyOneDraftCanStart() throws Exception {
+        Source demo = publishedDemo();
+        Learner learner = learner(), peer = learner();
+        String path = createActivity(demo, List.of(learner.id(), peer.id()));
+        String answer1 = publish(demo, path, "SF");
+        save(learner, path, demo.segmentation(), "SF");
+        UUID originalKey = UUID.randomUUID();
+        String snapshot1 = submit(learner, path, demo.segmentation(), originalKey).getBody().get("snapshotId").toString();
+        String snapshotPath = "/api/v1/training-snapshots/" + snapshot1;
+        var oldFeedback = feedback(learner, snapshot1);
+        String answer2 = publish(demo, path, "GF");
+        String restart = path + "/attempts/me/restart";
+        UUID restartKey = UUID.randomUUID();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            CountDownLatch go = new CountDownLatch(1);
+            var requests = List.of(restartKey, UUID.randomUUID()).stream().map(key -> pool.submit(() -> {
+                assertThat(go.await(10, TimeUnit.SECONDS)).isTrue();
+                return conditionalPost(learner.session(), restart, Map.of(), 2, key);
+            })).toList();
+            go.countDown();
+            var first = requests.get(0).get(20, TimeUnit.SECONDS);
+            var second = requests.get(1).get(20, TimeUnit.SECONDS);
+            assertThat(List.of(first.getStatusCode().value(), second.getStatusCode().value()))
+                    .containsExactlyInAnyOrder(201, 412);
+            if (first.getStatusCode().value() == 201) {
+                assertThat(conditionalPost(learner.session(), restart, Map.of(), 2, restartKey).getBody())
+                        .isEqualTo(first.getBody());
+            }
+        }
+        var fresh = api().get(learner.session(), path + "/attempts/me", Map.class);
+        assertThat(fresh.getBody()).containsEntry("state", "DRAFT").containsEntry("attemptNo", 2)
+                .containsEntry("elements", List.of()).doesNotContainKey("answerKeyId");
+        assertThat(fresh.getHeaders().getETag()).isEqualTo("\"3\"");
+        assertThat(api().get(demo.teacher(), path + "/summary", Map.class).getBody())
+                .containsEntry("submittedCount", 1).containsEntry("historicalSubmittedCount", 1);
+        assertThat(api().get(peer.session(), snapshotPath, Map.class).getStatusCode().value()).isEqualTo(404);
+        assertThat(api().get(learner.session(), snapshotPath, Map.class).getBody())
+                .containsEntry("answerKeyId", answer1).containsEntry("correct", 1);
+        assertThat(api().put(learner.session(), path + "/attempts/me",
+                Map.of("payload", payload("GF"), "segVersionId", demo.segmentation()), 2L, Map.class)
+                .getStatusCode().value()).isEqualTo(412);
+        assertThat(submit(learner, path, demo.segmentation(), originalKey).getBody())
+                .containsEntry("snapshotId", snapshot1);
+        assertThat(api().put(learner.session(), path + "/attempts/me",
+                Map.of("payload", payload("GF"), "segVersionId", demo.segmentation()), 3L, Map.class)
+                .getStatusCode().value()).isEqualTo(200);
+        var second = conditionalPost(learner.session(), path + "/attempts/submit",
+                Map.of("segVersionId", demo.segmentation()), 4, UUID.randomUUID());
+        assertThat(second.getStatusCode().value()).isEqualTo(200);
+        assertThat(feedback(learner, second.getBody().get("snapshotId").toString()).getFirst())
+                .containsEntry("answerKeyId", answer2).containsEntry("expected", "GF").containsEntry("correct", true);
+        assertThat(feedback(learner, snapshot1)).isEqualTo(oldFeedback);
+        assertThat((List<?>) api().get(learner.session(), path + "/attempts/me", Map.class).getBody().get("history"))
+                .hasSize(2);
+        var activity = api().get(demo.teacher(), path, Map.class).getBody();
+        var closed = conditionalPost(demo.teacher(), path + "/close", Map.of(),
+                ((Number) activity.get("revision")).longValue(), UUID.randomUUID());
+        assertThat(closed.getStatusCode().value()).isEqualTo(200);
+        assertThat(conditionalPost(learner.session(), restart, Map.of(), 5, UUID.randomUUID()).getBody())
+                .containsEntry("code", "ACTIVITY_CLOSED");
+        assertThat(feedback(learner, snapshot1)).isEqualTo(oldFeedback);
+        jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code='STUDENT'", learner.id());
+        assertThat(api().get(learner.session(), snapshotPath, Map.class).getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void noteVersionsAreImmutableAndUseTheCurrentRevisionAndRealFeedback() {
+        Source demo = publishedDemo();
+        Learner learner = learner();
+        String path = createActivity(demo, List.of(learner.id()));
+        publish(demo, path, "SF");
+        save(learner, path, demo.segmentation(), "GF");
+        String snapshot = submit(learner, path, demo.segmentation(), UUID.randomUUID()).getBody().get("snapshotId").toString();
+        String feedbackId = feedback(learner, snapshot).getFirst().get("feedbackId").toString();
+        var first = idempotentPost(demo.teacher(), path + "/notes", Map.of("kind", "DIFFICULT_ITEM",
+                "content", "记录分歧", "sourceFeedbackIds", List.of(feedbackId)), UUID.randomUUID(), Map.class);
+        assertThat(first.getStatusCode().value()).isEqualTo(201);
+        String noteId = first.getBody().get("id").toString();
+        String versions = path + "/notes/" + noteId + "/versions";
+        UUID revisionKey = UUID.randomUUID();
+        var input = Map.of("content", "修订后的处理建议", "sourceFeedbackIds", List.of(feedbackId));
+        var revised = conditionalPost(demo.teacher(), versions, input, 1, revisionKey);
+        assertThat(revised.getStatusCode().value()).as("%s", revised.getBody()).isEqualTo(201);
+        assertThat(revised.getBody()).containsEntry("issueId", noteId).containsEntry("version", 2)
+                .containsEntry("previousRevisionId", noteId).containsEntry("createdBy", demo.teacher().userId())
+                .containsEntry("revisedBy", demo.teacher().userId());
+        assertThat(conditionalPost(demo.teacher(), versions, input, 1, revisionKey).getBody()).isEqualTo(revised.getBody());
+        assertThat(conditionalPost(demo.teacher(), versions, input, 1, UUID.randomUUID()).getStatusCode().value())
+                .isEqualTo(412);
+        assertThat(api().get(learner.session(), versions, Map.class).getStatusCode().value()).isEqualTo(403);
+        var latest = api().get(demo.teacher(), path + "/notes?noteKind=DIFFICULT_ITEM&page=1&pageSize=1", Map.class);
+        assertThat(latest.getBody()).containsEntry("total", 1).containsEntry("pageSize", 1);
+        var currentNotes = (List<?>) latest.getBody().get("items");
+        assertThat(currentNotes).hasSize(1);
+        assertThat(((Map<?, ?>) currentNotes.getFirst()).get("version")).isEqualTo(2);
+        var history = api().get(demo.teacher(), versions, List.class);
+        assertThat(history.getBody()).hasSize(2);
+        assertThat(((Map<?, ?>) history.getBody().getLast()).get("content")).isEqualTo("记录分歧");
+        assertThatThrownBy(() -> jdbc.update("update teaching_note set content='overwritten' where id=?",
+                UUID.fromString(noteId))).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    private ResponseEntity<Map> conditionalPost(TestApi.Session actor, String path, Object body,
+                                                 long revision, UUID key) {
+        var headers = api().headers(actor, true);
+        headers.set("If-Match", "\"" + revision + "\"");
+        headers.set("Idempotency-Key", key.toString());
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+    }
+
+    @Test
     void oldDemoPlanAndFeedbackStayPinnedWhenDemoIsRecutAndStudentsSubmitTogether() throws Exception {
         Source demo = publishedDemo();
         Learner first = learner(), second = learner(), third = learner();
@@ -53,6 +164,12 @@ class TeachingVersionIT extends SupportFlows {
         assertThat(historical).containsEntry("standardSegVersionId", demo.segmentation().toString())
                 .containsEntry("demoFinalSnapshotId", demo.snapshot().toString());
         assertThat(((Map<?, ?>) ((List<?>) historical.get("segments")).getFirst()).get("endCp")).isEqualTo(20);
+        var originalDemo = api().get(first.session(), path + "/demo", Map.class);
+        assertThat(originalDemo.getStatusCode().value()).isEqualTo(200);
+        assertThat(originalDemo.getBody()).containsEntry("snapshotId", demo.snapshot().toString());
+        assertThat(((Map<?, ?>) ((List<?>) originalDemo.getBody().get("segments")).getFirst()).get("endCp"))
+                .isEqualTo(20);
+        assertThat(api().get(learner().session(), path + "/demo", Map.class).getStatusCode().value()).isEqualTo(404);
         var oldSource = idempotentPost(demo.teacher(), "/api/v1/activities", demo.activity(List.of()), UUID.randomUUID(), Map.class);
         assertThat(oldSource.getStatusCode().value()).isEqualTo(409);
         assertThat(oldSource.getBody()).containsEntry("code", "DEMO_SOURCE_CHANGED");
@@ -87,9 +204,10 @@ class TeachingVersionIT extends SupportFlows {
         assertThat(feedback(first, snapshot1)).isEqualTo(oldFeedback);
         assertThat(feedback(first, snapshot1).getFirst()).containsEntry("answerKeyId", key1)
                 .containsEntry("answerVersion", 1).containsEntry("expected", "SF");
-        var versions = api().get(demo.teacher(), path + "/answer-keys", List.class);
+        var versions = api().get(demo.teacher(), path + "/answer-keys", Map.class);
         assertThat(versions.getStatusCode().value()).isEqualTo(200);
-        assertThat(versions.getBody()).hasSize(2);
+        assertThat((List<?>) versions.getBody().get("items")).hasSize(2);
+        assertThat(versions.getBody()).containsEntry("total", 2);
         assertThat(api().get(first.session(), path + "/answer-keys", Map.class).getStatusCode().value()).isEqualTo(403);
     }
 
@@ -155,8 +273,9 @@ class TeachingVersionIT extends SupportFlows {
     void publishingWaitsForConcurrentDraftItemsAndValidatesThemBeforeCommitting() throws Exception {
         Source demo = publishedDemo();
         String path = createActivity(demo, List.of());
-        var created = api().post(demo.teacher(), path + "/answer-keys", Map.of("items", List.of(Map.of(
-                "itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SF")))), Map.class);
+        var created = conditionalPost(demo.teacher(), path + "/answer-keys", Map.of("items", List.of(Map.of(
+                "itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SF")))),
+                0, UUID.randomUUID());
         assertThat(created.getStatusCode().value()).isEqualTo(201);
         UUID key = UUID.fromString(created.getBody().get("id").toString());
         try (var pool = Executors.newSingleThreadExecutor();
@@ -169,8 +288,8 @@ class TeachingVersionIT extends SupportFlows {
                 insert.setObject(1, key);
                 insert.executeUpdate();
             }
-            var publish = pool.submit(() ->
-                    api().post(demo.teacher(), path + "/answer-keys/" + key + "/publish", Map.of(), Map.class));
+            var publish = pool.submit(() -> conditionalPost(demo.teacher(), path + "/answer-keys/" + key + "/publish",
+                    Map.of(), 1, UUID.randomUUID()));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
             boolean waiting = false;
             while (!waiting && System.nanoTime() < deadline) {
@@ -206,7 +325,7 @@ class TeachingVersionIT extends SupportFlows {
         UUID task = UUID.randomUUID(), segVersion = UUID.randomUUID(), snapshot = UUID.randomUUID();
         jdbc.update("""
                 insert into annotation_task(id,name,scope_id,guide_version_id,kind,created_by,demo_state)
-                values (?,'发布示范夹具',?,?,'DEMO',?,'PUBLISHED')
+                values (?,'发布示范夹具',?,?,'DEMO',?,'IN_REVIEW')
                 """, task, source.scopeId(), guide, teacherId);
         jdbc.update("""
                 insert into task_member(id,task_id,user_id,member_kind)
@@ -222,9 +341,13 @@ class TeachingVersionIT extends SupportFlows {
                 """, segVersion);
         jdbc.update("""
                 insert into annotation_snapshot(id,task_id,source_kind,seg_version_id,guide_version_id,content_hash)
-                values (?,?,'FINAL',?,?,?)
+                values (?,?,'DEMO',?,?,?)
                 """, snapshot, task, segVersion, guide, "b".repeat(64));
-        jdbc.update("update annotation_task set active_seg_id=?, current_final_id=? where id=?", segVersion, snapshot, task);
+        jdbc.update("update annotation_task set active_seg_id=?, demo_prepared_id=?, demo_prepared_revision=1 where id=?",
+                segVersion, snapshot, task);
+        assertThat(conditionalPost(login(reviewer), "/api/v1/tasks/" + task + "/demo-publications",
+                Map.of("segVersionId", segVersion, "graphConfirmed", true, "reviewNote", "合成夹具审核"),
+                1, UUID.randomUUID()).getStatusCode().value()).isEqualTo(200);
         return new Source(login(teacher), reviewer, annotator, task, source.scopeId(), guide, segVersion, snapshot);
     }
 
@@ -260,13 +383,52 @@ class TeachingVersionIT extends SupportFlows {
     }
 
     private String publish(Source demo, String path, String label) {
-        var answer = api().post(demo.teacher(), path + "/answer-keys", Map.of("items", List.of(Map.of(
-                "itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", label)))), Map.class);
+        var activity = api().get(demo.teacher(), path, Map.class).getBody();
+        long revision = ((Number) activity.get("revision")).longValue();
+        var answer = conditionalPost(demo.teacher(), path + "/answer-keys", Map.of("publish", true, "items",
+                List.of(Map.of("itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", label)))),
+                revision, UUID.randomUUID());
         assertThat(answer.getStatusCode().value()).isEqualTo(201);
-        var key = answer.getBody().get("id").toString();
-        assertThat(api().post(demo.teacher(), path + "/answer-keys/" + key + "/publish", Map.of(), Map.class)
-                .getStatusCode().value()).isEqualTo(200);
-        return key;
+        assertThat(answer.getBody()).containsEntry("state", "PUBLISHED");
+        return answer.getBody().get("id").toString();
+    }
+
+    @Test
+    void boundActivityRequiresVersionsForMemberAndAtomicAnswerChanges() {
+        Source demo = publishedDemo();
+        Learner learner = learner();
+        String path = createActivity(demo, List.of());
+        var people = Map.of("add", List.of(learner.id()));
+        assertThat(api().patch(demo.teacher(), path + "/members", people, Map.class).getStatusCode().value()).isEqualTo(428);
+        var headers = api().headers(demo.teacher(), true);
+        headers.set("If-Match", "\"0\"");
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        var members = rest.exchange(path + "/members", HttpMethod.PATCH, new HttpEntity<>(people, headers), Map.class);
+        assertThat(members.getStatusCode().value()).isEqualTo(200);
+        assertThat(members.getHeaders().getETag()).isEqualTo("\"1\"");
+        assertThat(rest.exchange(path + "/members", HttpMethod.PATCH, new HttpEntity<>(people, headers), Map.class).getBody())
+                .isEqualTo(members.getBody());
+        var activityPage = api().get(learner.session(), "/api/v1/activities?page=1&pageSize=1", Map.class);
+        assertThat(activityPage.getBody()).containsEntry("total", 1).containsEntry("page", 1).containsEntry("pageSize", 1);
+        assertThat((List<?>) activityPage.getBody().get("items")).hasSize(1);
+        var answer = Map.of("publish", true, "items", List.of(Map.of(
+                "itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SF"))));
+        assertThat(api().post(demo.teacher(), path + "/answer-keys", answer, Map.class).getStatusCode().value())
+                .isEqualTo(428);
+        assertThat(conditionalPost(demo.teacher(), path + "/answer-keys", answer, 0, UUID.randomUUID())
+                .getStatusCode().value()).isEqualTo(412);
+        UUID key = UUID.randomUUID();
+        var published = conditionalPost(demo.teacher(), path + "/answer-keys", answer, 1, key);
+        assertThat(published.getStatusCode().value()).isEqualTo(201);
+        assertThat(published.getBody()).containsEntry("state", "PUBLISHED").containsEntry("versionNo", 1)
+                .containsEntry("segVersionId", demo.segmentation().toString());
+        assertThat(published.getHeaders().getETag()).isEqualTo("\"2\"");
+        var replay = conditionalPost(demo.teacher(), path + "/answer-keys", answer, 1, key);
+        assertThat(replay.getBody()).isEqualTo(published.getBody());
+        assertThat(replay.getHeaders().getETag()).isEqualTo(published.getHeaders().getETag());
+        var filtered = api().get(demo.teacher(), path + "/answer-keys?versionNo=1&state=PUBLISHED&page=1&pageSize=1", Map.class);
+        assertThat(filtered.getBody()).containsEntry("total", 1).containsEntry("pageSize", 1);
+        assertThat((List<?>) filtered.getBody().get("items")).hasSize(1);
     }
 
     private Map<String, Object> payload(String label) {

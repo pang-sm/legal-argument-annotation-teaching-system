@@ -175,7 +175,7 @@ public class DemoDataInitializer implements ApplicationRunner {
 
         UUID demoTail = UUID.randomUUID();
         AnnotationTask demo = new AnnotationTask(demoTail, "T-DEMO 劳务合同说理结构（示范）",
-                ordinary.scopeId(), guideId, "DEMO", creator, null, null, "PREPARING", 0,
+                ordinary.scopeId(), guideId, "DEMO", creator, null, null, null, null, null, "PREPARING", 0,
                 Instant.now(), Instant.now());
         tasks.insert(demo);
         tasks.insertMember(demoTail, creator, "MANAGER");
@@ -184,7 +184,7 @@ public class DemoDataInitializer implements ApplicationRunner {
 
         UUID formalId = UUID.randomUUID();
         AnnotationTask formal = new AnnotationTask(formalId, "T-FORMAL 居间合同裁判理由标注",
-                guiding.scopeId(), guideId, "FORMAL", creator, null, null, null, 0,
+                guiding.scopeId(), guideId, "FORMAL", creator, null, null, null, null, null, null, 0,
                 Instant.now(), Instant.now());
         tasks.insert(formal);
         tasks.insertMember(formalId, creator, "MANAGER");

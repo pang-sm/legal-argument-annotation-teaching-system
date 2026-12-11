@@ -37,7 +37,7 @@ describe('素宣研读局部视觉精简回归', () => {
       csrfToken: '',
       roles: ['CREATOR']
     }
-    vi.mocked(api.get).mockResolvedValue([])
+    vi.mocked(api.get).mockImplementation(async path => path === '/tasks' ? { items: [] } : [])
     const w = mount(HomeView, {
       global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } }
     })
@@ -60,7 +60,7 @@ describe('素宣研读局部视觉精简回归', () => {
 
   it('文书导入页按实际阶段展开，未开始阶段不渲染空白占位区', async () => {
     vi.mocked(api.get).mockImplementation(async (path) =>
-      path === '/documents/mine' ? { items: [] } : []
+      path === '/guides?state=ACTIVE' ? { items: [] } : path === '/documents/mine' ? { items: [] } : []
     )
     vi.mocked(api.form).mockResolvedValue({
       documentId: 'doc-1',
@@ -127,6 +127,7 @@ describe('素宣研读局部视觉精简回归', () => {
         } as never
       }
       if (path.endsWith('/segmentation-comparison')) return { reasonText: '乙方逾期三十日付款。乙方构成根本违约。', proposals: [] } as never
+      if (path.endsWith('/review-issues')) return { items: [], page: 1, pageSize: 20, total: 0 } as never
       return [] as never
     })
     vi.mocked(api.post).mockResolvedValue({ submissions: [], differences: [] })

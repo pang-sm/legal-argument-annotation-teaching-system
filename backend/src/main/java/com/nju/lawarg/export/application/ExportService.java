@@ -15,12 +15,17 @@ import com.nju.lawarg.argument.application.ExpressionFormatter;
 import com.nju.lawarg.argument.application.RelationValidator;
 import com.nju.lawarg.argument.application.ValidationResult;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
+import com.nju.lawarg.argument.domain.IdentityGroup;
+import com.nju.lawarg.argument.domain.NormalizedRelations;
+import com.nju.lawarg.argument.domain.RelationKind;
 import com.nju.lawarg.argument.graph.GraphProjector;
 import com.nju.lawarg.argument.graph.GraphView;
 import com.nju.lawarg.argument.graph.SvgRenderer;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.common.port.FileStore;
 import com.nju.lawarg.common.port.SnapshotReadPort;
 import com.nju.lawarg.common.port.TaskContext;
@@ -54,7 +59,8 @@ public class ExportService {
     }
 
     public record ExportRecordView(String id, String format, String state, String snapshotId,
-                                   String fileId, String contentHash, String errorCode, String createdAt, String requestedBy) {
+                                   String fileId, String contentHash, String errorCode, String createdAt, String requestedBy,
+                                   String sourceKind, UUID guideVersionId, UUID segVersionId) {
     }
 
     private final AuthorizationPolicy auth;
@@ -126,11 +132,14 @@ public class ExportService {
         GraphView graph = projector.project(validation.normalized(), labeler, ordinals::get);
         List<String> expressions = formatter.formatRoots(validation.normalized(), labeler, ordinals::get);
 
-        boolean current = snapshot.segVersionId().equals(ctx.activeSegId()) &&
-                (!"FINAL".equals(snapshot.sourceKind()) || snapshot.snapshotId().equals(ctx.currentFinalId()));
+        boolean current = snapshot.segVersionId().equals(ctx.activeSegId()) && switch (snapshot.sourceKind()) {
+            case "FINAL" -> snapshot.snapshotId().equals(ctx.currentFinalId());
+            case "DEMO" -> snapshot.snapshotId().equals(ctx.publishedDemoId());
+            default -> true;
+        };
         boolean valid = validation.ok() && snapshot.valid() && current;
-        ObjectNode json = buildJson(ctx, snapshot, guide, segments, expressions, user, validation, valid);
-        var identities = com.nju.lawarg.argument.domain.IdentityGroup.representatives(validation.normalized(), ordinals::get);
+        var identities = IdentityGroup.representatives(validation.normalized(), ordinals::get);
+        ObjectNode json = buildJson(ctx, snapshot, guide, segments, expressions, user, validation, valid, identities);
         if (!identities.segments().isEmpty()) {
             json.set("identityRepresentatives", Json.mapper().valueToTree(identities.segments()));
             json.set("identityRelationRepresentatives", Json.mapper().valueToTree(identities.relations()));
@@ -144,6 +153,13 @@ public class ExportService {
                 "scopeId", json.path("reasonScope").path("scopeId").asText(),
                 "documentRevisionId", json.path("documentRevision").path("revisionId").asText(),
                 "contentHash", snapshot.contentHash()));
+        svgMetadata.put("sourceKind", snapshot.sourceKind());
+        JsonNode redaction = json.path("documentRevision").path("redaction");
+        svgMetadata.put("redactionApplied", redaction.path("applied").asText());
+        if (redaction.path("applied").asBoolean()) {
+            svgMetadata.put("redactionScope", redaction.path("scope").asText());
+            svgMetadata.put("redactionNote", redaction.path("note").asText());
+        }
         JsonNode round = json.path("provenance").path("comparisonRound");
         if (round.isObject()) {
             svgMetadata.put("comparisonRoundId", round.path("id").asText());
@@ -244,13 +260,24 @@ public class ExportService {
         return files.load(fileId);
     }
 
-    public List<ExportRecordView> records(UUID taskId) {
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public PageView<ExportRecordView> records(UUID taskId, UUID snapshotId, String format, String state, PageRequest page) {
         boolean adjudicator = auth.requireTaskRead(taskId).canAdjudicate();
+        if (format != null && !List.of("JSON", "SVG").contains(format)) {
+            throw ApiException.unprocessable("INVALID_EXPORT_FORMAT", "未知导出格式");
+        }
+        if (state != null && !List.of("PENDING", "SUCCESS", "FAILED").contains(state)) {
+            throw ApiException.unprocessable("INVALID_EXPORT_STATE", "未知导出状态");
+        }
         List<ExportRecordView> out = new ArrayList<>();
         for (var r : exports.listForTask(taskId)) {
             if (r.adjudicatorOnly() && !adjudicator) continue;
+            if (snapshotId != null && !snapshotId.equals(r.snapshotId())) continue;
+            if (format != null && !format.equals(r.format())) continue;
+            if (state != null && !state.equals(r.state())) continue;
+            SnapshotReadPort.SnapshotView source;
             try {
-                annotations.getAuthorized(taskId, r.snapshotId());
+                source = annotations.getAuthorized(taskId, r.snapshotId());
             } catch (ApiException ex) {
                 if (ex.status().value() == 404 || ex.status().value() == 403) {
                     continue;
@@ -259,19 +286,19 @@ public class ExportService {
             }
             out.add(new ExportRecordView(r.id().toString(), r.format(), r.state(),
                     r.snapshotId().toString(), r.fileId() == null ? null : r.fileId().toString(), r.contentHash(),
-                    r.errorCode(), r.createdAt(), r.requestedBy().toString()));
+                    r.errorCode(), r.createdAt(), r.requestedBy().toString(), source.sourceKind(),
+                    source.guideVersionId(), source.segVersionId()));
         }
-        return out;
+        return PageView.of(page, out.stream().skip(page.offset()).limit(page.pageSize()).toList(), out.size());
     }
 
     // ------------------------------------------------------------ 组装
 
     private SnapshotReadPort.SnapshotView authorizedSnapshot(UUID taskId, UUID snapshotId, TaskContext ctx) {
         auth.requireAuthenticated();
-        if ("DEMO".equals(ctx.kind()) && "PUBLISHED".equals(ctx.demoState())
-                && snapshotId.equals(ctx.currentFinalId())) {
+        if ("DEMO".equals(ctx.kind()) && snapshotId.equals(ctx.publishedDemoId())) {
             var snapshot = annotations.load(taskId, snapshotId);
-            if ("FINAL".equals(snapshot.sourceKind()) && snapshot.valid()) {
+            if ("DEMO".equals(snapshot.sourceKind()) && snapshot.valid()) {
                 return snapshot;
             }
         }
@@ -295,9 +322,21 @@ public class ExportService {
         return new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), elements, nodes, snapshot.roots());
     }
 
+    private static void writeRelationArgs(ArrayNode target, List<NormalizedRelations.Arg> arguments) {
+        for (var source : arguments) {
+            ObjectNode arg = target.addObject();
+            if (source instanceof NormalizedRelations.NodeArg child) {
+                arg.put("relationId", child.nodeId());
+            } else if (source instanceof NormalizedRelations.SegmentArg segment) {
+                arg.put("segmentId", segment.segmentId());
+            }
+        }
+    }
+
     private ObjectNode buildJson(TaskContext ctx, SnapshotReadPort.SnapshotView snapshot,
                                  GuideRuleSet guide, List<com.nju.lawarg.annotation.domain.Segment> segments,
-                                 List<String> expressions, CurrentUser user, ValidationResult validation, boolean valid) {
+                                 List<String> expressions, CurrentUser user, ValidationResult validation, boolean valid,
+                                 IdentityGroup.Representatives identities) {
         ObjectNode root = Json.object();
         root.put("schemaVersion", "1.0");
         root.put("offsetUnit", "UNICODE_CODE_POINT");
@@ -317,6 +356,7 @@ public class ExportService {
         revision.put("revisionId", bound.revisionId().toString());
         revision.put("revisionNo", bound.revisionNo());
         revision.put("textHash", bound.textHash());
+        revision.set("redaction", Json.mapper().valueToTree(bound.redaction()));
         revision.put("textLengthCp", com.nju.lawarg.common.CodePoints.length(reason.frozenText()));
 
         ObjectNode scope = root.putObject("reasonScope");
@@ -367,14 +407,14 @@ public class ExportService {
             ObjectNode item = nodes.addObject();
             item.put("id", n.nodeId());
             item.put("kind", n.kind());
-            ArrayNode args = item.putArray("args");
-            for (var a : n.args()) {
-                ObjectNode arg = args.addObject();
-                if (a.relationRef()) {
-                    arg.put("relationId", a.segmentOrRelationId());
-                } else {
-                    arg.put("segmentId", a.segmentOrRelationId());
-                }
+            List<NormalizedRelations.Arg> raw = n.args().stream().<NormalizedRelations.Arg>map(a -> a.relationRef()
+                    ? new NormalizedRelations.NodeArg(a.segmentOrRelationId())
+                    : new NormalizedRelations.SegmentArg(a.segmentOrRelationId())).toList();
+            var normalized = RelationKind.I.name().equals(n.kind()) ? raw : raw.stream().map(identities::project).toList();
+            if (RelationKind.J.name().equals(n.kind())) normalized = normalized.stream().distinct().toList();
+            writeRelationArgs(item.putArray("args"), normalized);
+            if (!normalized.equals(raw)) {
+                writeRelationArgs(item.putArray("originalArgs"), raw);
             }
         }
         ArrayNode roots = root.putArray("roots");
@@ -404,7 +444,8 @@ public class ExportService {
             status.put("reasonCode", latest.reasonCode());
             status.set("basisId", Json.mapper().valueToTree(latest.basisId()));
         }
-        if ("FINAL".equals(snapshot.sourceKind())) {
+        if ("FINAL".equals(snapshot.sourceKind())
+                || ("DEMO".equals(snapshot.sourceKind()) && snapshot.ownerId() == null && canInspectSources)) {
             var finalization = evidence.finalEvidence(snapshot.snapshotId());
             var round = evidence.comparisonEvidence(snapshot.snapshotId(), canInspectSources);
             if (round != null) {

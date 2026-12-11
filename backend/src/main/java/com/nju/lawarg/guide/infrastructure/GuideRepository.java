@@ -2,11 +2,18 @@ package com.nju.lawarg.guide.infrastructure;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
+import com.nju.lawarg.guide.domain.GuideRelationRule;
 import com.nju.lawarg.guide.domain.GuideEntry;
 import com.nju.lawarg.guide.domain.GuideVersion;
 import com.nju.lawarg.guide.domain.LabelDefinition;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import java.sql.Types;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -24,7 +31,7 @@ public class GuideRepository {
             rs.getString("state"),
             rs.getObject("confirmed_by", UUID.class),
             rs.getTimestamp("effective_at") == null ? null : rs.getTimestamp("effective_at").toInstant(),
-            rs.getTimestamp("created_at").toInstant());
+            rs.getTimestamp("created_at").toInstant(), rs.getLong("revision"));
 
     private final JdbcTemplate jdbc;
 
@@ -32,13 +39,29 @@ public class GuideRepository {
         this.jdbc = jdbc;
     }
 
-    public void insertVersion(GuideVersion v) {
+    public void insertVersion(GuideVersion version) {
+        insertVersion(version, null);
+    }
+
+    public void insertVersion(GuideVersion v, List<GuideRelationRule> relationRules) {
         jdbc.update("""
                 insert into guide_version (id, version_code, source_file_id, source_hash, state,
-                                           confirmed_by, effective_at)
-                values (?, ?, ?, ?, ?, ?, ?)
+                                           confirmed_by, effective_at, revision, relation_rules)
+                values (?, ?, ?, ?, ?, ?, ?, ?, cast(? as jsonb))
                 """, v.id(), v.versionCode(), v.sourceFileId(), v.sourceHash(), v.state(),
-                v.confirmedBy(), v.effectiveAt() == null ? null : java.sql.Timestamp.from(v.effectiveAt()));
+                v.confirmedBy(), v.effectiveAt() == null ? null : java.sql.Timestamp.from(v.effectiveAt()),
+                v.revision(), relationRules == null ? null : Json.write(relationRules));
+    }
+
+    public Optional<GuideVersion> lockVersion(UUID id) {
+        return jdbc.query("select * from guide_version where id = ? for update", VERSION_MAPPER, id)
+                .stream().findFirst();
+    }
+
+    public List<GuideRelationRule> relationRules(UUID id) {
+        String rules = jdbc.queryForObject("select relation_rules::text from guide_version where id = ?",
+                String.class, id);
+        return rules == null ? List.of() : Json.readList(rules, GuideRelationRule.class);
     }
 
     public void insertEntry(GuideEntry e) {
@@ -84,6 +107,23 @@ public class GuideRepository {
         return jdbc.query("select * from guide_version order by created_at desc", VERSION_MAPPER);
     }
 
+    public PageView<GuideVersion> page(String code, String state, boolean drafts, PageRequest page) {
+        var params = new MapSqlParameterSource().addValue("code", code, Types.VARCHAR)
+                .addValue("state", state, Types.VARCHAR).addValue("drafts", drafts)
+                .addValue("limit", page.pageSize()).addValue("offset", page.offset());
+        String filters = """
+                from guide_version
+                where (:drafts or state <> 'DRAFT')
+                  and (:state is null or state = :state)
+                  and (:code is null or version_code = :code)
+                """;
+        var named = new NamedParameterJdbcTemplate(jdbc);
+        long count = named.queryForObject("select count(*) " + filters, params, Long.class);
+        var rows = named.query("select * " + filters + "order by created_at desc, id limit :limit offset :offset",
+                params, VERSION_MAPPER);
+        return PageView.of(page, rows, count);
+    }
+
     public List<GuideEntry> entries(UUID versionId) {
         return jdbc.query("select * from guide_entry where guide_version_id = ? order by ordinal, section_key",
                 (rs, i) -> new GuideEntry(
@@ -111,9 +151,15 @@ public class GuideRepository {
     }
 
     public void activate(UUID id, UUID confirmedBy) {
-        jdbc.update("update guide_version set state = 'RETIRED', updated_at = now() where state = 'ACTIVE'");
-        jdbc.update("update guide_version set state = 'ACTIVE', confirmed_by = ?, effective_at = now(), "
-                + "updated_at = now() where id = ?", confirmedBy, id);
+        jdbc.update("""
+                update guide_version set state = 'ARCHIVED', revision = revision + 1, updated_at = now()
+                where state = 'ACTIVE'
+                """);
+        jdbc.update("""
+                update guide_version set state = 'ACTIVE', confirmed_by = ?, effective_at = now(),
+                    revision = revision + 1, updated_at = now()
+                where id = ? and state = 'DRAFT'
+                """, confirmedBy, id);
     }
 
     public long countLabels(UUID versionId) {

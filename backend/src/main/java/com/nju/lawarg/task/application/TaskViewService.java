@@ -1,6 +1,11 @@
 package com.nju.lawarg.task.application;
 
 import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
+import com.nju.lawarg.identity.domain.RoleCode;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import com.nju.lawarg.common.port.AnnotationProgressPort;
 import com.nju.lawarg.common.port.ReviewProgressPort;
 import com.nju.lawarg.common.port.TaskAccess;
@@ -48,15 +53,27 @@ public class TaskViewService {
     }
 
     public TaskView view(UUID taskId) {
-        auth.requireTaskRead(taskId);
+        if (!auth.currentTaskAccess(taskId).canReadTask()) {
+            throw ApiException.notFound("任务不存在或不可访问");
+        }
         return build(taskId);
     }
 
-    public List<TaskView> listMine() {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageView<TaskView> listMine(String kind, String stage, PageRequest page) {
+        if (kind != null && !List.of("FORMAL", "DEMO").contains(kind)) {
+            throw ApiException.unprocessable("INVALID_TASK_KIND", "不支持该任务性质");
+        }
+        if (stage != null && !List.of("SEGMENTATION", "ANNOTATION", "ADJUDICATION", "COMPLETED").contains(stage)) {
+            throw ApiException.unprocessable("INVALID_TASK_STAGE", "不支持该任务阶段");
+        }
         var user = CurrentUserHolder.require();
-        return tasks.tasksVisibleTo(user.userId()).stream()
-                .filter(t -> auth.currentTaskAccess(t.id()).canReadTask())
-                .map(t -> build(t.id())).toList();
+        var available = tasks.pageVisible(user.userId(), user.has(RoleCode.CREATOR), user.has(RoleCode.ANNOTATOR),
+                user.has(RoleCode.ADJUDICATOR), user.has(RoleCode.TEACHER), kind, stage, page);
+        return PageView.of(page, available.items().stream().map(id -> {
+            boolean sample = !auth.currentTaskAccess(id).canReadTask();
+            return build(id, sample);
+        }).toList(), available.total());
     }
 
     /** 已发布的 DEMO 示范对所有登录用户可见；不要求任务成员资格。 */
@@ -95,8 +112,9 @@ public class TaskViewService {
         TaskAccess access = publicSample
                 ? new TaskAccess(taskId, true, false, false, false, false, false)
                 : auth.requireTaskRead(taskId);
-        List<TaskMember> members = tasks.members(taskId);
-        Map<UUID, UserDirectoryPort.UserSummary> userMap = users.findAll().stream()
+        List<TaskMember> members = publicSample ? List.of() : tasks.members(taskId);
+        Map<UUID, UserDirectoryPort.UserSummary> userMap = (members.isEmpty()
+                ? java.util.stream.Stream.<UserDirectoryPort.UserSummary>empty() : users.findAll().stream())
                 .collect(Collectors.toMap(UserDirectoryPort.UserSummary::id, Function.identity()));
 
         List<TaskView.MemberView> memberViews = members.stream()
@@ -111,8 +129,9 @@ public class TaskViewService {
                 .toList();
 
         AnnotationProgressPort.TaskProgress progress = annotationProgress.progress(taskId);
-        int pendingReviews = reviewProgress.pendingReviewCount(taskId);
-        boolean finalExists = reviewProgress.finalExists(taskId) || task.currentFinalId() != null;
+        int pendingReviews = publicSample ? 0 : reviewProgress.pendingReviewCount(taskId);
+        boolean finalExists = task.demo() ? task.publishedDemoId() != null || (!publicSample && task.demoPreparedId() != null)
+                : reviewProgress.finalExists(taskId) || task.currentFinalId() != null;
 
         String myRole = access.creator() || access.manager() ? "MANAGER"
                 : access.adjudicator() ? "ADJUDICATOR"
@@ -122,8 +141,10 @@ public class TaskViewService {
                 scope.document().documentType(), scope.document().title(), scope.document().answerPublic(),
                 task.guideVersionId(), guideCode, task.scopeId(), scope.scope().startCp(), scope.scope().endCp(),
                 scope.scope().endCp() - scope.scope().startCp(), myRole, task.revision(),
-                task.activeSegId(), task.currentFinalId(), task.activeSegId() != null, finalExists,
-                progress.annotatorMembers(), progress.submittedCount(), pendingReviews,
+                task.activeSegId(), task.currentFinalId(), task.publishedDemoId(),
+                publicSample ? null : task.demoPreparedId(), publicSample ? null : task.demoPreparedRevision(),
+                task.activeSegId() != null, finalExists,
+                publicSample ? 0 : progress.annotatorMembers(), publicSample ? 0 : progress.submittedCount(), pendingReviews,
                 access.canWriteOwnAnnotation(), access.canAdjudicate(), memberViews, task.createdAt());
     }
 }

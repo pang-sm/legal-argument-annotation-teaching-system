@@ -116,7 +116,7 @@ beforeEach(() => {
       currentRound: { id: 'baseline-round', revision: 1, members: draft.submissions },
       candidates: [], history: [], historicalSubmissions: [], taskRevision: 3
     }
-    if (path.endsWith('/review-issues')) return structuredClone(reviews)
+    if (path.endsWith('/review-issues')) return { items: structuredClone(reviews), page: 1, pageSize: 20, total: reviews.length }
     if (path.endsWith('/segmentation-comparison')) return { reasonText: segments.map(s => s.quote).join(''), proposals: [] }
     if (path.endsWith('/metric-definitions')) return []
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'SM' }] }

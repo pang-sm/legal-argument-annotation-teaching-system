@@ -346,6 +346,8 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     }
   }
 
+  let pendingSubmission: { revision: number; segVersionId: string | null; key: string } | undefined
+
   async function submitAnnotation() {
     if (!draft.value || !canEdit.value) return
     if (draftDirty.value) {
@@ -354,11 +356,14 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     }
     busy.value = true
     try {
-      await api.post(`/tasks/${taskId}/submissions`, {
-        draftRevision: draft.value.revision,
-        segVersionId: draft.value.segVersionId,
-        operationId: crypto.randomUUID()
+      const { revision, segVersionId } = draft.value
+      if (!pendingSubmission || pendingSubmission.revision !== revision || pendingSubmission.segVersionId !== segVersionId) {
+        pendingSubmission = { revision, segVersionId, key: crypto.randomUUID() }
+      }
+      await api.post(`/tasks/${taskId}/submissions`, { segVersionId }, {
+        ifMatch: revision, idempotencyKey: pendingSubmission.key
       })
+      pendingSubmission = undefined
       toastOk('独立结果已提交，原始提交不可被覆盖')
       await loadDraft()
       await onSubmitted()

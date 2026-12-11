@@ -106,6 +106,7 @@ class TaskCreationIT extends AbstractFlowIT {
         form.add("text", text);
         HttpHeaders headers = api().headers(session, true);
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
         ResponseEntity<Map> response = rest.postForEntity("/api/v1/documents/import",
                 new HttpEntity<>(form, headers), Map.class);
 
@@ -156,6 +157,7 @@ class TaskCreationIT extends AbstractFlowIT {
         });
         HttpHeaders headers = api().headers(session, true);
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
         ResponseEntity<Map> response = rest.postForEntity("/api/v1/documents/import",
                 new HttpEntity<>(form, headers), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(201);
@@ -179,6 +181,7 @@ class TaskCreationIT extends AbstractFlowIT {
         });
         HttpHeaders headers = api().headers(session, true);
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
         ResponseEntity<Map> response = rest.postForEntity("/api/v1/documents/import",
                 new HttpEntity<>(form, headers), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(415);
@@ -210,17 +213,17 @@ class TaskCreationIT extends AbstractFlowIT {
             var aResult = a.get(20, java.util.concurrent.TimeUnit.SECONDS);
             var bResult = b.get(20, java.util.concurrent.TimeUnit.SECONDS);
             assertThat(List.of(aResult.getStatusCode().value(), bResult.getStatusCode().value()))
-                    .containsExactlyInAnyOrder(204, 412);
-            boolean firstWon = aResult.getStatusCode().value() == 204;
+                    .containsExactlyInAnyOrder(200, 412);
+            boolean firstWon = aResult.getStatusCode().value() == 200;
             assertThat(updateMembers(session, path, revision, firstWon ? firstKey : secondKey, firstWon ? first : second)
-                    .getStatusCode().value()).isEqualTo(204);
+                    .getStatusCode().value()).isEqualTo(200);
             assertThat(updateMembers(session, path, revision, firstWon ? firstKey : secondKey, firstWon ? second : first)
                     .getStatusCode().value()).isEqualTo(409);
             assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is null",
                     String.class, taskId, dual)).containsExactly(firstWon ? "ANNOTATOR" : "ADJUDICATOR");
             String next = api().get(session, path, Map.class).getHeaders().getETag();
             var replacement = firstWon ? second : Map.of("annotatorIds", first.get("annotatorIds"), "adjudicatorId", world.adjudicatorId());
-            assertThat(updateMembers(session, path, next, UUID.randomUUID(), replacement).getStatusCode().value()).isEqualTo(204);
+            assertThat(updateMembers(session, path, next, UUID.randomUUID(), replacement).getStatusCode().value()).isEqualTo(200);
             assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is not null",
                     String.class, taskId, dual)).containsExactly(firstWon ? "ANNOTATOR" : "ADJUDICATOR");
             assertThat(jdbc.queryForList("select member_kind from task_member where task_id=? and user_id=? and ended_at is null",

@@ -23,7 +23,8 @@ beforeEach(() => {
     if (path === '/tasks/task') return { id: 'task', name: '来源测试', kind: 'DEMO', unifiedConfirmed: unified, guideVersionId: 'g' } as never
     if (path.includes('/guides/')) return { labels: [{ code: 'SF' }, { code: 'GF' }] } as never
     if (path.endsWith('/unified-segments')) return [{ segmentId: 's1', ordinal: 1, startCp: 0, endCp: 5, quote: '甲😀，乙。' }] as never
-    if (path.endsWith('/adjudication-draft')) return { revision: 8, submissions: sources, elements: [], decisions: [], expressions: [], elementSources: {} } as never
+    if (path.endsWith('/adjudication-draft')) return { revision: 8, segVersionId: 'seg', submissions: sources, elements: [], decisions: [], expressions: [], elementSources: {} } as never
+    if (path.endsWith('/review-issues')) return { items: [], page: 1, pageSize: 20, total: 0 } as never
     if (path.endsWith('/segmentation-comparison')) return {
       taskId: 'task', scopeId: 'scope', guideVersionId: 'g', documentRevisionId: 'doc-rev',
       scopeStartCp: 2, scopeEndCp: 7, reasonText: '甲😀，乙。', proposals: [
@@ -125,7 +126,9 @@ describe('裁定展示与来源追溯', () => {
     expect(w.get('[data-testid="source-details"]').text()).toContain('历史失效')
     await w.get('select[aria-label="P1 裁定者重标"]').setValue('GF')
     await flushPromises()
-    expect(api.post).toHaveBeenCalledWith('/tasks/task/decisions', expect.objectContaining({ targetKey: 's1', expectedRevision: 8, action: 'RELABEL', newValue: { labelCode: 'GF' } }))
+    expect(api.post).toHaveBeenCalledWith('/tasks/task/decisions',
+      expect.objectContaining({ targetKey: 's1', segVersionId: 'seg', action: 'RELABEL', newValue: { labelCode: 'GF' } }),
+      expect.objectContaining({ ifMatch: 8, idempotencyKey: expect.any(String) }))
     w.unmount()
   })
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import SegmentationMigrationAdvice from '@/components/SegmentationMigrationAdvice.vue'
+import StructuredMetricsPanel from '@/components/StructuredMetricsPanel.vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type {
@@ -10,6 +11,7 @@ import type {
   RelationTarget,
   MetricDefinition,
   MetricView,
+  PageView,
   ProposalSummary,
   ReviewIssue,
   SegmentationComparison,
@@ -52,7 +54,10 @@ const relationReviewTarget = ref('')
 let pendingFreeze: { fingerprint: string; key: string } | undefined
 let pendingRoundWrite: { fingerprint: string; key: string } | undefined
 const segments = ref<UnifiedSegment[]>([])
-const reviews = ref<ReviewIssue[]>([])
+const reviewPage = ref<PageView<ReviewIssue>>({ items: [], page: 1, pageSize: 20, total: 0 })
+const reviews = computed(() => reviewPage.value.items)
+const reviewFilters = ref({ state: '', segVersionId: '' })
+const reviewLoading = ref(false)
 const ruleSet = ref<RuleSet | null>(null)
 const segmentationComparison = ref<SegmentationComparison | null>(null)
 const proposals = computed(() => segmentationComparison.value?.proposals ?? [])
@@ -68,6 +73,9 @@ const highlightRelation = ref<string | null>(null)
 
 const reasonInput = ref('')
 const selectedProposals = ref<string[]>([])
+const returningProposal = ref<{ id: string; revision: number } | null>(null)
+const returnNote = ref('')
+let returnOperation: { signature: string; key: string } | undefined
 const selectedDefinition = ref('')
 const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
@@ -76,7 +84,8 @@ const metricEvidence = ref('已提交独立提案切割边界比对')
 let pendingUnified: {
   fingerprint: string
   revision: number | undefined
-  body: Record<string, unknown> & { operationId: string }
+  body: Record<string, unknown>
+  operation: string
 } | null = null
 
 const reviewQuestion = ref('')
@@ -278,8 +287,10 @@ const elementDecision = (segmentId: string) => {
   return draft.value?.decisions.find((d) => d.id === id) ?? null
 }
 
-const unresolved = computed(() => reviews.value.filter((issue) => !issue.historical && issue.state === 'PENDING').length)
-const resolvedCount = computed(() => reviews.value.filter((issue) => !issue.historical && issue.state !== 'PENDING').length)
+const unresolved = computed(() => draft.value?.pendingReviews
+  ?? reviews.value.filter((issue) => !issue.historical && issue.state === 'PENDING').length)
+const resolvedCount = computed(() => draft.value?.resolvedReviews
+  ?? reviews.value.filter((issue) => !issue.historical && issue.state === 'RESOLVED').length)
 const decidedElementCount = computed(() =>
   segments.value.filter((seg) => Boolean(currentElement(seg.segmentId)?.labelCode)).length
 )
@@ -328,7 +339,7 @@ async function loadAll() {
     ruleSet.value = await api.get<RuleSet>(`/guides/${task.value.guideVersionId}`)
     restoreSegmentation(await api.get<SegmentationComparison>(`/tasks/${taskId}/segmentation-comparison`))
     definitions.value = await api.get<MetricDefinition[]>(`/tasks/${taskId}/metric-definitions`)
-    reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    reviewPage.value = await loadReviewPage()
 
     if (task.value.unifiedConfirmed) {
       segments.value = await api.get<UnifiedSegment[]>(`/tasks/${taskId}/unified-segments`)
@@ -342,7 +353,7 @@ async function loadAll() {
         rounds.value = null
       }
       comparison.value = (task.value.kind === 'DEMO' || (rounds.value?.currentRound && !roundEditBlocked.value))
-        ? await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, {}) : null
+        ? await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, { segVersionId: task.value.activeSegId }) : null
       if (rounds.value?.currentRound && comparison.value?.comparisonRoundId
         && comparison.value.comparisonRoundId !== rounds.value.currentRound.id) {
         throw new Error('比较轮已更新，请刷新后重新读取来源')
@@ -459,6 +470,31 @@ function setDraftBoundaries(ends: number[]) {
   splitPositions.value = {}
 }
 
+async function returnSegmentationProposal() {
+  const proposal = returningProposal.value
+  if (!proposal || !returnNote.value.trim()) return
+  const note = returnNote.value.trim()
+  const signature = JSON.stringify([proposal.id, proposal.revision, note])
+  if (returnOperation?.signature !== signature) {
+    returnOperation = { signature, key: crypto.randomUUID() }
+  }
+  busy.value = true
+  try {
+    await api.post(`/tasks/${taskId}/segmentation-proposals/${proposal.id}/feedback`, { note }, {
+      ifMatch: proposal.revision, idempotencyKey: returnOperation.key
+    })
+    returningProposal.value = null
+    returnNote.value = ''
+    returnOperation = undefined
+    await loadAll()
+    toastOk('已退回，标注员可以创建修订草稿')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
 function toggleProposal(id: string) {
   const index = selectedProposals.value.indexOf(id)
   if (index >= 0) selectedProposals.value.splice(index, 1)
@@ -550,11 +586,11 @@ async function confirmUnified() {
     if (!pendingUnified || pendingUnified.fingerprint !== fingerprint) {
       pendingUnified = {
         fingerprint, revision: task.value?.revision,
-        body: { ...JSON.parse(fingerprint), operationId: crypto.randomUUID() }
+        body: JSON.parse(fingerprint), operation: crypto.randomUUID()
       }
     }
     await api.post(`/tasks/${taskId}/unified-segmentations`, pendingUnified.body, {
-      ifMatch: pendingUnified.revision, idempotencyKey: pendingUnified.body.operationId
+      ifMatch: pendingUnified.revision, idempotencyKey: pendingUnified.operation
     })
     pendingUnified = null
     toastOk('统一切割已确认，标注员可以开始标注')
@@ -577,14 +613,33 @@ async function reloadDraft(structureChanged = false) {
   const [nextTask, nextDraft, nextReviews] = await Promise.all([
     api.get<TaskView>(`/tasks/${taskId}`),
     api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`),
-    api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    loadReviewPage(reviewPage.value.page)
   ])
   task.value = nextTask
   draft.value = nextDraft
-  reviews.value = nextReviews
+  reviewPage.value = nextReviews
 }
 
-async function sendRoundWrite(path: string, body: Record<string, unknown>, revision: number) {
+async function loadReviewPage(page = 1) {
+  const query = new URLSearchParams()
+  if (page > 1) query.set('page', String(page))
+  if (reviewFilters.value.state) query.set('state', reviewFilters.value.state)
+  if (reviewFilters.value.segVersionId) query.set('segVersionId', reviewFilters.value.segVersionId)
+  return api.get<PageView<ReviewIssue>>(`/tasks/${taskId}/review-issues${query.size ? '?' + query : ''}`)
+}
+
+async function showReviewPage(page: number) {
+  reviewLoading.value = true
+  try {
+    reviewPage.value = await loadReviewPage(page)
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    reviewLoading.value = false
+  }
+}
+
+async function sendRoundWrite(path: string, body: Record<string, unknown>, revision?: number) {
   const fingerprint = JSON.stringify([path, body, revision])
   if (pendingRoundWrite?.fingerprint !== fingerprint) {
     pendingRoundWrite = { fingerprint, key: crypto.randomUUID() }
@@ -598,11 +653,8 @@ async function decide(body: Record<string, unknown>, success: string) {
   busy.value = true
   try {
     const path = `/tasks/${taskId}/decisions`
-    if (draft.value.comparisonRoundId) {
-      await sendRoundWrite(path, { ...body, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
-    } else {
-      await api.post(path, { ...body, expectedRevision: draft.value.revision })
-    }
+    await sendRoundWrite(path, { ...body, segVersionId: draft.value.segVersionId,
+      expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
     await reloadDraft(true)
     toastOk(success)
   } catch (e) {
@@ -688,11 +740,7 @@ async function revoke(decisionId: string, sourceInvalid = false) {
   try {
     const path = `/decisions/${decisionId}/revoke`
     const reason = reasonInput.value || '撤销原裁定并重新核对'
-    if (draft.value.comparisonRoundId) {
-      await sendRoundWrite(path, { reason }, draft.value.revision)
-    } else {
-      await api.post(path, { reason, expectedRevision: draft.value.revision })
-    }
+    await sendRoundWrite(path, { reason }, draft.value.revision)
     await reloadDraft(true)
     toastOk('已追加撤销记录，历史决定保留')
   } catch (e) {
@@ -726,15 +774,10 @@ async function finalize() {
   busy.value = true
   try {
     const path = `/tasks/${taskId}/finalizations`
-    if (draft.value.comparisonRoundId) {
-      await sendRoundWrite(path, { graphConfirmed: draft.value.graphConfirmed,
-        segVersionId: draft.value.segVersionId, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
-    } else {
-      await api.post(path, { draftRevision: draft.value.revision, graphConfirmed: draft.value.graphConfirmed,
-        operationId: crypto.randomUUID() })
-    }
+    await sendRoundWrite(path, { graphConfirmed: draft.value.graphConfirmed,
+      segVersionId: draft.value.segVersionId, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
     await loadAll()
-    toastOk('最终结果已确认')
+    toastOk(task.value?.kind === 'DEMO' ? '示范稿已确认，可以审核发布' : '最终结果已确认')
   } catch (e) {
     toastError(errorMessage(e))
   } finally {
@@ -743,21 +786,26 @@ async function finalize() {
 }
 
 async function createReview() {
+  const segVersionId = draft.value?.segVersionId ?? task.value?.activeSegId
+  if (!segVersionId) {
+    toastWarn('请先确认切割')
+    return
+  }
   if (!reviewQuestion.value.trim()) {
     toastWarn('请填写待复核的问题')
     return
   }
   busy.value = true
   try {
-    await api.post(`/tasks/${taskId}/review-issues`, {
+    await sendRoundWrite(`/tasks/${taskId}/review-issues`, {
       objectRef: relationReviewTarget.value ? { relationTargetKey: relationReviewTarget.value } : reviewTarget.value ? { segmentId: reviewTarget.value } : {},
       question: reviewQuestion.value.trim(),
-      ...(task.value?.activeSegId ? { segVersionId: task.value.activeSegId } : {})
+      segVersionId
     })
     reviewQuestion.value = ''
     relationReviewTarget.value = ''
     if (draft.value) await reloadDraft()
-    else reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    else reviewPage.value = await loadReviewPage()
     toastOk('已登记待复核事项')
   } catch (e) {
     toastError(errorMessage(e))
@@ -779,13 +827,10 @@ async function resolveReview(id: string) {
   try {
     const body = { opinion: form.opinion, confirmedPerson: form.person, evidence: form.evidence }
     const revision = reviews.value.find(issue => issue.id === id)?.revision
-    if (revision !== undefined) {
-      await sendRoundWrite(`/review-issues/${id}/opinion`, body, revision)
-    } else {
-      await api.post(`/review-issues/${id}/opinion`, body)
-    }
+    if (revision === undefined) return
+    await sendRoundWrite(`/review-issues/${id}/opinion`, body, revision)
     if (draft.value) await reloadDraft()
-    else reviews.value = await api.get<ReviewIssue[]>(`/tasks/${taskId}/review-issues`)
+    else reviewPage.value = await loadReviewPage(reviewPage.value.page)
     toastOk('复核意见已登记')
   } catch (e) {
     toastError(errorMessage(e))
@@ -982,11 +1027,21 @@ onMounted(loadAll)
                     >
                       {{ selectedProposals.includes(proposal.segVersionId) ? '已选' : '选择' }}
                     </button>
+                    <button v-if="task.kind === 'FORMAL' && proposal.state === 'SUBMITTED'" type="button"
+                      class="btn-mini" :disabled="busy"
+                      @click="returningProposal = { id: proposal.segVersionId, revision: proposal.revision }; returnNote = ''">退回修订</button>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <form v-if="returningProposal" class="mt" @submit.prevent="returnSegmentationProposal">
+            <label class="fld">切割错误或修改建议<textarea v-model="returnNote" rows="3" maxlength="2000" required /></label>
+            <div class="row mt">
+              <button type="submit" class="btn btn-primary sm" :disabled="busy || !returnNote.trim()">发送退修意见</button>
+              <button type="button" class="btn sm" :disabled="busy" @click="returningProposal = null">取消</button>
+            </div>
+          </form>
           <div v-if="submittedProposals.length" class="row mt">
             <button
               v-for="(prop, idx) in submittedProposals"
@@ -1163,6 +1218,14 @@ onMounted(loadAll)
         </div>
       </section>
 
+      <StructuredMetricsPanel
+        v-if="task.kind === 'FORMAL'"
+        :task-id="taskId"
+        :round-id="draft?.comparisonRoundId"
+        :submissions="draft?.submissions ?? []"
+        :blocked="roundEditBlocked"
+      />
+
       <section class="card">
         <div class="card-head">
           <h2>逐片段要素裁定</h2>
@@ -1278,7 +1341,13 @@ onMounted(loadAll)
           </p>
           <ul class="round-source-list relation-source-actions">
             <li v-for="source in target.sources" :key="`${source.snapshotId}:${source.rootNodeId}`">
-              <span class="relation-source-owner">{{ sourceName(source.snapshotId) }}</span>
+              <div>
+                <span class="relation-source-owner">{{ sourceName(source.snapshotId) }}</span>
+                <details v-if="source.originalTargetKey && source.originalTargetKey !== target.targetKey" class="inline-disclosure">
+                  <summary>原始关系引用</summary>
+                  <code>{{ readableRelationKey(source.originalTargetKey) }}</code>
+                </details>
+              </div>
               <div class="row tight">
                 <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || roundEditBlocked"
                   @click="adoptRelation(source.snapshotId, source.rootNodeId)">采纳子树</button>
@@ -1318,12 +1387,12 @@ onMounted(loadAll)
               <div v-if="diff.expressionA" class="relation-diff-side">
                 <span class="note">{{ sourceName(pair.snapshotA) }}</span>
                 <p class="relation-meaning-inline">{{ relationMeaning(diff.expressionA) }}</p>
-                <p class="relation-expr-supplement">表达式：<code class="mono">{{ diff.expressionA }}</code></p>
+                <p class="relation-expr-supplement">表达式：<code class="mono">{{ readableRelationKey(diff.expressionA) }}</code></p>
               </div>
               <div v-if="diff.expressionB" class="relation-diff-side">
                 <span class="note">{{ sourceName(pair.snapshotB) }}</span>
                 <p class="relation-meaning-inline">{{ relationMeaning(diff.expressionB) }}</p>
-                <p class="relation-expr-supplement">表达式：<code class="mono">{{ diff.expressionB }}</code></p>
+                <p class="relation-expr-supplement">表达式：<code class="mono">{{ readableRelationKey(diff.expressionB) }}</code></p>
               </div>
             </div>
             <ul
@@ -1468,7 +1537,7 @@ onMounted(loadAll)
 
         <section class="card">
           <div class="card-head">
-            <h2>最终确认核验清单</h2>
+            <h2>{{ task.kind === 'DEMO' ? '示范稿核验清单' : '最终确认核验清单' }}</h2>
           </div>
 
           <ul class="final-checklist" aria-label="最终确认核验项">
@@ -1519,7 +1588,7 @@ onMounted(loadAll)
               :disabled="busy || !draft?.graphConfirmed || unresolved > 0 || roundEditBlocked || openRelationCount > 0"
               @click="finalize"
             >
-              最终确认并生成结果
+              {{ task.kind === 'DEMO' ? '确认待审核示范稿' : '最终确认并生成结果' }}
             </button>
           </div>
 
@@ -1535,6 +1604,10 @@ onMounted(loadAll)
             当前有效最终结果：<code class="mono">{{ task.currentFinalId }}</code>
             <router-link :to="`/tasks/${taskId}/result`" style="margin-left: 8px; font-weight: 600">前往查看与导出</router-link>
           </div>
+          <div v-if="task.publishedDemoId" class="alert alert-info mt">
+            示范已发布。<router-link :to="`/tasks/${taskId}/result`">前往查看与导出</router-link>
+          </div>
+          <p v-else-if="task.demoPreparedId" class="note mt">示范稿已确认，可在「我的任务」中完成审核发布。</p>
         </section>
       </div>
     </template>
@@ -1575,6 +1648,23 @@ onMounted(loadAll)
           <span class="pill pill-err" v-if="unresolved > 0">待复核 {{ unresolved }}</span>
           <span class="pill pill-ok">已复核 {{ resolvedCount }}</span>
         </div>
+        <div class="row">
+          <label class="fld">复核状态
+            <select v-model="reviewFilters.state" :disabled="reviewLoading" @change="showReviewPage(1)">
+              <option value="">全部状态</option>
+              <option value="PENDING">待专家复核</option>
+              <option value="RESOLVED">已复核</option>
+            </select>
+          </label>
+          <label v-if="segmentationComparison?.unifiedVersions?.length" class="fld">切割版本
+            <select v-model="reviewFilters.segVersionId" :disabled="reviewLoading" @change="showReviewPage(1)">
+              <option value="">全部版本</option>
+              <option v-for="version in segmentationComparison.unifiedVersions" :key="version.segVersionId" :value="version.segVersionId">
+                {{ version.segVersionId === task.activeSegId ? '当前' : '历史' }} · {{ formatDate(version.confirmedAt) }}
+              </option>
+            </select>
+          </label>
+        </div>
         <div v-if="reviews.length === 0" class="empty">暂无复核事项。</div>
         <div
           v-for="issue in reviews"
@@ -1607,6 +1697,11 @@ onMounted(loadAll)
             <label class="fld">依据<input v-model="opinionOf(issue.id).evidence" placeholder="线下确认时间、文件或会议记录" /></label>
             <button type="button" class="btn btn-ok sm" :disabled="busy" @click="resolveReview(issue.id)">登记复核意见</button>
           </div>
+        </div>
+        <div v-if="reviewPage.total > reviewPage.pageSize || reviewPage.page > 1" class="row mt">
+          <button type="button" class="btn btn-ghost sm" :disabled="reviewLoading || reviewPage.page <= 1" @click="showReviewPage(reviewPage.page - 1)">上一页</button>
+          <span class="note">第 {{ reviewPage.page }} 页 · 共 {{ reviewPage.total }} 项</span>
+          <button type="button" class="btn btn-ghost sm" :disabled="reviewLoading || reviewPage.page * reviewPage.pageSize >= reviewPage.total" @click="showReviewPage(reviewPage.page + 1)">下一页</button>
         </div>
       </section>
     </template>

@@ -23,8 +23,10 @@ public class TestApi {
     }
 
     public ResponseEntity<Map> register(String login, String displayName, String password) {
-        return rest.postForEntity("/api/v1/auth/register",
-                Map.of("loginName", login, "displayName", displayName, "password", password), Map.class);
+        var requestHeaders = headers(null, false);
+        requestHeaders.set("Idempotency-Key", java.util.UUID.randomUUID().toString());
+        return rest.postForEntity("/api/v1/auth/register", new HttpEntity<>(
+                Map.of("loginName", login, "displayName", displayName, "password", password), requestHeaders), Map.class);
     }
 
     @SuppressWarnings("unchecked")
@@ -49,13 +51,36 @@ public class TestApi {
     }
 
     public <T> ResponseEntity<T> post(Session session, String path, Object body, Class<T> type) {
-        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers(session, true)), type);
+        var headers = headers(session, true);
+        if (path.equals("/api/v1/tasks") || path.matches("/api/v1/documents/[^/]+/scopes")) {
+            headers.set("Idempotency-Key", java.util.UUID.randomUUID().toString());
+            if (path.endsWith("/scopes")) headers.setIfMatch("\"1\"");
+        }
+        if (path.matches("/api/v1/tasks/[^/]+/exports")) {
+            headers.set("Idempotency-Key", java.util.UUID.randomUUID().toString());
+        }
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), type);
+    }
+
+    public <T> ResponseEntity<T> postWrite(Session session, String path, Object body, Long revision, Class<T> type) {
+        return postWrite(session, path, body, revision, java.util.UUID.randomUUID(), type);
+    }
+
+    public <T> ResponseEntity<T> postWrite(Session session, String path, Object body, Long revision,
+                                          java.util.UUID operation, Class<T> type) {
+        var headers = headers(session, true);
+        headers.set("Idempotency-Key", operation.toString());
+        if (revision != null) headers.setIfMatch("\"" + revision + "\"");
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), type);
     }
 
     public <T> ResponseEntity<T> put(Session session, String path, Object body, Long ifMatch, Class<T> type) {
         HttpHeaders headers = headers(session, true);
         if (ifMatch != null) {
-            headers.set(HttpHeaders.IF_MATCH, "\"" + ifMatch + "\"");
+            if (ifMatch == 0 && (path.endsWith("/segmentation-proposals/me") || path.endsWith("/drafts/me"))) {
+                headers.setIfNoneMatch("*");
+            }
+            else headers.setIfMatch("\"" + ifMatch + "\"");
         }
         return rest.exchange(path, HttpMethod.PUT, new HttpEntity<>(body, headers), type);
     }

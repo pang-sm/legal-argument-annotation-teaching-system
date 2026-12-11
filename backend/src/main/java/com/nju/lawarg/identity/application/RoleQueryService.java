@@ -5,6 +5,8 @@ import com.nju.lawarg.identity.domain.UserAccount;
 import com.nju.lawarg.identity.infrastructure.AccountRepository;
 import com.nju.lawarg.identity.infrastructure.RoleGrantRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Set;
 import java.util.UUID;
@@ -23,6 +25,13 @@ public class RoleQueryService implements RoleQueryPort {
     @Override
     public Set<String> rolesOf(UUID userId) {
         return grants.activeRoles(userId);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockActiveRole(UUID userId, String role) {
+        return accounts.lockForShare(userId).filter(UserAccount::active).isPresent()
+                && grants.activeRoles(userId).contains(role);
     }
 
     @Override

@@ -291,7 +291,7 @@ class TeachingIT extends AbstractFlowIT {
             assertThat(rejected.getStatusCode().value()).isEqualTo(422);
             assertThat(rejected.getBody()).containsEntry("code", "INVALID_NOTE_FEEDBACK_SOURCE");
         }
-        var notes = api().get(owner, ownPath + "/notes", List.class).getBody();
+        var notes = (List<?>) api().get(owner, ownPath + "/notes", Map.class).getBody().get("items");
         assertThat(notes).hasSize(1);
         assertThat(((Map<?, ?>) notes.getFirst()).get("sourceFeedbackIds")).isEqualTo(List.of(ownFeedback.toString()));
         assertThat(api().get(owner, ownFeedbackPath, List.class).getBody().stream()

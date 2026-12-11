@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
-import type { RuleSet } from '@/api/types'
+import type { GuideVersion, PageView, RuleSet } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
@@ -17,6 +17,32 @@ const tocOpen = ref(false)
 const labelFilter = ref<'ALL' | 'PROP' | 'NP'>('ALL')
 const activeKey = ref<string>('')
 let observer: IntersectionObserver | null = null
+const history = ref<GuideVersion[]>([])
+const historyPage = ref(1)
+const historyTotal = ref(0)
+const historyLoading = ref(false)
+const historyError = ref('')
+const historyLoaded = ref(false)
+
+async function loadHistory() {
+  historyLoading.value = true
+  try {
+    const result = await api.get<PageView<GuideVersion>>(
+      `/guides?state=ARCHIVED&page=${historyPage.value}&pageSize=20`)
+    history.value = result.items
+    historyTotal.value = result.total
+    historyLoaded.value = true
+    historyError.value = ''
+  } catch (e) {
+    historyError.value = errorMessage(e)
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function toggleHistory(event: Event) {
+  if ((event.target as HTMLDetailsElement).open && !historyLoaded.value && !historyLoading.value) void loadHistory()
+}
 
 const orderedLabels = computed(() =>
   groupLabelsByGuide(ruleSet.value?.labels ?? []).flatMap((group) => group.labels)
@@ -86,6 +112,22 @@ onUnmounted(() => observer?.disconnect())
   >
     <template #actions>
       <span v-if="ruleSet" class="pill pill-formal">{{ requestedVersion ? '指定版本' : '当前生效版本' }}：{{ ruleSet.versionCode }}</span>
+      <details class="technical-details" @toggle="toggleHistory">
+        <summary>历史版本</summary>
+        <a v-if="requestedVersion" href="/guide">返回当前版本</a>
+        <p v-if="historyLoading" class="note">加载中…</p>
+        <LoadError :error="historyError" :stale="historyLoaded" :loading="historyLoading" @retry="loadHistory" />
+        <p v-if="historyLoaded && !historyError && !history.length" class="note">暂无历史归档版本。</p>
+        <ul v-if="history.length">
+          <li v-for="version in history" :key="version.id">
+            <a :href="`/guide?version=${version.id}`" :aria-current="requestedVersion === version.id ? 'page' : undefined">{{ version.versionCode }}</a>
+          </li>
+        </ul>
+        <nav v-if="historyTotal > 20" class="row tight" aria-label="指南历史分页">
+          <button type="button" class="btn-mini" :disabled="historyLoading || historyPage === 1" @click="historyPage--; loadHistory()">上一页</button>
+          <button type="button" class="btn-mini" :disabled="historyLoading || historyPage * 20 >= historyTotal" @click="historyPage++; loadHistory()">下一页</button>
+        </nav>
+      </details>
     </template>
   </PageHeader>
 

@@ -167,14 +167,14 @@ describe('教学详情加载失败', () => {
   it('已存在的答案版本加载失败不能误显示为尚未发布', async () => {
     vi.mocked(api.get).mockImplementation(async path => {
       if (path.endsWith('/answer-keys/current')) throw new Error('答案读取失败')
-      return path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER', answerKeyId: 'key' }
+      return path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER', answerKeyId: 'key' }
     })
     const { wrapper } = await render(ActivityView)
     expect(wrapper.find('[role="alert"]').text()).toContain('答案读取失败')
     expect(wrapper.text()).not.toContain('尚未发布')
   })
   it('教师刷新汇总失败保留旧汇总并持久标记上次数据', async () => {
-    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/summary') ? { rows: [{ learnerId: 's', displayName: '学生甲' }] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER' })
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/summary') ? { rows: [{ learnerId: 's', displayName: '学生甲' }] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER' })
     const { wrapper } = await render(ActivityView)
     vi.mocked(api.get).mockRejectedValueOnce(new Error('汇总读取失败'))
     await button(wrapper, '刷新汇总').trigger('click')
@@ -187,7 +187,7 @@ describe('教学详情加载失败', () => {
 describe('导出记录刷新失败', () => {
   it('导出生成后记录读取失败持久显示重试，保留并标明旧记录', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
-    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/snapshots') ? [{ snapshotId: 'snapshot', sourceKind: 'FINAL', valid: true, contentHash: 'hash' }] : path.includes('/results/') ? { valid: true, result: {}, graph: null, warnings: [] } : path.endsWith('/exports') ? [{ id: 'export', format: 'JSON', state: 'SUCCEEDED', snapshotId: 'snapshot' }] : task)
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/snapshots') ? [{ snapshotId: 'snapshot', sourceKind: 'FINAL', valid: true, contentHash: 'hash' }] : path.includes('/results/') ? { valid: true, result: {}, graph: null, warnings: [] } : path.includes('/exports?page=') ? { page: 1, total: 1, items: [{ id: 'export', format: 'JSON', state: 'SUCCEEDED', snapshotId: 'snapshot' }] } : task)
     vi.mocked(api.post).mockResolvedValue({ fileId: 'file' })
     const { wrapper } = await render(ResultView)
     vi.mocked(api.get).mockRejectedValueOnce(new Error('导出记录刷新失败'))

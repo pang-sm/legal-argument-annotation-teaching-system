@@ -57,8 +57,8 @@ async function select(sample: TaskView) {
   sampleLoading.value = true
   try {
     const loadedSegments = await api.get<typeof segments.value>(`/tasks/${sample.id}/unified-segments`)
-    const bundle = sample.currentFinalId
-      ? await api.get<{ result: Record<string, unknown>; graph: GraphView }>(`/tasks/${sample.id}/results/${sample.currentFinalId}`)
+    const bundle = sample.publishedDemoId
+      ? await api.get<{ result: Record<string, unknown>; graph: GraphView }>(`/tasks/${sample.id}/results/${sample.publishedDemoId}`)
       : null
     if (request !== selectionRequest) return
     segments.value = loadedSegments

@@ -6,11 +6,21 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.argument.application.RelationValidator;
 import com.nju.lawarg.argument.application.ValidationResult;
 import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.annotation.application.PublishedDemoReader;
+import com.nju.lawarg.argument.application.ExpressionFormatter;
+import com.nju.lawarg.argument.domain.ArgumentPayload;
+import com.nju.lawarg.argument.graph.GraphProjector;
+import com.nju.lawarg.argument.graph.GraphView;
+import com.nju.lawarg.common.port.SnapshotReadPort;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
-import com.nju.lawarg.common.IdempotencyKey;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.OperationReceipts;
+import com.nju.lawarg.common.IfMatch;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.common.port.ScopeReadPort;
+import com.nju.lawarg.common.port.RoleQueryPort;
 import com.nju.lawarg.common.port.UserDirectoryPort;
 import com.nju.lawarg.guide.application.GuideService;
 import com.nju.lawarg.guide.domain.GuideRuleSet;
@@ -58,8 +68,15 @@ public class TeachingService {
                            String guideSection, boolean enabled, String answerStatus, String unanswerableReason) {
     }
 
+    public record DemoExample(UUID snapshotId, UUID guideVersionId, List<PlanSegment> segments,
+                              List<SnapshotReadPort.ElementItem> elements, List<String> expressions,
+                              GraphView graph) {}
+
     public record AnswerKeyView(String id, String activityId, int versionNo, String state,
-                                List<ItemView> items) {
+                                List<ItemView> items, UUID segVersionId, UUID guideVersionId, Long activityRevision) {
+        AnswerKeyView withActivityRevision(long revision) {
+            return new AnswerKeyView(id, activityId, versionNo, state, items, segVersionId, guideVersionId, revision);
+        }
     }
 
     public record AttemptView(String activityId, String revision, String state, boolean submitted,
@@ -67,7 +84,8 @@ public class TeachingService {
                               List<TeachingAttemptPayload.ElementAnswer> elements,
                               List<TeachingAttemptPayload.RelationAnswer> relationNodes,
                               List<String> roots, UUID snapshotId, UUID answerKeyId, Integer answerVersion,
-                              Integer correct, Integer comparable, Score historicalScore, UUID standardSegVersionId) {
+                              Integer correct, Integer comparable, Score historicalScore, UUID standardSegVersionId,
+                              int attemptNo, List<TeachingRepository.SubmissionHistory> history) {
     }
 
     public record FeedbackView(UUID feedbackId, String itemKey, String dimension, String expected, String actual,
@@ -101,24 +119,33 @@ public class TeachingService {
 
     private final AuthorizationPolicy auth;
     private final UserDirectoryPort users;
+    private final RoleQueryPort roles;
     private final ScopeReadPort scopes;
     private final GuideService guides;
     private final TeachingRepository repository;
     private final RelationValidator validator;
     private final AnswerComparator comparator;
     private final ReceiptRepository receipts;
+    private final PublishedDemoReader demos;
+    private final GraphProjector graphs;
+    private final ExpressionFormatter expressions;
 
-    public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users,
+    public TeachingService(AuthorizationPolicy auth, UserDirectoryPort users, RoleQueryPort roles,
                            ScopeReadPort scopes, GuideService guides, TeachingRepository repository,
-                           RelationValidator validator, AnswerComparator comparator, ReceiptRepository receipts) {
+                           RelationValidator validator, AnswerComparator comparator, ReceiptRepository receipts,
+                           PublishedDemoReader demos, GraphProjector graphs, ExpressionFormatter expressions) {
         this.auth = auth;
         this.users = users;
+        this.roles = roles;
         this.scopes = scopes;
         this.guides = guides;
         this.repository = repository;
         this.validator = validator;
         this.comparator = comparator;
         this.receipts = receipts;
+        this.demos = demos;
+        this.graphs = graphs;
+        this.expressions = expressions;
     }
 
     // ------------------------------------------------------------ 活动
@@ -137,7 +164,7 @@ public class TeachingService {
             }
             throw ApiException.unprocessable("MISSING_ACTIVITY_SOURCE", "新教学活动须绑定已发布的 DEMO 成果");
         }
-        UUID operationId = IdempotencyKey.resolve(operationKey, null);
+        UUID operationId = OperationReceipts.requireOperation(operationKey);
         record CreateActivity(String name, UUID scope, UUID guide, List<PlanInput> plan, List<UUID> members,
                               UUID demoTask, UUID demoSnapshot, UUID segmentation) { }
         String requestHash = Hashes.sha256(Json.write(new CreateActivity(name.trim(), scopeId, guideVersionId, plan,
@@ -152,7 +179,7 @@ public class TeachingService {
             return Json.read(receipt.responseBody(), ActivityView.class);
         }
 
-        var sample = repository.lockPublishedDemo(demoFinalSnapshotId).orElseThrow(() ->
+        var sample = demos.lockCurrent(demoFinalSnapshotId).orElseThrow(() ->
                 ApiException.conflict("DEMO_SOURCE_CHANGED", "示范已更新或尚未发布，请重新选择教学素材"));
         if ((demoTaskId != null && !demoTaskId.equals(sample.taskId()))
                 || (requestedSegVersionId != null && !requestedSegVersionId.equals(sample.segVersionId()))
@@ -160,7 +187,7 @@ public class TeachingService {
                 || (guideVersionId != null && !guideVersionId.equals(sample.guideVersionId()))) {
             throw ApiException.conflict("DEMO_SOURCE_CHANGED", "示范版本已更新，请重新选择教学素材");
         }
-        var segments = repository.demoSegments(sample.segVersionId()).stream()
+        var segments = sample.segments().stream()
                 .map(segment -> new PlanSegment("S" + segment.ordinal(), segment.startCp(), segment.endCp(),
                         segment.quote(), segment.id())).toList();
         var expectedPlan = segments.stream().map(segment ->
@@ -185,18 +212,48 @@ public class TeachingService {
         return created;
     }
 
-    public List<ActivityView> list() {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageView<ActivityView> list(PageRequest page) {
         CurrentUser user = auth.requireAuthenticated();
-        List<UUID> ids = new ArrayList<>();
+        Map<UUID, TeachingRepository.ActivityRow> activities = new LinkedHashMap<>();
         if (user.roles().contains("TEACHER")) {
-            repository.activitiesByTeacher(user.userId()).forEach(a -> ids.add(a.id()));
+            repository.activitiesByTeacher(user.userId()).forEach(a -> activities.put(a.id(), a));
         }
         repository.activitiesForLearner(user.userId()).forEach(a -> {
-            if (hasLearningEligibility(a.id(), user) && !ids.contains(a.id())) {
-                ids.add(a.id());
-            }
+            if (hasLearningEligibility(a.id(), user)) activities.putIfAbsent(a.id(), a);
         });
-        return ids.stream().map(this::view).toList();
+        var items = activities.values().stream()
+                .sorted(java.util.Comparator.comparing(TeachingRepository.ActivityRow::createdAt).reversed()
+                        .thenComparing(TeachingRepository.ActivityRow::id))
+                .skip(page.offset()).limit(page.pageSize()).map(a -> view(a.id())).toList();
+        return PageView.of(page, items, activities.size());
+    }
+
+    @Transactional(readOnly = true)
+    public DemoExample demoExample(UUID activityId) {
+        var activity = view(activityId);
+        if (activity.demoFinalSnapshotId() == null) {
+            throw ApiException.notFound("活动未留存已审核的示范版本");
+        }
+        var snapshot = demos.historical(activity.demoTaskId(), activity.demoFinalSnapshotId())
+                .orElseThrow(() -> ApiException.notFound("活动未留存已审核的示范版本"));
+        var elements = snapshot.elements().stream().map(e ->
+                new ArgumentPayload.ElementInput(e.segmentId(), e.labelCode(), e.propositionText())).toList();
+        var nodes = snapshot.relationNodes().stream().map(node -> new ArgumentPayload.RelationNodeInput(
+                node.nodeId(), node.kind(), node.args().stream().map(arg -> new ArgumentPayload.ArgInput(
+                arg.relationRef() ? null : arg.segmentOrRelationId(),
+                arg.relationRef() ? arg.segmentOrRelationId() : null)).toList())).toList();
+        var labels = elements.stream().collect(Collectors.toMap(ArgumentPayload.ElementInput::segmentId,
+                ArgumentPayload.ElementInput::labelCode));
+        var payload = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(), elements, nodes, snapshot.roots());
+        var relations = validator.validate(payload, guides.ruleSet(snapshot.guideVersionId()), labels, true, false).normalized();
+        Map<String, Integer> ordinals = new LinkedHashMap<>();
+        for (int i = 0; i < activity.segments().size(); i++) {
+            ordinals.put(activity.segments().get(i).segmentId().toString(), i + 1);
+        }
+        java.util.function.Function<String, String> labeler = id -> "P" + ordinals.get(id);
+        return new DemoExample(snapshot.snapshotId(), snapshot.guideVersionId(), activity.segments(), snapshot.elements(),
+                expressions.formatRoots(relations, labeler, ordinals::get), graphs.project(relations, labeler, ordinals::get));
     }
 
     public ActivityView view(UUID activityId) {
@@ -211,10 +268,12 @@ public class TeachingService {
         List<MemberView> members = new ArrayList<>();
         var roster = repository.members(activityId);
         var names = users.displayNames(roster.stream().map(TeachingRepository.MemberRow::learnerId).collect(Collectors.toSet()));
-        for (var m : roster) {
-            String name = names.getOrDefault(m.learnerId(), "未知账号");
-            members.add(new MemberView(m.learnerId().toString(), name, m.eligibility(),
-                    m.endedAt() == null));
+        if (isTeacher) {
+            for (var m : roster) {
+                String name = names.getOrDefault(m.learnerId(), "未知账号");
+                members.add(new MemberView(m.learnerId().toString(), name, m.eligibility(),
+                        m.endedAt() == null));
+            }
         }
         List<PlanSegment> segments = Json.readList(activity.segmentPlan(), PlanSegment.class);
         String guideVersionId = activity.guideVersionId().toString();
@@ -227,7 +286,7 @@ public class TeachingService {
                 answerPublished = "PUBLISHED".equals(key.state());
             }
         }
-        int memberCount = (int) members.stream().filter(MemberView::active).count();
+        int memberCount = isTeacher ? (int) members.stream().filter(MemberView::active).count() : 0;
         int submitted = repository.countAttempts(activityId, "SUBMITTED");
         String myRole = isTeacher ? "TEACHER" : "LEARNER";
         return new ActivityView(activityId.toString(), activity.name(), activity.teacherId().toString(),
@@ -235,14 +294,19 @@ public class TeachingService {
                         .orElse("未知"), activity.scopeId().toString(), scopes.scope(activity.scopeId()).documentTitle(),
                 scopes.scope(activity.scopeId()).documentType(), guideVersionId, activity.state(),
                 activity.revision(), isTeacher && activity.answerKeyId() != null ? activity.answerKeyId().toString() : null,
-                answerVersion, answerPublished, members, segments, memberCount, submitted, myRole,
+                isTeacher ? answerVersion : null, isTeacher && answerPublished, members, segments,
+                memberCount, isTeacher ? submitted : 0, myRole,
                 activity.demoTaskId(), activity.demoFinalSnapshotId(), activity.standardSegVersionId());
     }
 
     @Transactional
-    public void changeMembers(UUID activityId, List<UUID> add, List<UUID> remove) {
-        CurrentUser user = CurrentUserHolder.require();
-        TeachingRepository.ActivityRow activity = requireTeacherOwns(activityId);
+    public ActivityView changeMembers(UUID activityId, List<UUID> add, List<UUID> remove, String ifMatch, String key) {
+        var activity = requireTeacherOwns(activityId);
+        ActivityWrite write = activityWrite(activity, ifMatch, key, "ACTIVITY_MEMBERS",
+                Json.write(List.of(safe(add), safe(remove))));
+        var replay = replayWrite(activityId, write, ActivityView.class);
+        if (replay != null) return replay;
+        validateActivityWrite(activity, write);
         if (add != null) {
             for (UUID memberId : new java.util.LinkedHashSet<>(add)) {
                 addMemberInternal(activityId, memberId);
@@ -253,6 +317,32 @@ public class TeachingService {
                 repository.endMember(activityId, memberId);
             }
         }
+        repository.bumpActivityRevision(activityId);
+        var result = view(activityId);
+        saveWrite(activityId, write, activityId, "ACTIVITY", result);
+        return result;
+    }
+
+    @Transactional
+    public ActivityView close(UUID activityId, long revision, UUID operationId) {
+        var activity = requireTeacherOwns(activityId);
+        UUID teacher = CurrentUserHolder.require().userId();
+        String requestHash = Hashes.sha256("close:" + revision);
+        var existing = receipts.find(teacher, "ACTIVITY_CLOSE", activityId, operationId);
+        if (!existing.isEmpty()) {
+            var receipt = existing.getFirst();
+            requireMatchingReceipt(requestHash, receipt);
+            return Json.read(receipt.responseBody(), ActivityView.class);
+        }
+        requireOpenActivity(activity);
+        if (activity.revision() != revision) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "教学活动已更新", activity.revision());
+        }
+        repository.setState(activityId, "CLOSED");
+        var closed = view(activityId);
+        receipts.insert(teacher, "ACTIVITY_CLOSE", activityId, operationId, requestHash, activityId,
+                "ACTIVITY", Json.write(closed));
+        return closed;
     }
 
     private void addMemberInternal(UUID activityId, UUID userId) {
@@ -280,21 +370,32 @@ public class TeachingService {
     // ------------------------------------------------------------ 答案
 
     public record AnswerItemInput(String itemKey, String dimension, JsonNode expectedValue,
-                                  String guideSection, Boolean enabled) {
+                                  String guideSection, Boolean enabled, UUID segmentId) {
     }
 
     @Transactional
-    public AnswerKeyView createAnswerKey(UUID activityId, List<AnswerItemInput> items) {
+    public AnswerKeyView createAnswerKey(UUID activityId, List<AnswerItemInput> items, boolean publish,
+                                         String ifMatch, String operationKey) {
         CurrentUser teacher = CurrentUserHolder.require();
         var activity = requireTeacherOwns(activityId);
+        ActivityWrite write = activityWrite(activity, ifMatch, operationKey, "ANSWER_CREATE",
+                Json.write(List.of(safe(items), publish)));
+        var replay = replayWrite(activityId, write, AnswerKeyView.class);
+        if (replay != null) return replay;
+        validateActivityWrite(activity, write);
         if (items == null || items.isEmpty()) {
             throw ApiException.unprocessable(ErrorCodes.EMPTY_ANSWER_KEY, "答案版本至少需要一个题目项");
         }
         var context = answerContext(activity);
+        var fixedSegments = Json.readList(activity.segmentPlan(), PlanSegment.class);
         var seen = new java.util.HashSet<String>();
         for (AnswerItemInput item : items) {
             if (item == null || item.itemKey() == null || item.itemKey().isBlank() || !seen.add(item.itemKey())) {
                 throw ApiException.unprocessable(ErrorCodes.DUPLICATE_ITEM, "题目键重复或为空");
+            }
+            if (item.segmentId() != null && fixedSegments.stream().noneMatch(segment ->
+                    item.segmentId().equals(segment.segmentId()) && item.itemKey().equals(segment.key()))) {
+                throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "答案须引用本活动固定切割的片段");
             }
             if (!Boolean.FALSE.equals(item.enabled())) {
                 assertAnswerable(context, item.itemKey(), item.dimension(), item.expectedValue());
@@ -313,17 +414,25 @@ public class TeachingService {
                     item.guideSection() == null ? "" : item.guideSection(),
                     item.enabled() == null || item.enabled()));
         }
-        // A draft must not displace the published version used by submissions.
-        if (activity.answerKeyId() == null
-                || repository.findAnswerKey(activity.answerKeyId()).map(k -> "DRAFT".equals(k.state())).orElse(false)) {
+        if (publish) {
+            repository.publishAnswerKey(keyId);
             repository.setAnswerKey(activityId, keyId);
+        } else {
+            repository.bumpActivityRevision(activityId);
         }
-        return answerKeyView(keyId, context);
+        var result = answerKeyView(keyId, context, activity.standardSegVersionId())
+                .withActivityRevision(activity.revision() + 1);
+        saveWrite(activityId, write, keyId, "ANSWER_KEY", result);
+        return result;
     }
 
     @Transactional
-    public AnswerKeyView publishAnswerKey(UUID activityId, UUID answerKeyId) {
+    public AnswerKeyView publishAnswerKey(UUID activityId, UUID answerKeyId, String ifMatch, String operationKey) {
         var activity = requireTeacherOwns(activityId);
+        ActivityWrite write = activityWrite(activity, ifMatch, operationKey, "ANSWER_PUBLISH", answerKeyId.toString());
+        var replay = replayWrite(activityId, write, AnswerKeyView.class);
+        if (replay != null) return replay;
+        validateActivityWrite(activity, write);
         var key = repository.lockAnswerKey(answerKeyId, activityId).orElseThrow(() ->
                 repository.findAnswerKey(answerKeyId).isPresent()
                         ? ApiException.unprocessable(ErrorCodes.CROSS_ACTIVITY, "答案版本不属于本活动")
@@ -332,20 +441,33 @@ public class TeachingService {
         repository.answerItems(answerKeyId).stream().filter(TeachingRepository.AnswerItemRow::enabled).forEach(item ->
                 assertAnswerable(context, item.itemKey(), item.dimension(), Json.readTree(item.expectedValue())));
         if ("PUBLISHED".equals(key.state()) && answerKeyId.equals(activity.answerKeyId())) {
-            return answerKeyView(answerKeyId, context);
+            var result = answerKeyView(answerKeyId, context, activity.standardSegVersionId())
+                    .withActivityRevision(activity.revision());
+            saveWrite(activityId, write, answerKeyId, "ANSWER_KEY", result);
+            return result;
         }
         if (!"DRAFT".equals(key.state())) {
             throw ApiException.conflict("ANSWER_ALREADY_PUBLISHED", "此答案版已发布，变更须创建新版本");
         }
         repository.publishAnswerKey(answerKeyId);
         repository.setAnswerKey(activityId, answerKeyId);
-        return answerKeyView(answerKeyId, context);
+        var result = answerKeyView(answerKeyId, context, activity.standardSegVersionId())
+                .withActivityRevision(activity.revision() + 1);
+        saveWrite(activityId, write, answerKeyId, "ANSWER_KEY", result);
+        return result;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<AnswerKeyView> answerVersions(UUID activityId) {
-        var context = answerContext(requireTeacherOwns(activityId));
-        return repository.answerKeys(activityId).stream().map(key -> answerKeyView(key.id(), context)).toList();
+    public PageView<AnswerKeyView> answerVersions(UUID activityId, Integer version, String state, PageRequest page) {
+        var activity = requireTeacherOwns(activityId);
+        var context = answerContext(activity);
+        if (state != null && !Set.of("DRAFT", "PUBLISHED", "RETIRED").contains(state)) {
+            throw ApiException.badRequest("答案版本状态无效");
+        }
+        if (version != null && version < 1) throw ApiException.badRequest("答案版次必须为正整数");
+        var items = repository.answerKeys(activityId, version, state, page.offset(), page.pageSize()).stream()
+                .map(key -> answerKeyView(key.id(), context, activity.standardSegVersionId())).toList();
+        return PageView.of(page, items, repository.countAnswerKeys(activityId, version, state));
     }
 
     public AnswerKeyView answerKey(UUID activityId) {
@@ -353,10 +475,10 @@ public class TeachingService {
         if (activity.answerKeyId() == null) {
             throw ApiException.notFound("尚未配置标准答案");
         }
-        return answerKeyView(activity.answerKeyId(), answerContext(activity));
+        return answerKeyView(activity.answerKeyId(), answerContext(activity), activity.standardSegVersionId());
     }
 
-    private AnswerKeyView answerKeyView(UUID keyId, AnswerContext context) {
+    private AnswerKeyView answerKeyView(UUID keyId, AnswerContext context, UUID segVersionId) {
         var key = repository.findAnswerKey(keyId).orElseThrow(() -> ApiException.notFound("答案版本不存在"));
         List<ItemView> items = repository.answerItems(keyId).stream()
                 .map(i -> {
@@ -368,7 +490,7 @@ public class TeachingService {
                 })
                 .toList();
         return new AnswerKeyView(key.id().toString(), key.activityId().toString(), key.versionNo(),
-                key.state(), items);
+                key.state(), items, segVersionId, key.guideVersionId(), null);
     }
 
     private AnswerContext answerContext(TeachingRepository.ActivityRow activity) {
@@ -391,34 +513,46 @@ public class TeachingService {
 
     // ------------------------------------------------------------ 试标
 
+    @Transactional(readOnly = true)
     public AttemptView getOwnAttempt(UUID activityId) {
         CurrentUser user = requireLearner(activityId, true);
         TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         var attempt = repository.findAttempt(activityId, user.userId()).orElse(null);
+        var snapshot = attempt != null && "SUBMITTED".equals(attempt.state())
+                ? repository.latestSnapshot(attempt.id()).orElse(null) : null;
+        return attemptView(activity, attempt, snapshot, repository.submissionHistory(activityId, user.userId()));
+    }
+
+    private AttemptView attemptView(TeachingRepository.ActivityRow activity, TeachingRepository.AttemptRow attempt,
+                                    TeachingRepository.SnapshotRow snapshot,
+                                    List<TeachingRepository.SubmissionHistory> history) {
+        String activityId = activity.id().toString();
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
         String reasonText = scopes.scope(activity.scopeId()).reasonText();
         if (attempt == null) {
-            return new AttemptView(activityId.toString(), "0", "DRAFT", false, plan, reasonText,
-                    List.of(), List.of(), List.of(), null, null, null, null, null, null, activity.standardSegVersionId());
+            return new AttemptView(activityId, "0", "DRAFT", false, plan, reasonText,
+                    List.of(), List.of(), List.of(), null, null, null, null, null, null,
+                    activity.standardSegVersionId(), 1, history);
         }
-        boolean submitted = "SUBMITTED".equals(attempt.state());
-        var snapshot = submitted ? repository.latestSnapshot(attempt.id()).orElse(null) : null;
+        boolean submitted = snapshot != null;
         var payload = Json.read(snapshot == null ? attempt.payload() : snapshot.payload(), TeachingAttemptPayload.class);
         var feedback = recordedFeedback(snapshot, activity);
-        return new AttemptView(activityId.toString(), String.valueOf(attempt.revision()), attempt.state(),
-                submitted, plan, reasonText, payload.elements(), payload.relationNodes(), payload.roots(),
+        return new AttemptView(activityId, String.valueOf(attempt.revision()), attempt.state(),
+                submitted, plan, reasonText, safe(payload.elements()), safe(payload.relationNodes()), safe(payload.roots()),
                 snapshot == null ? null : snapshot.id(), snapshot == null ? null : snapshot.answerKeyId(),
                 snapshot == null ? null : snapshot.answerVersion(), feedback.correct(), feedback.comparable(),
-                feedback.historicalScore(), activity.standardSegVersionId());
+                feedback.historicalScore(), activity.standardSegVersionId(), attempt.attemptNo(), history);
     }
 
     @Transactional
-    public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision, UUID segVersionId) {
-        repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+    public AttemptView saveAttempt(UUID activityId, TeachingAttemptPayload payload, long expectedRevision,
+                                   UUID segVersionId, boolean bodyOnlyRevision) {
+        var activity = repository.lockActivityForAttempt(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId, false);
-        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
-                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        lockWorkspace(activityId, user);
+        requireAttemptProtocol(activity, segVersionId, bodyOnlyRevision);
+        requireOpenActivity(activity);
         List<PlanSegment> plan = Json.readList(activity.segmentPlan(), PlanSegment.class);
         requireActivitySegmentation(activity, segVersionId);
         validateAttempt(activity, payload, plan);
@@ -433,7 +567,7 @@ public class TeachingService {
         }
         String json = Json.write(payload);
         if (attempt == null) {
-            repository.insertAttempt(UUID.randomUUID(), activityId, user.userId(), json);
+            repository.insertAttempt(UUID.randomUUID(), activityId, user.userId(), json, 1, 1);
         } else {
             repository.updateAttempt(attempt.id(), json);
         }
@@ -441,13 +575,45 @@ public class TeachingService {
     }
 
     @Transactional
-    public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId, UUID segVersionId) {
-        repository.lockActivity(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+    public AttemptView restartAttempt(UUID activityId, long revision, UUID operationId) {
+        var activity = repository.lockActivityForAttempt(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
+        CurrentUser learner = requireLearner(activityId, false);
+        lockWorkspace(activityId, learner);
+        String requestHash = Hashes.sha256("restart:" + revision);
+        var existing = receipts.find(learner.userId(), "TEACHING_RESTART", activityId, operationId);
+        if (!existing.isEmpty()) {
+            var receipt = existing.getFirst();
+            requireMatchingReceipt(requestHash, receipt);
+            return Json.read(receipt.responseBody(), AttemptView.class);
+        }
+        requireOpenActivity(activity);
+        var previous = repository.lockAttempt(activityId, learner.userId())
+                .orElseThrow(() -> ApiException.conflict("NO_SUBMITTED_ATTEMPT", "提交试标后才可重新试标"));
+        if (previous.revision() != revision) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "试标已更新", previous.revision());
+        }
+        if (!"SUBMITTED".equals(previous.state())) {
+            throw ApiException.conflict("ATTEMPT_IN_PROGRESS", "已有进行中的试标，继续编辑当前草稿");
+        }
+        UUID id = UUID.randomUUID();
+        var empty = new TeachingAttemptPayload(TeachingAttemptPayload.currentSchemaVersion(), List.of(), List.of(), List.of());
+        repository.insertAttempt(id, activityId, learner.userId(), Json.write(empty), revision + 1, previous.attemptNo() + 1);
+        var result = getOwnAttempt(activityId);
+        receipts.insert(learner.userId(), "TEACHING_RESTART", activityId, operationId, requestHash, id,
+                "TRAINING_ATTEMPT", Json.write(result));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> submitAttempt(UUID activityId, long revision, UUID operationId, UUID segVersionId,
+                                             boolean bodyOnlyRevision, boolean bodyOnlyOperation) {
+        var activity = repository.lockActivityForAttempt(activityId).orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         CurrentUser user = requireLearner(activityId, false);
-        TeachingRepository.ActivityRow activity = repository.findActivity(activityId)
-                .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
-        var attempt = repository.lockAttempt(activityId, user.userId())
-                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ATTEMPT, "尚未保存试标草稿"));
+        lockWorkspace(activityId, user);
+        requireAttemptProtocol(activity, segVersionId, bodyOnlyRevision);
+        if (activity.standardSegVersionId() != null && bodyOnlyOperation) {
+            OperationReceipts.requireOperation(null);
+        }
         if (operationId == null) {
             throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "提交必须携带 operationId");
         }
@@ -461,6 +627,9 @@ public class TeachingService {
             }
             return Json.read(receipt.responseBody(), Map.class);
         }
+        requireOpenActivity(activity);
+        var attempt = repository.lockAttempt(activityId, user.userId())
+                .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_ATTEMPT, "尚未保存试标草稿"));
         if (attempt.revision() != revision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "试标草稿已更新", attempt.revision());
         }
@@ -505,7 +674,21 @@ public class TeachingService {
 
     // ------------------------------------------------------------ 反馈与汇总
 
+    private record AuthorizedSubmission(TeachingRepository.SnapshotRow snapshot,
+                                        TeachingRepository.AttemptRow attempt,
+                                        TeachingRepository.ActivityRow activity) {}
+
     public List<FeedbackView> feedback(UUID snapshotId) {
+        var submission = authorizedSubmission(snapshotId);
+        return recordedFeedback(submission.snapshot(), submission.activity()).items();
+    }
+
+    public AttemptView submittedAttempt(UUID snapshotId) {
+        var submission = authorizedSubmission(snapshotId);
+        return attemptView(submission.activity(), submission.attempt(), submission.snapshot(), List.of());
+    }
+
+    private AuthorizedSubmission authorizedSubmission(UUID snapshotId) {
         CurrentUser user = auth.requireAuthenticated();
         var snapshot = repository.findSnapshot(snapshotId)
                 .orElseThrow(() -> ApiException.notFound("试标提交不存在"));
@@ -523,7 +706,7 @@ public class TeachingService {
         } else {
             requireLearner(activity.id(), false);
         }
-        return recordedFeedback(snapshot, activity).items();
+        return new AuthorizedSubmission(snapshot, attempt, activity);
     }
 
     private RecordedFeedback recordedFeedback(TeachingRepository.SnapshotRow snapshot,
@@ -638,61 +821,176 @@ public class TeachingService {
         }
         return new SummaryView(activityId.toString(), activity.name(), rows.size(), submitted,
                 repository.countAttempts(activityId, "SUBMITTED"), rows, formerRows,
-                "一致项与可比项取自提交时记录的分项反馈。累计已提交人数包含已移除成员的历史提交。");
+                "每位学习者显示最近一次提交及其答案版次。累计已提交人数包含已移除成员。");
     }
 
     @Transactional
-    public Map<String, Object> addNote(UUID activityId, String kind, String content,
-                                       List<String> sourceFeedbackIds, UUID operationId) {
-        CurrentUser teacher = CurrentUserHolder.require();
-        requireTeacherOwns(activityId);
-        if (!List.of("DIFFICULT_ITEM", "CALIBRATION_SUGGESTION").contains(kind)) {
-            throw ApiException.invalid(ErrorCodes.INVALID_NOTE_KIND, "笔记类型只能为疑难题目或校准建议");
+    public TeachingRepository.NoteRow addNote(UUID activityId, String kind, String content,
+                                              List<String> sourceFeedbackIds, UUID operationId) {
+        return saveNote(activityId, null, null, kind, content, sourceFeedbackIds, operationId);
+    }
+
+    @Transactional
+    public TeachingRepository.NoteRow reviseNote(UUID activityId, UUID issueId, long version, String content,
+                                                 List<String> sourceFeedbackIds, UUID operationId) {
+        return saveNote(activityId, issueId, version, null, content, sourceFeedbackIds, operationId);
+    }
+
+    private TeachingRepository.NoteRow saveNote(UUID activityId, UUID issueId, Long expectedVersion,
+                                                String kind, String content, List<String> sourceFeedbackIds,
+                                                UUID operationId) {
+        var activity = requireTeacherOwns(activityId);
+        UUID teacher = CurrentUserHolder.require().userId();
+        if (issueId == null) {
+            requireNoteKind(kind);
         }
         if (content == null || content.isBlank()) {
             throw ApiException.invalid(ErrorCodes.EMPTY_NOTE, "内容不能为空");
         }
+        var sourceIds = feedbackSourceIds(sourceFeedbackIds);
+        String sources = Json.write(sourceIds);
+        String requestHash = issueId == null
+                ? Hashes.sha256(Json.write(List.of(kind, content.trim(), sources)))
+                : Hashes.sha256(Json.write(List.of(issueId, expectedVersion, content.trim(), sources)));
+        var existing = receipts.find(teacher, "TEACHING_NOTE", activityId, operationId);
+        if (!existing.isEmpty()) {
+            var receipt = existing.getFirst();
+            requireMatchingReceipt(requestHash, receipt);
+            if (receipt.responseBody() != null) {
+                return Json.read(receipt.responseBody(), TeachingRepository.NoteRow.class);
+            }
+            return findNoteVersions(activityId, receipt.resultId()).getLast();
+        }
+        requireOpenActivity(activity);
+        var previous = issueId == null ? null : findNoteVersions(activityId, issueId).getFirst();
+        if (previous != null && previous.version() != expectedVersion) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "教学笔记已有新修订", previous.version());
+        }
+        if (!sourceIds.isEmpty() && repository.countFeedbackSources(activityId, sources) != sourceIds.size()) {
+            throw invalidNoteSource();
+        }
+        UUID id = UUID.randomUUID();
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var note = new TeachingRepository.NoteRow(id, previous == null ? id : previous.issueId(),
+                previous == null ? 1 : previous.version() + 1, previous == null ? null : previous.id(),
+                previous == null ? kind : previous.noteKind(), content.trim(), sourceIds,
+                previous == null ? teacher : previous.createdBy(), previous == null ? now : previous.createdAt(),
+                teacher, now, true);
+        repository.insertNote(activityId, note);
+        receipts.insert(teacher, "TEACHING_NOTE", activityId, operationId, requestHash, id, "TEACHING_NOTE",
+                Json.write(note));
+        return note;
+    }
+
+    private static void requireNoteKind(String kind) {
+        if (!"DIFFICULT_ITEM".equals(kind) && !"CALIBRATION_SUGGESTION".equals(kind)) {
+            throw ApiException.invalid(ErrorCodes.INVALID_NOTE_KIND, "笔记类型只能为疑难题目或校准建议");
+        }
+    }
+
+    private static List<String> feedbackSourceIds(List<String> sourceFeedbackIds) {
         var sourceIds = new java.util.LinkedHashSet<UUID>();
         for (String rawId : safe(sourceFeedbackIds)) {
             try {
-                if (rawId == null) {
-                    throw new IllegalArgumentException();
-                }
-                sourceIds.add(UUID.fromString(rawId));
+                if (rawId == null) throw invalidNoteSource();
+                UUID parsed = UUID.fromString(rawId);
+                if (!parsed.toString().equalsIgnoreCase(rawId)) throw invalidNoteSource();
+                sourceIds.add(parsed);
             } catch (IllegalArgumentException invalidId) {
-                throw ApiException.unprocessable("INVALID_NOTE_FEEDBACK_SOURCE", "教学笔记须引用本活动已有的分项反馈");
+                throw invalidNoteSource();
             }
         }
-        String sources = Json.write(sourceIds.stream().sorted().toList());
-        String requestHash = Hashes.sha256(Json.write(List.of(kind, content.trim(), sources)));
-        var existing = receipts.find(teacher.userId(), "TEACHING_NOTE", activityId, operationId);
-        if (!existing.isEmpty()) {
-            var receipt = existing.getFirst();
-            if (!receipt.requestHash().equals(requestHash)) {
-                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他教学笔记");
-            }
-            return Map.of("id", receipt.resultId().toString(), "noteKind", kind);
-        }
-        if (!sourceIds.isEmpty() && repository.countFeedbackSources(activityId, sources) != sourceIds.size()) {
-            throw ApiException.unprocessable("INVALID_NOTE_FEEDBACK_SOURCE", "教学笔记须引用本活动已有的分项反馈");
-        }
-        UUID id = UUID.randomUUID();
-        repository.insertNote(id, activityId, sources, kind, content.trim(), teacher.userId());
-        receipts.insert(teacher.userId(), "TEACHING_NOTE", activityId, operationId, requestHash, id, "TEACHING_NOTE");
-        return Map.of("id", id.toString(), "noteKind", kind);
+        return sourceIds.stream().sorted().map(UUID::toString).toList();
     }
 
-    public List<Map<String, Object>> notes(UUID activityId) {
+    private static ApiException invalidNoteSource() {
+        return ApiException.unprocessable("INVALID_NOTE_FEEDBACK_SOURCE", "教学笔记须引用本活动已有的分项反馈");
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageView<TeachingRepository.NoteRow> notes(UUID activityId, String kind, PageRequest page) {
         requireTeacherOwns(activityId);
-        return repository.notes(activityId);
+        if (kind != null) requireNoteKind(kind);
+        return PageView.of(page, repository.notes(activityId, kind, page.offset(), page.pageSize()),
+                repository.countNotes(activityId, kind));
+    }
+
+    public List<TeachingRepository.NoteRow> noteVersions(UUID activityId, UUID issueId) {
+        requireTeacherOwns(activityId);
+        return findNoteVersions(activityId, issueId);
+    }
+
+    private List<TeachingRepository.NoteRow> findNoteVersions(UUID activityId, UUID issueId) {
+        var versions = repository.noteVersions(activityId, issueId);
+        if (versions.isEmpty()) throw ApiException.notFound("教学笔记不存在");
+        return versions;
     }
 
     // ------------------------------------------------------------ 校验
+
+    private record ActivityWrite(String kind, long revision, UUID operationId, String requestHash) {}
+
+    private ActivityWrite activityWrite(TeachingRepository.ActivityRow activity, String ifMatch, String key,
+                                        String kind, String body) {
+        if (activity.standardSegVersionId() == null && ifMatch == null && key == null) return null;
+        long revision = IfMatch.require(ifMatch);
+        return new ActivityWrite(kind, revision, OperationReceipts.requireOperation(key),
+                Hashes.sha256(Json.write(List.of(revision, body))));
+    }
+
+    private <T> T replayWrite(UUID activityId, ActivityWrite write, Class<T> type) {
+        if (write == null) return null;
+        var prior = receipts.find(CurrentUserHolder.require().userId(), write.kind(), activityId, write.operationId());
+        if (prior.isEmpty()) return null;
+        requireMatchingReceipt(write.requestHash(), prior.getFirst());
+        return Json.read(prior.getFirst().responseBody(), type);
+    }
+
+    private void saveWrite(UUID activityId, ActivityWrite write, UUID resultId, String resultKind, Object body) {
+        if (write != null) {
+            receipts.insert(CurrentUserHolder.require().userId(), write.kind(), activityId, write.operationId(),
+                    write.requestHash(), resultId, resultKind, Json.write(body));
+        }
+    }
+
+    private void validateActivityWrite(TeachingRepository.ActivityRow activity, ActivityWrite write) {
+        requireOpenActivity(activity);
+        if (write != null && activity.revision() != write.revision()) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "教学活动已更新", activity.revision());
+        }
+    }
+
+
+    private void requireOpenActivity(TeachingRepository.ActivityRow activity) {
+        if (!"OPEN".equals(activity.state())) {
+            throw ApiException.conflict("ACTIVITY_CLOSED", "教学活动已归档，只能查看历史记录");
+        }
+    }
+
+    private static void requireMatchingReceipt(String requestHash, ReceiptRepository.Receipt receipt) {
+        if (!receipt.requestHash().equals(requestHash)) {
+            throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他请求");
+        }
+    }
 
     private void requireActivitySegmentation(TeachingRepository.ActivityRow activity, UUID segVersionId) {
         if (segVersionId != null && !segVersionId.equals(activity.standardSegVersionId())) {
             throw ApiException.conflict("TEACHING_SEGMENTATION_MISMATCH", "试标须使用该活动固定的标准切割");
         }
+    }
+
+    private static void requireAttemptProtocol(TeachingRepository.ActivityRow activity, UUID segVersionId,
+                                               boolean bodyOnlyRevision) {
+        if (activity.standardSegVersionId() != null) {
+            if (bodyOnlyRevision) IfMatch.require(null);
+            if (segVersionId == null) {
+                throw ApiException.unprocessable("MISSING_TEACHING_SEGMENTATION", "须提供本活动固定的标准切割版本");
+            }
+        }
+    }
+
+    private void lockWorkspace(UUID activityId, CurrentUser user) {
+        receipts.lock(user.userId(), "TEACHING_WORKSPACE", activityId, user.userId());
     }
 
     private void validateAttempt(TeachingRepository.ActivityRow activity, TeachingAttemptPayload payload,
@@ -731,23 +1029,29 @@ public class TeachingService {
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
         boolean teacherPreview = allowTeacherPreview && activity.teacherId().equals(user.userId())
                 && user.roles().contains("TEACHER");
-        if (!teacherPreview && !hasLearningEligibility(activityId, user)) {
+        if (!teacherPreview && !hasLearningEligibility(activityId, user, isWriteTransaction())) {
             throw ApiException.forbidden("当前账号已不具备该活动所需学习角色");
         }
         return user;
     }
 
     private boolean hasLearningEligibility(UUID activityId, CurrentUser user) {
-        return repository.activeMember(activityId, user.userId()).map(member ->
-                ("STUDENT".equals(member.eligibility()) && user.roles().contains("STUDENT"))
-                        || ("TRAINED_ANNOTATOR".equals(member.eligibility()) && user.roles().contains("ANNOTATOR")))
-                .orElse(false);
+        return hasLearningEligibility(activityId, user, false);
+    }
+
+    private boolean hasLearningEligibility(UUID activityId, CurrentUser user, boolean lockRole) {
+        return repository.activeMember(activityId, user.userId()).map(member -> {
+            String role = "STUDENT".equals(member.eligibility()) ? "STUDENT" : "ANNOTATOR";
+            return user.roles().contains(role) && (!lockRole || roles.lockActiveRole(user.userId(), role));
+        }).orElse(false);
     }
 
     private TeachingRepository.ActivityRow requireTeacherOwns(UUID activityId) {
         CurrentUser user = auth.requireRole(com.nju.lawarg.identity.domain.RoleCode.TEACHER);
-        boolean writeTransaction = TransactionSynchronizationManager.isActualTransactionActive()
-                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        boolean writeTransaction = isWriteTransaction();
+        if (writeTransaction && !roles.lockActiveRole(user.userId(), "TEACHER")) {
+            throw ApiException.forbidden("当前账号已不具备教师权限");
+        }
         TeachingRepository.ActivityRow activity = (writeTransaction ? repository.lockActivity(activityId)
                 : repository.findActivity(activityId))
                 .orElseThrow(() -> ApiException.notFound("教学活动不存在"));
@@ -755,6 +1059,11 @@ public class TeachingService {
             throw ApiException.forbidden("只能管理本人负责的教学活动");
         }
         return activity;
+    }
+
+    private static boolean isWriteTransaction() {
+        return TransactionSynchronizationManager.isActualTransactionActive()
+                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
     }
 
     private static <T> List<T> safe(List<T> list) {

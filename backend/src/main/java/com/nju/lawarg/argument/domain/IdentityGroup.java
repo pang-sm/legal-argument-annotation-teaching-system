@@ -42,6 +42,15 @@ public record IdentityGroup(String representative, List<String> members, List<St
     }
 
     public record Representatives(Map<String, String> segments, Map<String, String> relations) {
+        public NormalizedRelations.Arg project(NormalizedRelations.Arg arg) {
+            if (arg instanceof NormalizedRelations.SegmentArg segment) {
+                return new NormalizedRelations.SegmentArg(segments.getOrDefault(segment.segmentId(), segment.segmentId()));
+            }
+            if (arg instanceof NormalizedRelations.NodeArg node && relations.containsKey(node.nodeId())) {
+                return new NormalizedRelations.SegmentArg(relations.get(node.nodeId()));
+            }
+            return arg;
+        }
     }
 
     public static Representatives representatives(NormalizedRelations relations, Function<String, Integer> ordinalOf) {

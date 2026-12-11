@@ -142,8 +142,11 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> submitProposal(String login, UUID taskId, long revision) {
         var session = login(login);
-        return api().post(session, "/api/v1/tasks/" + taskId + "/segmentation-proposals/submit",
-                Map.of("revision", revision, "operationId", UUID.randomUUID().toString()), Map.class);
+        HttpHeaders headers = api().headers(session, true);
+        headers.setIfMatch("\"" + revision + "\"");
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        return rest.exchange("/api/v1/tasks/" + taskId + "/segmentation-proposals/me/submit",
+                HttpMethod.POST, new HttpEntity<>(Map.of(), headers), Map.class);
     }
 
     /** 每个用例登记一份新的指标口径，避免用例之间相互“已确认”。 */
@@ -188,6 +191,12 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         HttpHeaders headers = api().headers(session, true);
         if (revision != null) {
             headers.setIfMatch("\"" + revision + "\"");
+        }
+        if (path.endsWith("/unified-segmentations") && body instanceof Map<?, ?> payload) {
+            Map<Object, Object> business = new LinkedHashMap<>(payload);
+            Object key = business.remove("operationId");
+            headers.set("Idempotency-Key", key == null ? UUID.randomUUID().toString() : key.toString());
+            return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(business, headers), Map.class);
         }
         return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
     }
@@ -235,10 +244,11 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> submitAnnotation(String login, UUID taskId, long draftRevision,
                                                    UUID segVersionId, UUID operationId) {
-        return api().post(login(login), "/api/v1/tasks/" + taskId + "/submissions", Map.of(
-                "draftRevision", draftRevision,
-                "segVersionId", segVersionId.toString(),
-                "operationId", operationId.toString()), Map.class);
+        var headers = api().headers(login(login), true);
+        headers.setIfMatch("\"" + draftRevision + "\"");
+        headers.set("Idempotency-Key", operationId.toString());
+        return rest.exchange("/api/v1/tasks/" + taskId + "/submissions", HttpMethod.POST,
+                new HttpEntity<>(Map.of("segVersionId", segVersionId), headers), Map.class);
     }
 
     /** 建立指定正文的测试世界，便于精确构造一致性边界。 */

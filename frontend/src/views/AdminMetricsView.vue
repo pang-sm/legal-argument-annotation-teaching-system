@@ -13,11 +13,39 @@ const error = ref('')
 const loaded = ref(false)
 const busy = ref(false)
 const activeDefinition = ref<MetricDefinition | null>(null)
-const approval = ref({ approvalEvidence: '', approvedBy: '', approvedOn: '' })
+const emptyApproval = () => ({ approvalEvidence: '', approvedBy: '', approvedOn: '', periodPolicy: '', thresholdPolicy: '' })
+const approval = ref(emptyApproval())
 const approved = (definition: MetricDefinition) => definition.state === 'CONFIRMED' && !!definition.approvalEvidence
+const structured = (definition: MetricDefinition) => ['ELEMENT', 'RELATION'].includes(definition.stage)
+const stageLabel = (definition: MetricDefinition) => {
+  if (definition.stage === 'ELEMENT') return '要素标注'
+  if (definition.stage === 'RELATION') return '关系结构'
+  return ['SCOPING', 'SEGMENTATION'].includes(definition.stage) ? '统一切割' : definition.stage
+}
+const proposal = ref({ versionCode: '', algorithmCode: '' })
+const ranges = ref({ definitionId: '', startA: '', endA: '', startB: '', endB: '' })
+interface Summary {
+  sampleCount: number
+  scoredCount: number
+  meanValue: number | null
+}
+interface Period {
+  start: string
+  end: string
+  approved: Summary
+  candidate: Summary
+}
+const periodComparison = ref<Period[]>([])
+const periodError = ref('')
+const periodLoading = ref(false)
+
+function describeSummary(summary: Summary) {
+  const result = summary.meanValue == null ? '无可计算值' : `均值 ${(summary.meanValue * 100).toFixed(2)}%`
+  return `${result} · 有值 ${summary.scoredCount} / ${summary.sampleCount} 条`
+}
 
 function showApproval(definition: MetricDefinition) {
-  approval.value = { approvalEvidence: '', approvedBy: '', approvedOn: '' }
+  approval.value = emptyApproval()
   activeDefinition.value = definition
 }
 
@@ -47,6 +75,34 @@ async function registerApproval() {
     toastError(errorMessage(e))
   } finally {
     busy.value = false
+  }
+}
+
+async function registerProposal() {
+  busy.value = true
+  try {
+    await api.post('/admin/metric-definitions', proposal.value)
+    proposal.value = { versionCode: '', algorithmCode: '' }
+    toastOk('已登记候选口径')
+    await load()
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function comparePeriods() {
+  periodLoading.value = true
+  periodComparison.value = []
+  periodError.value = ''
+  try {
+    const query = new URLSearchParams(ranges.value)
+    periodComparison.value = await api.get<Period[]>(`/admin/metric-periods?${query}`)
+  } catch (e) {
+    periodError.value = errorMessage(e)
+  } finally {
+    periodLoading.value = false
   }
 }
 
@@ -82,7 +138,7 @@ onMounted(load)
         <tbody>
           <tr v-for="definition in definitions" :key="definition.id">
             <td class="mono"><b>{{ definition.versionCode }}</b></td>
-            <td>{{ ['SCOPING', 'SEGMENTATION'].includes(definition.stage) ? '统一切割' : definition.stage }}</td>
+            <td>{{ stageLabel(definition) }}</td>
             <td><details><summary>公式与缺失值策略</summary><p>{{ definition.formula }}</p><p>{{ definition.missingPolicy }}</p><p>计算单位：{{ definition.unit }}</p></details></td>
             <td>
               <span :class="approved(definition) ? 'chip chip-ok' : 'pill pill-demo'">
@@ -91,12 +147,12 @@ onMounted(load)
               <details v-if="approved(definition)" class="mt-sm">
                 <summary>批准依据</summary>
                 <p>批准人 {{ definition.approvedBy }} · {{ definition.approvedOn }}</p>
-                <p>{{ definition.approvalEvidence }}</p>
+                <p style="white-space: pre-line">{{ definition.approvalEvidence }}</p>
               </details>
             </td>
             <td>
               <button
-                v-if="!approved(definition) && definition.state !== 'RETIRED' && definition.algorithmCode === 'BOUNDARY_JACCARD_V1'"
+                v-if="!approved(definition) && definition.state !== 'RETIRED' && (definition.algorithmCode === 'BOUNDARY_JACCARD_V1' || structured(definition))"
                 type="button"
                 class="btn-mini btn-mini-warn"
                 :disabled="busy || loading || !!error"
@@ -115,10 +171,64 @@ onMounted(load)
       <label class="fld">领域批准人<input v-model.trim="approval.approvedBy" required></label>
       <label class="fld">批准日期<input v-model="approval.approvedOn" type="date" required></label>
       <label class="fld">书面依据<textarea v-model.trim="approval.approvalEvidence" rows="3" required></textarea></label>
+      <template v-if="structured(activeDefinition)">
+        <label class="fld">获批周期口径<input v-model.trim="approval.periodPolicy" required></label>
+        <label class="fld">获批阈值口径<input v-model.trim="approval.thresholdPolicy" required></label>
+      </template>
       <div class="row">
         <button type="submit" class="btn btn-primary sm" :disabled="busy || loading || !!error">保存批准记录</button>
         <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="activeDefinition = null">取消登记</button>
       </div>
     </form>
+  </section>
+  <section v-if="loaded && !error" class="card mt">
+    <div class="card-head"><h2>登记候选口径</h2></div>
+    <form class="row" @submit.prevent="registerProposal">
+      <label class="fld">版本编码<input v-model.trim="proposal.versionCode" pattern="[A-Za-z0-9_\-]{1,32}" maxlength="32" required></label>
+      <label class="fld">计算方式
+        <select v-model="proposal.algorithmCode" required>
+          <option value="">请选择</option>
+          <option value="ELEMENT_EXACT_V1">要素标注 · 片段标签精确一致比例</option>
+          <option value="RELATION_ROOT_JACCARD_V1">关系结构 · 规范化关系根集合</option>
+        </select>
+      </label>
+      <button type="submit" class="btn btn-primary sm" :disabled="busy || loading">登记版本</button>
+    </form>
+  </section>
+  <section v-if="loaded && definitions.length" class="card mt">
+    <div class="card-head"><h2>周期比较</h2></div>
+    <form @submit.prevent="comparePeriods" @input="periodComparison = []">
+      <label class="fld">同一指标版本
+        <select v-model="ranges.definitionId" required>
+          <option value="">请选择</option>
+          <option v-for="definition in definitions" :key="definition.id" :value="definition.id">
+            {{ stageLabel(definition) }} · {{ definition.versionCode }}
+          </option>
+        </select>
+      </label>
+      <div class="row">
+        <label class="fld">周期一开始（UTC）<input v-model="ranges.startA" type="date" :max="ranges.endA || undefined" required></label>
+        <label class="fld">周期一结束（UTC）<input v-model="ranges.endA" type="date" :min="ranges.startA || undefined" required></label>
+      </div>
+      <div class="row">
+        <label class="fld">周期二开始（UTC）<input v-model="ranges.startB" type="date" :max="ranges.endB || undefined" required></label>
+        <label class="fld">周期二结束（UTC）<input v-model="ranges.endB" type="date" :min="ranges.startB || undefined" required></label>
+      </div>
+      <p class="note">结构化指标以登记的完整周期查询，切割指标按结果登记日期查询。</p>
+      <button type="submit" class="btn btn-primary sm" :disabled="periodLoading">比较结果</button>
+    </form>
+    <StatusBanner v-if="periodError" kind="error" title="周期比较失败">{{ periodError }}</StatusBanner>
+    <div v-if="periodComparison.length" class="table-wrap mt">
+      <table class="tbl">
+        <thead><tr><th>周期（UTC）</th><th>已批准口径结果</th><th>候选结果</th></tr></thead>
+        <tbody>
+          <tr v-for="(period, index) in periodComparison" :key="index">
+            <td>{{ period.start }} 至 {{ period.end }}</td>
+            <td>{{ describeSummary(period.approved) }}</td>
+            <td>{{ describeSummary(period.candidate) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 </template>

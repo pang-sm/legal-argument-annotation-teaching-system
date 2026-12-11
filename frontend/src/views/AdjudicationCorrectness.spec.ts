@@ -8,6 +8,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() }, errorMess
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 
 const task = { id: 'task', name: '测试裁定', kind: 'FORMAL', guideVersionId: 'guide', unifiedConfirmed: true, currentFinalId: 'old-final' }
+const emptyReviewPage = { items: [], page: 1, pageSize: 20, total: 0 }
 const draft = { segVersionId: 'seg', comparisonRoundId: 'round', revision: 4, graphConfirmed: true, elements: [{ segmentId: 's1', labelCode: 'SF' }],
   decisions: [{ id: 'd1', action: 'RELABEL', targetKind: 'ELEMENT', targetKey: 's1', decidedValue: '{"labelCode":"SF"}' }],
   relationNodes: [], roots: [], expressions: [], submissions: [], elementSources: { s1: 'd1' }, graph: null, validation: { ok: true, errors: [], warnings: [] } }
@@ -27,6 +28,7 @@ beforeEach(() => {
     if (path.endsWith('/adjudication-draft')) return structuredClone(draft) as never
     if (path.endsWith('/comparison-rounds')) return { currentRound: { id: 'round', revision: 1, members: [] }, candidates: [] } as never
     if (path.endsWith('/unified-segments')) return [{ segmentId: 's1', ordinal: 1, quote: '原文', startCp: 0, endCp: 2 }] as never
+    if (path.endsWith('/review-issues')) return emptyReviewPage as never
     return [] as never
   })
   vi.mocked(api.post).mockResolvedValue({ submissions: [], differences: [] })
@@ -49,6 +51,7 @@ describe('B-3/B-5 adjudication state', () => {
       if (path === '/tasks/task') return { ...task, kind: 'DEMO', unifiedConfirmed: false } as never
       if (path.includes('/guides/')) return { labels: [] } as never
       if (path.endsWith('/segmentation-comparison')) return { reasonText: '原文', proposals: [{ segVersionId: 'p1', state: 'SUBMITTED', boundaryEnds: [2] }] } as never
+      if (path.endsWith('/review-issues')) return emptyReviewPage as never
       return [] as never
     })
     vi.mocked(api.post).mockRejectedValue(new Error('response lost'))
@@ -61,6 +64,8 @@ describe('B-3/B-5 adjudication state', () => {
     const requests = vi.mocked(api.post).mock.calls.filter(([p]) => p.endsWith('/unified-segmentations'))
     expect(requests).toHaveLength(2)
     expect(requests[1][1]).toEqual(requests[0][1])
+    expect(requests[1][2]).toEqual(requests[0][2])
+    expect(requests[0][2]).toEqual(expect.objectContaining({ idempotencyKey: expect.any(String) }))
     w.unmount()
   })
 
@@ -73,6 +78,7 @@ describe('B-3/B-5 adjudication state', () => {
         vi.mocked(api.get).mockImplementation(async p => {
           if (p === '/tasks/task') return { ...task, currentFinalId: null, finalExists: false } as never
           if (p.endsWith('/adjudication-draft')) return { ...draft, revision: 5, graphConfirmed: false } as never
+          if (p.endsWith('/review-issues')) return emptyReviewPage as never
           return [] as never
         })
       }

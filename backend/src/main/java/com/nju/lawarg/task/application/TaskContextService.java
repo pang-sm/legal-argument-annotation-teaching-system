@@ -60,6 +60,7 @@ public class TaskContextService implements TaskAccessPort, TaskContextPort {
                 .orElseThrow(() -> ApiException.notFound("任务的理由范围不存在"));
         return new TaskContext(task.id(), task.name(), task.kind(), task.demoState(), task.scopeId(),
                 task.guideVersionId(), task.createdBy(), task.activeSegId(), task.currentFinalId(),
+                task.demoPreparedId(), task.publishedDemoId(),
                 scope.document().documentType(), scope.document().title(), scope.document().answerPublic(),
                 scope.revision().frozenText(), scope.scope().startCp(), scope.scope().endCp(),
                 scope.scope().scopeHash(), task.revision(), task.createdAt(), scope.revision().id());

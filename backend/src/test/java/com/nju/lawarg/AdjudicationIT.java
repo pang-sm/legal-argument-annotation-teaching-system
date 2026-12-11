@@ -95,27 +95,30 @@ class AdjudicationIT extends SupportFlows {
         api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
                 Map.of("reason", "复核图示", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
-        ResponseEntity<Map> issue = api().post(adjudicator,
+        ResponseEntity<Map> issue = api().postWrite(adjudicator,
                 "/api/v1/tasks/" + flow.taskId() + "/review-issues",
                 Map.of("objectRef", Map.of("segmentId", flow.segmentIds().get(0)),
-                        "question", "该片段是否属于争议焦点？"), Map.class);
+                        "question", "该片段是否属于争议焦点？", "segVersionId", flow.segVersionId()), null, Map.class);
         assertThat(issue.getStatusCode().value()).isEqualTo(200);
 
         ResponseEntity<Map> blocked = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(blocked.getStatusCode().value()).isEqualTo(409);
         assertThat(blocked.getBody().get("code")).isEqualTo("PENDING_REVIEWS");
 
+        String opinionPath = "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion";
+        assertThat(api().post(adjudicator, opinionPath, Map.of(), Map.class).getStatusCode().value()).isEqualTo(428);
+
         // 缺实际意见不得标记为已解决
-        ResponseEntity<Map> missing = api().post(adjudicator,
-                "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion",
-                Map.of("opinion", "", "confirmedPerson", "", "evidence", ""), Map.class);
+        ResponseEntity<Map> missing = api().postWrite(adjudicator,
+                opinionPath,
+                Map.of("opinion", "", "confirmedPerson", "", "evidence", ""), 0L, Map.class);
         assertThat(missing.getStatusCode().value()).isEqualTo(422);
 
-        ResponseEntity<Map> resolved = api().post(adjudicator,
-                "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion",
+        ResponseEntity<Map> resolved = api().postWrite(adjudicator,
+                opinionPath,
                 Map.of("opinion", "该片段是法院对争议的概括，应标 IS",
                         "confirmedPerson", "由项目负责人线下确认",
-                        "evidence", "指南 §4.1 争议焦点示例"), Map.class);
+                        "evidence", "指南 §4.1 争议焦点示例"), 0L, Map.class);
         assertThat(resolved.getStatusCode().value()).isEqualTo(200);
         assertThat(resolved.getBody().get("state")).isEqualTo("RESOLVED");
     }
@@ -129,9 +132,9 @@ class AdjudicationIT extends SupportFlows {
         assertThat(decisions).hasSize(4);
         String firstDecision = String.valueOf(decisions.get(0).get("id"));
 
-        ResponseEntity<Map> revoked = api().post(adjudicator,
+        ResponseEntity<Map> revoked = api().postWrite(adjudicator,
                 "/api/v1/decisions/" + firstDecision + "/revoke",
-                Map.of("reason", "撤销该要素裁定，待重新核对", "expectedRevision", revision(draft)), Map.class);
+                Map.of("reason", "撤销该要素裁定，待重新核对"), revision(draft), Map.class);
         assertThat(revoked.getStatusCode().value()).isEqualTo(200);
         List<Map<String, Object>> after = (List<Map<String, Object>>) revoked.getBody().get("decisions");
         assertThat(after).hasSizeGreaterThan(decisions.size());
@@ -164,13 +167,13 @@ class AdjudicationIT extends SupportFlows {
     void newDecisionMakesPreviousFinalResultHistorical() {
         Finalized finalized = finalizeAllAdopted("stale-final");
         Flow flow = finalized.flow();
-        api().post(finalized.adjudicator(), "/api/v1/tasks/" + flow.taskId() + "/decisions", Map.of(
+        decide(finalized.adjudicator(), flow.taskId(), Map.of(
                 "targetKind", "ELEMENT",
                 "targetKey", flow.segmentIds().get(0),
                 "action", "RELABEL",
                 "newValue", Map.of("labelCode", "GF"),
                 "reason", "重新认定为一般事实判断",
-                "expectedRevision", revision(adjudicationDraft(finalized.adjudicator(), flow.taskId()))), Map.class);
+                "expectedRevision", revision(adjudicationDraft(finalized.adjudicator(), flow.taskId()))));
 
         ResponseEntity<Map> export = api().post(finalized.adjudicator(),
                 "/api/v1/tasks/" + flow.taskId() + "/exports",

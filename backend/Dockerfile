@@ -22,10 +22,12 @@ RUN groupadd --system --gid 1001 lawarg \
 WORKDIR /app
 COPY --from=build /build/target/law-argument-annotation-*.jar app.jar
 
-RUN mkdir -p /app/data/storage && chown -R lawarg:lawarg /app
+RUN mkdir -p /app/data/storage /app/data/tmp \
+    && chmod 700 /app/data/tmp \
+    && chown -R lawarg:lawarg /app
 
 USER lawarg
 EXPOSE 8080
 
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -Dfile.encoding=UTF-8"
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -Dfile.encoding=UTF-8 -Djava.io.tmpdir=/app/data/tmp"
 ENTRYPOINT ["java", "-jar", "app.jar"]

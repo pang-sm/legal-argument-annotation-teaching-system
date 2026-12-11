@@ -20,6 +20,7 @@ const router = useRouter()
 const form = reactive({
   documentType: 'ORDINARY',
   title: '',
+  sourceUri: '',
   answerPublic: false,
   text: '',
   file: null as File | null
@@ -92,6 +93,7 @@ async function doImport() {
     data.append('title', form.title || '未命名文书')
     data.append('answerPublic', String(form.answerPublic))
     data.append('metadata', metadataPayload())
+    if (form.sourceUri.trim()) data.append('sourceUri', form.sourceUri.trim())
     if (form.file) {
       data.append('file', form.file)
     } else if (form.text.trim()) {
@@ -283,6 +285,7 @@ onMounted(async () => {
           该案例已公开完整标准答案（仅可用于 DEMO 示范与教学试标，不能建立正式盲标任务）
         </label>
 
+        <label class="fld">原始文书来源 URI（可选）<input v-model="form.sourceUri" maxlength="2048" placeholder="https://…" /></label>
         <details class="metadata-details ref-box mt">
           <summary>填写案件元数据（可选，未填保留为空）</summary>
           <div v-if="form.documentType === 'ORDINARY'" class="form-grid">

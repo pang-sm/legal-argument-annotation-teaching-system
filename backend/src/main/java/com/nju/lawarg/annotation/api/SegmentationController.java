@@ -56,8 +56,9 @@ public class SegmentationController {
     public ResponseEntity<SegmentationService.ProposalView> save(
             @PathVariable UUID taskId,
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch,
             @RequestBody SaveProposalRequest request) {
-        long revision = IfMatch.require(ifMatch);
+        long revision = IfMatch.draftRevision(ifMatch, ifNoneMatch);
         var view = IfMatch.precondition(() -> segmentation.saveProposal(taskId, request.spans(), revision));
         return ResponseEntity.ok().eTag(String.valueOf(view.revision())).body(view);
     }

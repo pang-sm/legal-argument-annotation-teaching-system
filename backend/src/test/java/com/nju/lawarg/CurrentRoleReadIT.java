@@ -61,12 +61,8 @@ class CurrentRoleReadIT extends AbstractFlowIT {
         UUID learnerId = fixtures.user(learner, "ANNOTATOR".equals(role) ? "ANNOTATOR" : "STUDENT");
         UUID guide = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "教学文本", true);
-        var created = api().post(login(teacher), "/api/v1/activities", Map.of("name", "角色读取",
-                "scopeId", source.scopeId(), "guideVersionId", guide,
-                "segments", List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)),
-                "memberIds", List.of(learnerId)), Map.class);
-        assertThat(created.getStatusCode().value()).isEqualTo(201);
-        String id = created.getBody().get("id").toString();
+        UUID id = legacyActivity("角色读取", teacherId, source.scopeId(), guide, source.text(),
+                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(learnerId));
         var session = login("TEACHER".equals(role) ? teacher : learner);
         assertThat(api().get(session, "/api/v1/activities/" + id, Map.class).getStatusCode().value()).isEqualTo(200);
         jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code=?",

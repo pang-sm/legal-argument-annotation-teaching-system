@@ -42,12 +42,13 @@ public class DocumentController {
             @RequestParam(required = false) String title,
             @RequestParam(defaultValue = "false") boolean answerPublic,
             @RequestParam(required = false) String metadata,
+            @RequestParam(required = false) String sourceUri,
             @RequestParam(required = false) String text,
             @RequestPart(required = false) MultipartFile file) throws IOException {
         byte[] bytes = file == null || file.isEmpty() ? null : file.getBytes();
         CaseMetadata meta = metadata == null || metadata.isBlank()
                 ? CaseMetadata.empty() : Json.read(metadata, CaseMetadata.class);
-        DocumentService.ImportResult result = documents.importDocument(documentType, title, answerPublic, meta,
+        DocumentService.ImportResult result = documents.importDocument(documentType, title, answerPublic, sourceUri, meta,
                 bytes, file == null ? null : file.getOriginalFilename(),
                 file == null ? null : file.getContentType(), text);
         return ResponseEntity.status(201).body(result);

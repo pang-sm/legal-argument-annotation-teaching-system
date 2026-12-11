@@ -95,12 +95,13 @@ class TaskCreationIT extends AbstractFlowIT {
         String creator = uniqueLogin("import");
         fixtures.user(creator, "CREATOR");
         TestApi.Session session = login(creator);
-        String text = "某判决书正文。本院认为，依法成立的合同对当事人具有约束力。"
+        String text = "𠮷某曾援引原审判决如下。某判决书正文。本院认为，依法成立的合同对当事人具有约束力。"
                 + "本案中，被告未按约履行义务，应承担违约责任。判决如下：一、被告支付款项。";
 
         MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();
         form.add("documentType", "ORDINARY");
         form.add("title", "导入测试文书");
+        form.add("sourceUri", "https://example.org/synthetic-case");
         form.add("answerPublic", "false");
         form.add("text", text);
         HttpHeaders headers = api().headers(session, true);
@@ -113,6 +114,13 @@ class TaskCreationIT extends AbstractFlowIT {
         assertThat(body.get("revisionNo")).isEqualTo(1);
         assertThat((Integer) body.get("candidateStartCp")).isGreaterThan(0);
         assertThat((Integer) body.get("candidateEndCp")).isGreaterThan((Integer) body.get("candidateStartCp"));
+
+        assertThat(com.nju.lawarg.common.CodePoints.substring(text,
+                (Integer) body.get("candidateStartCp"), (Integer) body.get("candidateEndCp")))
+                .isEqualTo("依法成立的合同对当事人具有约束力。本案中，被告未按约履行义务，应承担违约责任。");
+        var detail = api().get(session, "/api/v1/documents/" + body.get("documentId"), Map.class);
+        assertThat(((Map<?, ?>) detail.getBody().get("document")).get("sourceUri"))
+                .isEqualTo("https://example.org/synthetic-case");
 
         // 确认范围后可以创建任务
         ResponseEntity<Map> scope = api().post(session, "/api/v1/documents/" + body.get("documentId") + "/scopes",

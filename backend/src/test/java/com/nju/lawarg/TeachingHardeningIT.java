@@ -24,13 +24,9 @@ class TeachingHardeningIT extends AbstractFlowIT {
         UUID studentId = fixtures.user(student, "STUDENT");
         UUID guideId = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "教学文本", true);
-        var response = api().post(login(teacher), "/api/v1/activities", Map.of(
-                "name", "教学权限与并发", "scopeId", source.scopeId(), "guideVersionId", guideId,
-                "segments", List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)),
-                "memberIds", List.of(studentId)), Map.class);
-        assertThat(response.getStatusCode().value()).isEqualTo(201);
-        return new Setup(UUID.fromString(response.getBody().get("id").toString()), teacherId, studentId,
-                teacher, student);
+        UUID activity = legacyActivity("教学权限与并发", teacherId, source.scopeId(), guideId, source.text(),
+                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(studentId));
+        return new Setup(activity, teacherId, studentId, teacher, student);
     }
 
     @Test

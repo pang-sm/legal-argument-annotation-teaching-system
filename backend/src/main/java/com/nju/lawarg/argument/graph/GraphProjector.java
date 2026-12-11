@@ -1,5 +1,6 @@
 package com.nju.lawarg.argument.graph;
 
+import com.nju.lawarg.argument.domain.IdentityGroup;
 import com.nju.lawarg.argument.domain.NormalizedRelations;
 import org.springframework.stereotype.Service;
 
@@ -165,46 +166,23 @@ public class GraphProjector {
     private static void collapseIdentities(Map<String, NormalizedRelations.NormalizedNode> byId,
             Map<String, GraphView.VisualNode> nodes, List<MutableEdge> edges,
             Function<String, String> labelOf, Function<String, Integer> ordinalOf) {
-        Map<String, String> parent = new LinkedHashMap<>();
-        Map<String, List<String>> identityMembers = new LinkedHashMap<>();
-        for (var relation : byId.values()) {
-            if (relation.kind() != com.nju.lawarg.argument.domain.RelationKind.I) { continue; }
-            List<String> members = new ArrayList<>();
-            if (!collectIdentityMembers(relation, byId, members)) { continue; }
-            members = members.stream().distinct().toList();
-            if (members.size() < 2) { continue; }
-            identityMembers.put(relation.nodeId(), members);
-            for (String id : members) { parent.putIfAbsent(id, id); }
-            String root = identityRoot(members.get(0), parent);
-            for (String id : members) { parent.put(identityRoot(id, parent), root); }
-        }
-        Map<String, List<String>> groups = new LinkedHashMap<>();
-        for (String id : parent.keySet()) {
-            groups.computeIfAbsent(identityRoot(id, parent), ignored -> new ArrayList<>()).add(id);
-        }
         Map<String, String> aliases = new LinkedHashMap<>();
-        for (var group : groups.values()) {
-            group.sort(java.util.Comparator.<String>comparingInt(id -> {
-                Integer ordinal = ordinalOf.apply(id);
-                return ordinal == null ? Integer.MIN_VALUE : ordinal;
-            }).thenComparing(Function.identity()));
-            String representative = group.get(group.size() - 1);
-            java.util.Set<String> owners = new java.util.LinkedHashSet<>();
-            for (String member : group) {
+        for (var group : IdentityGroup.of(byId, ordinalOf)) {
+            String representative = group.representative();
+            var owners = new java.util.LinkedHashSet<String>();
+            for (String member : group.members()) {
                 aliases.put(member, representative);
                 var original = nodes.remove(member);
-                if (original != null) { owners.addAll(original.relationIds()); }
+                if (original != null) owners.addAll(original.relationIds());
             }
-            for (var identity : identityMembers.entrySet()) {
-                if (group.contains(identity.getValue().get(0))) {
-                    aliases.put(identity.getKey(), representative);
-                    owners.add(identity.getKey());
-                    nodes.remove(identity.getKey());
-                }
+            for (String identity : group.relationIds()) {
+                aliases.put(identity, representative);
+                owners.add(identity);
+                nodes.remove(identity);
             }
-            String label = group.stream().map(labelOf).collect(java.util.stream.Collectors.joining("/"));
+            String label = group.members().stream().map(labelOf).collect(java.util.stream.Collectors.joining("/"));
             nodes.put(representative, new GraphView.VisualNode(representative, "PROP", null, label,
-                    0, 0, 0, 0, List.copyOf(owners), List.copyOf(group)));
+                    0, 0, 0, 0, List.copyOf(owners), group.members()));
         }
         List<MutableEdge> remapped = new ArrayList<>();
         Map<String, Integer> index = new LinkedHashMap<>();
@@ -216,24 +194,6 @@ public class GraphProjector {
         }
         edges.clear();
         edges.addAll(remapped);
-    }
-
-    private static String identityRoot(String id, Map<String, String> parent) {
-        while (!id.equals(parent.get(id))) { id = parent.get(id); }
-        return id;
-    }
-
-    private static boolean collectIdentityMembers(NormalizedRelations.NormalizedNode node,
-            Map<String, NormalizedRelations.NormalizedNode> byId, List<String> members) {
-        for (var arg : node.args()) {
-            if (arg instanceof NormalizedRelations.SegmentArg segment) { members.add(segment.segmentId()); }
-            else if (arg instanceof NormalizedRelations.NodeArg child) {
-                var relation = byId.get(child.nodeId());
-                if (relation == null || relation.kind() != com.nju.lawarg.argument.domain.RelationKind.I
-                        || !collectIdentityMembers(relation, byId, members)) { return false; }
-            }
-        }
-        return true;
     }
 
     private static void ensureProp(String segmentId, String owner,

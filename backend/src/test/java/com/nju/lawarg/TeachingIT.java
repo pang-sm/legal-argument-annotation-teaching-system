@@ -36,16 +36,8 @@ class TeachingIT extends AbstractFlowIT {
         plan.add(Map.of("key", "S3", "startCp", 40, "endCp", 60));
 
         TestApi.Session teacherSession = login(teacher);
-        Map<String, Object> body = new java.util.LinkedHashMap<>();
-        body.put("name", prefix + " 教学活动");
-        body.put("scopeId", document.scopeId().toString());
-        body.put("guideVersionId", guideId.toString());
-        body.put("segments", plan);
-        body.put("memberIds", withMembers ? List.of(studentOneId.toString(), studentTwoId.toString())
-                : List.of());
-        ResponseEntity<Map> created = api().post(teacherSession, "/api/v1/activities", body, Map.class);
-        assertThat(created.getStatusCode().value()).as(String.valueOf(created.getBody())).isEqualTo(201);
-        UUID activityId = UUID.fromString(String.valueOf(created.getBody().get("id")));
+        UUID activityId = legacyActivity(prefix + " 教学活动", teacherId, document.scopeId(),
+                guideId, document.text(), plan, withMembers ? List.of(studentOneId, studentTwoId) : List.of());
 
         String relationId = UUID.randomUUID().toString();
         List<Map<String, Object>> items = List.of(
@@ -282,21 +274,28 @@ class TeachingIT extends AbstractFlowIT {
         UUID ownFeedback = firstFeedbackId(own.activityId());
         UUID foreignFeedback = firstFeedbackId(other.activityId());
 
-        var saved = api().post(owner, ownPath + "/notes",
-                Map.of("kind", "DIFFICULT_ITEM", "content", "核对本人活动的反馈",
-                        "sourceFeedbackIds", List.of(ownFeedback)), Map.class);
+        var ownNote = Map.of("kind", "DIFFICULT_ITEM", "content", "核对本人活动的反馈",
+                "sourceFeedbackIds", List.of(ownFeedback));
+        UUID noteKey = UUID.randomUUID();
+        var saved = idempotentPost(owner, ownPath + "/notes", ownNote, noteKey, Map.class);
         assertThat(saved.getStatusCode().value()).isEqualTo(201);
+        assertThat(idempotentPost(owner, ownPath + "/notes", ownNote, noteKey, Map.class).getBody())
+                .isEqualTo(saved.getBody());
         assertThat(jdbc.queryForObject("select source_feedback_ids::text from teaching_note where id=?", String.class,
                 UUID.fromString(saved.getBody().get("id").toString()))).contains(ownFeedback.toString());
 
         for (String invalid : List.of(foreignFeedback.toString(), UUID.randomUUID().toString(), "invalid-id")) {
-            var rejected = api().post(owner, ownPath + "/notes",
+            var rejected = idempotentPost(owner, ownPath + "/notes",
                     Map.of("kind", "CALIBRATION_SUGGESTION", "content", "待校准",
-                            "sourceFeedbackIds", List.of(ownFeedback.toString(), invalid)), Map.class);
+                            "sourceFeedbackIds", List.of(ownFeedback.toString(), invalid)), UUID.randomUUID(), Map.class);
             assertThat(rejected.getStatusCode().value()).isEqualTo(422);
             assertThat(rejected.getBody()).containsEntry("code", "INVALID_NOTE_FEEDBACK_SOURCE");
         }
-        assertThat(api().get(owner, ownPath + "/notes", List.class).getBody()).hasSize(1);
+        var notes = api().get(owner, ownPath + "/notes", List.class).getBody();
+        assertThat(notes).hasSize(1);
+        assertThat(((Map<?, ?>) notes.getFirst()).get("sourceFeedbackIds")).isEqualTo(List.of(ownFeedback.toString()));
+        assertThat(api().get(owner, ownFeedbackPath, List.class).getBody().stream()
+                .anyMatch(row -> ownFeedback.toString().equals(((Map<?, ?>) row).get("feedbackId")))).isTrue();
     }
 
     private UUID firstFeedbackId(UUID activityId) {

@@ -408,6 +408,22 @@ class SegmentationIT extends AbstractFlowIT {
         var replay = versionedPost(p.adjudicator(), path, content, revision);
         assertThat(replay.getBody()).isEqualTo(success.getBody());
         assertThat(replay.getHeaders().getETag()).isEqualTo(success.getHeaders().getETag());
+        var changedRevision = versionedPost(p.adjudicator(), path, content, revision + 1);
+        assertThat(changedRevision.getStatusCode().value()).isEqualTo(409);
+        assertThat(changedRevision.getBody()).containsEntry("code", "IDEMPOTENCY_CONFLICT");
+
+        // The first persisted receipt format had no revision in its successful response.
+        record LegacyUnifiedRequest(List<?> proposalIds, List<?> spans, Object metricId, String reason) { }
+        var oldRequest = new LegacyUnifiedRequest(proposalIds, List.of(
+                new com.nju.lawarg.annotation.application.SegmentationService.SpanInput(0, 50),
+                new com.nju.lawarg.annotation.application.SegmentationService.SpanInput(50, 100)),
+                metric.getBody().get("id"), null);
+        String legacyHash = com.nju.lawarg.common.Hashes.sha256(com.nju.lawarg.common.Json.write(oldRequest));
+        jdbc.update("update operation_receipt set request_hash=?, response_body=response_body-'revision' where operation_id=?",
+                legacyHash, content.get("operationId"));
+        var historicalReplay = versionedPost(p.adjudicator(), path, content, revision);
+        assertThat(historicalReplay.getStatusCode().value()).isEqualTo(200);
+        assertThat(historicalReplay.getBody()).containsEntry("unifiedId", success.getBody().get("unifiedId"));
     }
 
     @Test

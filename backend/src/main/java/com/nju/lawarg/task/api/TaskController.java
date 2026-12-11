@@ -67,10 +67,6 @@ public class TaskController {
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @RequestHeader(value = "Idempotency-Key", required = false) String operationKey,
             @RequestBody MembersRequest request) {
-        if (ifMatch == null && operationKey == null) {
-            tasks.changeMembers(id, request.annotatorIds(), request.adjudicatorId(), null, null);
-            return ResponseEntity.noContent().build();
-        }
         long revision = IfMatch.require(ifMatch);
         UUID operation = IdempotencyKey.resolve(operationKey, null);
         return IfMatch.precondition(() -> {

@@ -53,7 +53,7 @@ class TeachingVersionIT extends SupportFlows {
         assertThat(historical).containsEntry("standardSegVersionId", demo.segmentation().toString())
                 .containsEntry("demoFinalSnapshotId", demo.snapshot().toString());
         assertThat(((Map<?, ?>) ((List<?>) historical.get("segments")).getFirst()).get("endCp")).isEqualTo(20);
-        var oldSource = api().post(demo.teacher(), "/api/v1/activities", demo.activity(List.of()), Map.class);
+        var oldSource = idempotentPost(demo.teacher(), "/api/v1/activities", demo.activity(List.of()), UUID.randomUUID(), Map.class);
         assertThat(oldSource.getStatusCode().value()).isEqualTo(409);
         assertThat(oldSource.getBody()).containsEntry("code", "DEMO_SOURCE_CHANGED");
         var foreignDraft = api().put(second.session(), path + "/attempts/me",
@@ -233,8 +233,26 @@ class TeachingVersionIT extends SupportFlows {
         return new Learner(fixtures.user(name, "STUDENT"), login(name));
     }
 
+    @Test
+    void newActivityRequiresPublishedDemoAndReplaysTheOriginalCreation() {
+        var demo = publishedDemo();
+        String path = "/api/v1/activities";
+        var rawPlan = idempotentPost(demo.teacher(), path, Map.of("name", "未绑定示范",
+                "scopeId", demo.scope(), "guideVersionId", demo.guide()), UUID.randomUUID(), Map.class);
+        assertThat(rawPlan.getStatusCode().value()).isEqualTo(422);
+        var body = Map.of("name", "绑定示范", "demoSnapshotId", demo.snapshot());
+        UUID operation = UUID.randomUUID();
+        var created = idempotentPost(demo.teacher(), path, body, operation, Map.class);
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        assertThat(created.getBody()).containsEntry("demoFinalSnapshotId", demo.snapshot().toString());
+        assertThat(idempotentPost(demo.teacher(), path, body, operation, Map.class).getBody())
+                .isEqualTo(created.getBody());
+        assertThat(idempotentPost(demo.teacher(), path, Map.of("name", "另一个活动",
+                "demoSnapshotId", demo.snapshot()), operation, Map.class).getStatusCode().value()).isEqualTo(409);
+    }
+
     private String createActivity(Source demo, List<UUID> learners) {
-        var response = api().post(demo.teacher(), "/api/v1/activities", demo.activity(learners), Map.class);
+        var response = idempotentPost(demo.teacher(), "/api/v1/activities", demo.activity(learners), UUID.randomUUID(), Map.class);
         assertThat(response.getStatusCode().value()).as("%s", response.getBody()).isEqualTo(201);
         assertThat(response.getBody()).containsEntry("standardSegVersionId", demo.segmentation().toString())
                 .containsEntry("demoFinalSnapshotId", demo.snapshot().toString());

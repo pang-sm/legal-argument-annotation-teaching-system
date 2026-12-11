@@ -1,4 +1,10 @@
-# 功能冻结验收报告
+# 设计文档最终对齐与交付验收
+
+远程 main 为 91091deab352da8ebd8e3b45c1f7b714ea125302，已包含 Gemini PR #6 的 4916945db0b2f51ce8370ec82d3c0526785fb031。冻结修补分支的 81cfb057085d3d124af26e857f7b4e7362bd8c93 在独立工作树摘取为 c8a5995，git range-diff 确认补丁相同。集成预检通过 218 项后端测试、158 项前端测试及生产构建。品牌、配色、字体、导航、图组件和样式表沿用 PR #6。[PR #6](https://github.com/pang-sm/legal-argument-annotation-teaching-system/pull/6)
+
+范围依据为《完整设计文档》v2、SRS v1.2 FR-001～085、v1.2 修订版标注指南及已确认 R2。课程原件与原始证据留在本地。本文后部保留 PR #5 与冻结分支的历史验收数据。
+
+## 冻结验收基线
 
 验收日期 2026-12-10。PR #5 最终 HEAD 为 `a7003ce634b2a0c7450466403e9247de4c183d4b`。合并提交 `c9e82fee1970f10cfb1e0eba0f06e991e250e31c` 与其 Git tree 相同，均为 `40a14291043421c458629c6b8b30471afc841366`。独立导出 PR HEAD 执行基线验收，冻结修补位于 `codex/final-acceptance`。[PR #5](https://github.com/pang-sm/legal-argument-annotation-teaching-system/pull/5)
 
@@ -15,9 +21,9 @@
 
 ## FR-001～085 最终覆盖表
 
-表中判定以本次冻结修补后的代码为准。测试证据栏标明各测试证明的行为。
+表中判定采用本轮核对结果。原先 55 项已实现需求保留既有业务语义。
 
-**合计 已实现 55 项、部分实现 28 项、待领域确认 2 项、未实现 0 项。**
+**合计 已实现 68 项、部分实现 15 项、待领域确认 2 项、未实现 0 项。**
 
 | 需求 | 设计／指南依据 | 实际代码 | 用户操作入口 | 测试证据 | 最终判定 |
 | --- | --- | --- | --- | --- | --- |
@@ -40,18 +46,18 @@
 | FR-017 公开答案仅用于示范，正式工作区不预填 | §4.1、§4.2、§4.4、§4.8、API-03／14～15／20～21 | `TaskService#create` 拒绝 answerPublic 正式任务，`AnnotationService#getOwnDraft/saveDraft` 分离，`DemoSampleController` | `/demo`、正式 `/tasks/:id/workbench` | `TaskCreationIT#publicAnswerCaseCannotBecomeFormalBlindTask`、`DemoReviewIT#demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview`、`TeachingIT#studentCanSubmitIndependentAttemptAndReceivesItemisedFeedback` | 已实现。 |
 | FR-018 历史任务保持原指南版本且无迁移改写 | §4.1、§4.2、§5.9、API-03／05／23 | `TaskService#create`、`GuideService#ruleSet`、任务 guide_version_id 与记录关联 | 任务依据信息、`/guide?version=`、管理员启用新指南 | `GuideReadinessIT#newFormalTaskRejectsDraftAndRetiredGuideButHistoryKeepsItsOriginalVersion`、`GuideVersionRedesign.spec.ts`，真实指南启用后回读历史任务 | 已实现。 |
 | FR-019 创建任务，选案例、指南和性质，生成唯一 ID | §4.2、§6.1、API-04～05 | `TaskController#create`、`TaskService#create`、`TaskRepository#insert` | `/documents` 的「新建标注任务」 | `TaskCreationIT#createdTaskExposesMembersAndStageState`，真实正式和 DEMO 任务创建 | 部分实现。业务已实现，创建未执行 §6.1 的幂等键回执，也未返回创建时的 ETag。 |
-| FR-020 三类文书理由范围候选并由创建者确认 | §4.2.1／4.2.3／4.2.4、API-04、指南 §2 | `ReasonRangeDetector`、`DocumentService#importDocument/confirmScope` | `/documents` 预览、调整码点端点、确认 | `TaskCreationIT#importingTxtFileFreezesRevisionAndDetectsScopeCandidate`、`DocumentScope.spec.ts`；精确普通起始标记与先后多标记缺专项回归 | 部分实现。三类候选及人工确认存在。普通文书候选从“本院认为”标记起点开始，设计要求其后开始；结束标记从全文找首个，可能早于理由；候选回退警告未装入 ImportResult warnings。 |
-| FR-021 空正文、未实际解析或未确认理由不能正式标注 | §4.2.3–4.2.4、API-04～05 | `DocumentService#importDocument/confirmScope`、三类解析器、`TaskService#create` | `/documents` 上传与预览，确认前禁用创建 | `TaskCreationIT#importingDocxBytesExtractsText`、`#unsupportedFileTypeIsRejected`、`BackendHardeningIT#scopeRouteMustMatchRevisionDocument`、`DocumentScope.spec.ts` | 部分实现。实质门槛存在，导入和范围确认缺指定幂等键；无正文传入走 400 EMPTY_INPUT，设计 API-04 正文空约定 422。 |
-| FR-022 保存文书来源与任务性质，公开答案禁作正式盲标 | §4.2、API-05／07／20 | `DocumentController#importDocument`、`DocumentService#importDocument`、`DocumentRevision`、`TaskService#create` | `/documents` 文件／粘贴、公开答案开关、性质选择 | `TaskCreationIT#publicAnswerCaseCannotBecomeFormalBlindTask`、`#importingTxtFileFreezesRevisionAndDetectsScopeCandidate`；`DemoReviewIT` | 部分实现。保存上传件、解析方式、原文摘要、性质与盲标限制。Schema 有 source_uri，但导入参数及表单无来源 URI，服务构造文书时固定为空。 |
+| FR-020 三类文书理由范围候选并由创建者确认 | §4.2.1／4.2.3／4.2.4、API-04、指南 §2 | ReasonRangeDetector、DocumentService | `/documents` 预览、调整码点端点、确认 | TaskCreationIT 精确断言普通文书区间、补充字符及前置结束词。 | 已实现。普通文书由说理标记之后取到判决句前，指导性和参考案例按标题识别，回退警告随预览返回。 |
+| FR-021 空正文、未实际解析或未确认理由不能正式标注 | §4.2.3–4.2.4、API-04～05 | `DocumentService#importDocument/confirmScope`、三类解析器、`TaskService#create` | `/documents` 上传与预览，确认前禁用创建 | `TaskCreationIT#importingDocxBytesExtractsText`、`#unsupportedFileTypeIsRejected`、`BackendHardeningIT#scopeRouteMustMatchRevisionDocument`、`DocumentScope.spec.ts` | 部分实现。空白正文改为 422，解析与人工确认门槛有效，创建回执仍有 API-04 差异。 |
+| FR-022 保存文书来源与任务性质，公开答案禁作正式盲标 | §4.2、API-05／07／20 | DocumentController、DocumentService、CaseDocument.sourceUri、TaskService | `/documents` 文件／粘贴、公开答案开关、性质选择 | TaskCreationIT 核验来源读回及公开答案禁作正式任务。 | 已实现。上传件与原始来源 URI 均可追溯，任务登记正式或示范性质。 |
 | FR-023 稳定账号多标注员与唯一裁定者，校验角色 | §4.2.3–4.2.4、API-05、IT-15 | `TaskService#create/changeMembers`、`TaskRepository`、`DirectoryController` | `/documents` 人员选择、`/tasks` 成员更新 | `TaskCreationIT#adjudicatorCannotAlsoBeComparedAnnotatorInFormalTask`、`#concurrentConflictingAssignmentsCompareAndSwapAndPreserveEndedRoles`；`ComparisonRoundIT#thirdAuthorParticipatesInAllPairsAndCanBeAdopted` | 已实现。条件写兼容边界见 FR-027。 |
 | FR-024 正式至少两位，DEMO 单人且不计正式统计 | §4.2、§4.3.3、API-05／07／20、IT-12、指南 §8.2.3、R2 §2 | `TaskService#create`、`SegmentationService#recordMetric/confirmUnified` | 创建任务切换正式／示范，裁定台一致率区仅 FORMAL | `TaskCreationIT#formalTaskRequiresTwoDistinctAnnotators`、`DemoReviewIT#demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview`、`SegmentationIT#unifiedRequiresTwoIndependentSubmittedProposals` | 已实现。正式统计口径的书面批准属于 FR-073，不影响这里的配置人数门槛。 |
 | FR-025 有权任务列表及阶段进度 | §4.2、§6.1、API-05／23 | `TaskViewService#listMine/build`、`TaskRepository#tasksVisibleTo`、`AuthorizationPolicy` | `/tasks`、首页「我的任务」 | `CurrentRoleReadIT#revocationRemovesTaskFromOldSessionListAndDetail`、`TaskCreationIT#createdTaskExposesMembersAndStageState`、`task.spec.ts` 阶段状态用例 | 部分实现。归属筛选与进度已有，GET /tasks 无 API-23 服务端分页和 kind/阶段参数；前端列表展示不能替代服务端筛选契约。 |
-| FR-026 区分统一切割、各作者提交、裁定和结果有效性 | §4.2、§4.4、§4.7、API-05／09、R2 §1 | `TaskViewService#build`、`AnnotationService#progress`、`SnapshotRepository#existsPersonal/existsFinal`、`ValidityRepository` | `/tasks`、裁定台和成果归档 | `TaskCreationIT#createdTaskExposesMembersAndStageState`、`ComparisonRoundIT` 的冻结、撤回及旧轮；`task.spec.ts` 四态 | 部分实现。实际有效性和状态由服务派生。但 progress 的 existsPersonal 无有效性过滤，成员撤回后同切割版本仍被列表统计为已提交；冻结与最终确认的真实门槛单独验证，不受该显示错误影响。 |
-| FR-027 缺关键字段时指出问题并保持原任务 | §4.2.3～4.2.4、§6.1、API-05、IT-15／17 | `TaskController`、`TaskService#create/changeMembers` 校验、任务行锁及事务 | `/documents` 任务必填项、`/tasks` 成员编辑 | `TaskCreationIT#formalTaskRequiresTwoDistinctAnnotators`、`#adjudicatorCannotAlsoBeComparedAnnotatorInFormalTask`、`#concurrentConflictingAssignmentsCompareAndSwapAndPreserveEndedRoles` | 部分实现。业务校验和原子性成立，但成员 PATCH 同时省略两种头时走旧无前置条件路径，仍能写入，设计默认约定缺 If-Match 返回 428。 |
+| FR-026 区分统一切割、各作者提交、裁定和结果有效性 | §4.2、§4.4、§4.7、API-05／09、R2 §1 | TaskViewService、AnnotationService、SnapshotRepository#existsPersonal | `/tasks`、裁定台和成果归档 | ComparisonRoundIT#withdrawnSubmissionDoesNotCountAsCurrentProgress 核验列表人数和本人草稿。 | 已实现。当前切割上的提交只在有效时计数，其他未撤回提交照常计入。 |
+| FR-027 缺关键字段时指出问题并保持原任务 | §4.2.3～4.2.4、§6.1、API-05、IT-15／17 | `TaskController`、`TaskService#create/changeMembers` 校验、任务行锁及事务 | `/documents` 任务必填项、`/tasks` 成员编辑 | TaskCreationIT 条件写与并发角色互斥，ComparisonRoundIT 成员替换及历史。 | 已实现。成员更新须同时发送版本头和操作键。 |
 | FR-028 连续理由原文及无重叠、可追溯的个人切割 | §4.3、§4.2、API-06、指南 §2.3／3 | `SegmentationService#getOwnProposal/saveProposal/validateCoverage`、`SegmentationRepository`、V3 片段范围保护、`WorkbenchView.vue` | `/tasks/:id/workbench`「文本切割」 | `SegmentationRulesTest` 覆盖连续/空洞/重叠/倒置，`DatabaseRangeIT#directSqlCannotInsertOverlapsButAdjacentRangesAndOtherVersionsAreAllowed`，`WorkbenchView.spec.ts` 中文/扩展字符切割；新增 SegmentationIT 个人逆序 Unicode 保存回读 | 已实现。本轮修复逆序输入。片段序号和摘要均按原文码点顺序。 |
-| FR-029 按指南拆合修订并仅存本人任务草稿 | §4.3、API-06、指南 §2.3／3 | `useSegmentationProposal.ts`、`WorkbenchView.vue`、`SegmentationService#saveProposal`、`SegmentationRepository#findProposal` | 工作台切割的拆分、合并、保存 | `WorkbenchView.spec.ts` 个人提案及码点候选、`WorkbenchRedesign.spec.ts` 保存故障和修订留存，`SegmentationIT#ifMatchIsRequiredAndStaleRevisionIsRejected`；新增逆序提案回归 | 部分实现。切割逆序已修复；首次草稿仍使用 If-Match 0，设计约定 If-None-Match: *。 |
+| FR-029 按指南拆合修订并仅存本人任务草稿 | §4.3、API-06、指南 §2.3／3 | `useSegmentationProposal.ts`、`WorkbenchView.vue`、`SegmentationService#saveProposal`、`SegmentationRepository#findProposal` | 工作台切割的拆分、合并、保存 | `WorkbenchView.spec.ts` 个人提案及码点候选、`WorkbenchRedesign.spec.ts` 保存故障和修订留存，`SegmentationIT#ifMatchIsRequiredAndStaleRevisionIsRejected`；新增逆序提案回归 | 部分实现。首建由前端使用 If-None-Match，后端兼容 If-Match 0，旧提交协议也仍兼容正文修订号。 |
 | FR-030 提交前校验完整、连续、非重叠，失败不推进 | §4.3.3、API-06、指南 §3 | `SegmentationService#submitProposal/validateCoverage`、`SegmentationRepository#markSubmitted`、`ReceiptRepository` | 工作台「提交切割提案」 | `SegmentationRulesTest#rejectsGap/rejectsOverlap/rejectsIncompleteCoverage`、`SegmentationIT#coverageGapIsRejectedBeforeSaving`、`#comparisonReadsFrozenRangeAndOnlySubmittedProposalVersions` | 已实现。其检查针对区间覆盖，序号顺序的独立缺陷见 FR-028。 |
-| FR-031 分开保存个人提案和统一版，指定裁定者确认或替换 | §4.3.3–4.3.4、§6.1、API-06～07、IT-01／11、指南 §3、R2 §2 | `SegmentationService#submitProposal/confirmUnified/segmentationComparison`、`SegmentationRepository#insertSource`、`SegmentationController`、V9 | 标注员个人提案，裁定工作台「统一切割」 | `SegmentationIT#comparisonRequiresBothCurrentAdjudicatorRoleAndAssignment`、`#unifiedConfirmationChecksTaskEtagAndReturnsTheCommittedRevision`、`#replacingUnifiedSegmentationMarksDownstreamDraftsStaleWithoutDeleting`；真实裁定暨迁移建议；新增 SegmentationIT 统一切割逆序保存回读 | 部分实现。统一版逆序入库已修复；统一指令回执哈希仍未含 If-Match。正式统计批准见 FR-073。 |
+| FR-031 分开保存个人提案和统一版，指定裁定者确认或替换 | §4.3.3–4.3.4、§6.1、API-06～07、IT-01／11、指南 §3、R2 §2 | `SegmentationService#submitProposal/confirmUnified/segmentationComparison`、`SegmentationRepository#insertSource`、`SegmentationController`、V9 | 标注员个人提案，裁定工作台「统一切割」 | SegmentationIT#unifiedConfirmationChecksTaskEtagAndReturnsTheCommittedRevision 断言 428、412、同键同版本回放和同键异版本 409。 | 已实现。期望修订计入回执摘要。有修订号的旧回执用成功响应中的新修订核对原条件。最早无修订元数据的回执继续按原请求摘要回放。正式口径另见 FR-073。 |
 | FR-032 统一前阶段阻断并说明先行步骤 | §4.3、§4.4、API-06～09／20、指南 §3 | `AnnotationService#getOwnDraft/saveDraft/submit` 的 NO_UNIFIED_SEGMENTATION；`WorkbenchView.vue#stageEnabled` | 工作台禁用要素、关系、图示，显示待裁定说明 | `AnnotationIT#draftBeforeUnifiedSegmentationIsRejected`、`task.spec.ts` 的「未统一切割时后续阶段均为等待」；前端门控代码复核 | 已实现。 |
 | FR-033 互斥要素、合法子类型 | 设计 §4.4、API-08/09；指南 §4.1/4.2 | AnnotationService.saveDraft 校验绑定指南和重复片段，GuideService/GuideRuleSet 校验字典，element_annotation 按快照和片段唯一，labelGuide.ts 排列 15 个叶标签 | 工作台「② 要素类型」，指南「标签字典」 | GuideReadinessIT#malformedDictionaryIsRejectedBeforePersistence；WorkbenchView.spec.ts「指南中的 SM-C 可以用于正式要素标注」；labelGuide.spec.ts | 已实现 |
 | FR-034 当前标注员与任务独立保存 | 设计 §4.4、§5.5、API-08/09、IT-03/06；指南 §8.2.3 | AnnotationService.getOwnDraft/saveDraft/lockAnnotation，DraftRepository 按 task+owner 投影并锁账号，AuthorizationPolicy.requireTaskAnnotator | 工作台「保存草稿」，GET/PUT /tasks/{id}/drafts/me | AnnotationIT#conditionalSubmissionUsesHeaderRevisionAndIdempotencyWithoutLeakingOtherDrafts、#concurrentSavesOnSameRevisionAllowExactlyOneWinner；ComparisonRoundIT#distinctAuthorsSaveWhileTaskHasSharedLockButSegmentationNeedsExclusiveLock | 已实现 |
@@ -72,7 +78,7 @@
 | FR-049 最终成果与个人提交分开，来源及切割明确 | 设计 §4.7.4、§5.5、API-13/17；R2 §1/3 | AdjudicationService.finalizeTask 另写 FINAL，V7 finalization_evidence 和 V8 comparison_round_final，ExportService.buildJson 读真实绑定 | 最终确认、成果归档和裁定与复核来源 | AdjudicationIT#finalResultKeepsPersonalSubmissionsIntact；ExportIT#archivedFinalKeepsItsSourcesAndOnlyTheReplacementCanBeExported、#legacyFinalShowsOnlyStoredMappingsAndDoesNotReconstructMissingReviews；V7→V12 | 已实现，旧库只展示留存证据 |
 | FR-050 旧切割/失效来源不能作为有效裁定 | 设计 §4.7.4、§5.7、IT-14；R2 §1.5/3.4 | AdjudicationService.requireValidRound/canonicalRoot/切割检查，V8 复合 FK、有效性级联和保留结构证据 | 裁定来源失效、换轮提示、旧轮归档 | CrossTaskConstraintIT#cannotAdoptSnapshotFromAnotherTask；ComparisonRoundIT#switchingRoundStartsEmptyKeepsOnlyExplicitlyCopiedBaseTreeAndRejectsOldDecisions、#replacedMembersCannotFreezePreviousAuthorsButExitDoesNotUndoAnExistingFreeze；真实撤回下载阻断 | 已实现 |
 | FR-051 未提交、待裁定和待复核真实状态 | 设计 §4.7.1/4.7.3、IT-05；R2 §1/3 | ComparisonRoundService.list，AdjudicationService.view/relationTargets/finalizeTask；无提交不可入选，未处理与待复核阻断 | 比较来源、关系目标和专家复核提示、最终确认条件 | AdjudicationIT#pendingReviewBlocksFinalConfirmation、#finalizationRequiresGraphConfirmationAndAllItems；ComparisonRoundIT#frozenRelationNeedsExplicitDecisionAndAnExclusionDoesNotBecomeAGraphRoot；AdjudicationView.spec.ts 待复核用例 | 已实现 |
-| FR-052 教师建课、案例与成员范围、独立正式任务 | 设计 §4.8.1/4.8.4、API-14、IT-13 明定新活动固定已发布 DEMO、切割和指南 | TeachingService.create、TeachingRepository.lockPublishedDemo、V10；常用页面正确绑定。无 DEMO 参数兼容分支仍可为新活动接受公开或教师本人文书理由范围和自定切割 | 「教学活动」从已发布 DEMO 建课；旧入口可直调 POST /activities | TeachingVersionIT#oldDemoPlanAndFeedbackStayPinnedWhenDemoIsRecutAndStudentsSubmitTogether；TeachingIT 测试真实使用无 DEMO 分支；真实教学浏览器 | 部分实现。SRS 建课隔离实现，已知 API 新建兼容政策与设计硬约束有差异 |
+| FR-052 教师建课、案例与成员范围、独立正式任务 | 设计 §4.8.1/4.8.4、API-14、IT-13 明定新活动固定已发布 DEMO、切割和指南 | TeachingController、TeachingService#create、TeachingRepository#lockPublishedDemo | 「教学活动」从已发布 DEMO 建课；旧入口可直调 POST /activities | TeachingVersionIT#newActivityRequiresPublishedDemoAndReplaysTheOriginalCreation、旧发布版保留及并发换版用例。 | 已实现。新建必须绑定已发布 DEMO 快照，服务器固定范围、指南及切割，历史活动从已保存材料读取。 |
 | FR-053 本人学生名单及资格、其他教师不可改 | SRS 写明仅学生；设计 §4.8.2 明文允许学生或培训标注员，API-14 | TeachingService.requireTeacherOwns、changeMembers/addMemberInternal 拒绝无效账号，服务支持学生或显式培训标注员，建课学生候选按 STUDENT 查询 | 活动成员及建课成员选择 | TeachingIT#otherTeacherCannotReadOrModifyActivity、#feedbackAndSummaryUseTheSubmittedVersionAcrossPublicationAndMembershipChanges；TeachingRedesign.spec.ts 成员搜索筛选 | 已实现设计 v2 的资格规则。服务端显式培训资格与 SRS 逐字“仅学生”存在口径差异 |
 | FR-054 学生仅本人获准活动和试标状态 | 设计 §4.1/4.8、API-14～16、IT-06/13 | TeachingService.list/view/requireLearner/getOwnAttempt/feedback 按活动成员和当前角色授权 | 「教学活动」「独立试标」「分项反馈」 | TeachingIT#nonMemberCannotAttemptActivity、#studentCanSubmitIndependentAttemptAndReceivesItemisedFeedback；CurrentRoleReadIT#revocationRemovesTeachingActivityFromOldSessionListAndDetail；TeachingVersionIT 并发试标 | 已实现 |
 | FR-055 指南及示范支持学习，答案不预填 | 设计 §4.8.1/4.8.3、API-14～16/20；指南 §2.3、§4～6 | GuideView 绑定实际章节，guide-v1.2.json 有方向和误判注意事项，DemoLearnView 读取已发布数据四阶段，TeachingService.getOwnAttempt 不返回标准值 | 标注指南、DEMO 四步示范、独立试标 | DemoReviewIT#demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview；PublicPagesRedesign.spec.ts DEMO 可用性；TeachingIT#studentCanSubmitIndependentAttemptAndReceivesItemisedFeedback；真实教学验收 | 已实现。误判以指南和示范提示覆盖，无独立误判题库要求 |
@@ -87,24 +93,24 @@
 | FR-064 JSON 复原要素关系、任务、来源及指南 | 设计 §4.9.3/4.9.4、API-17、IT-08/09 | ExportService.buildJson/ResultEvidenceRepository 输出稳定 ID、节点参数、范围、指南和裁定证据，按权限裁剪私有来源 | 「导出 JSON」及下载记录 | ExportIT#jsonAndSvgExportProduceDownloadableFiles、#resultJsonAndSvgShareTheSameStructure；真实浏览器溯源；冷备恢复日志 | 已实现 |
 | FR-065 当前有效图 SVG 同源 | 设计 §4.6/4.9、API-17、IT-02/08 | ExportService.result 同一规范结构，用 GraphProjector/SvgRenderer，currentResult 先验有效，元数据绑定快照和指南 | 成果图和「导出 SVG」 | ExportIT#resultJsonAndSvgShareTheSameStructure、#jsonAndSvgExportProduceDownloadableFiles；GraphProjectorTest#revisedGuideNestedExamplesPreserveGraphAndSvg；真实浏览器 SVG 溯源 | 已实现 |
 | FR-066 导出有效性、引用、切割、权限 | 设计 §4.9.3/4.9.4、API-17/18、IT-08 | ExportService.result/export/download、RelationValidator、ExportFailureRecorder；拒绝失效或无权生成，撤回来源后历史下载也阻断 | 导出按钮及受控文件下载 | ExportIT#exportingStaleResultIsRejectedWithoutSuccessFile、#newlyAssignedAnnotatorCannotReadPriorFinalAfterSegmentationChanges、#archivedFinalKeepsItsSourcesAndOnlyTheReplacementCanBeExported；真实下载撤回 409 | 已实现 |
-| FR-067 空图如实提示，Excel/PNG 明确不可用 | 设计 §4.9.4、API-17、IT-08 | ExportService/ResultController 空根 JSON 正常、SVG 422 NO_GRAPH、不支持格式 415；ResultView 只显示支持 JSON/SVG 及无关系提示 | 「成果导出」 | ExportIT#resultWithoutRelationsExportsEmptyRootsButNoSvg、#unsupportedFormatIsRejectedWithoutRecordingFakeExport；GraphCanvas.spec.ts 空图用例 | 部分实现，页面并未逐名明示 Excel/PNG 不可用 |
+| FR-067 空图如实提示，Excel/PNG 明确不可用 | 设计 §4.9.4、API-17、IT-08 | ExportService/ResultController 空根 JSON 正常、SVG 422 NO_GRAPH、不支持格式 415；ResultView 只显示支持 JSON/SVG 及无关系提示 | 「成果导出」 | ExportIT#resultWithoutRelationsExportsEmptyRootsButNoSvg、#unsupportedFormatIsRejectedWithoutRecordingFakeExport；GraphCanvas.spec.ts 空图用例 | 已实现。成果页明示 Excel 和 PNG 暂不可用，无图时说明 SVG 无法生成。 |
 | FR-068 最终、个人、教学标识不同，无标准答案混入正式成果 | 设计 §4.7.2/4.9.4、API-17/20 明列 DEMO source_kind 和发布专用指针 | ExportService.buildJson/ResultView 按 taskKind 与 FINAL/PERSONAL 联合区分；V1 source_kind 无 DEMO，TaskRepository 以 current_final_id 加 demo_state；教学独立表 | 成果归档、DEMO 学习、教师标准答案分别入口 | DemoReviewIT#demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview；TaskCreationIT#publicAnswerCaseCannotBecomeFormalBlindTask；ExportIT#resultJsonAndSvgShareTheSameStructure；真实 API | 部分实现。业务隔离可用，设计独立的数据类型和发布指针未按字面实现 |
 | FR-069 普通文书八项元数据 | 设计 §4.2、§5.3 表 5-2、API-04；指南 §2.2 | DocumentsView ORDINARY 分支、DocumentRepository.insertMetadata/metadata、ordinary_metadata | 文书与任务普通判决书的元数据 | PublicPagesRedesign.spec.ts 案号表单写入；TaskCreationIT#importingTxtFileFreezesRevisionAndDetectsScopeCandidate 旁证，未见八字段专项 | 已实现 |
 | FR-070 指导性案例专属字段 | 设计 §4.2、§5.3 表 5-2；指南 §2.2 表 2 | document_type=GUIDING 区分案例类别，case_type 区分案件领域；DocumentsView 与 guiding_metadata 独立保存名称、发布时间、法条及裁判要点 | 文书与任务选择指导性案例后展开元数据 | SyntheticSeedIT#initializesBothFictionalDocumentsAndTasks 和真实 DEMO 业务旁证，未见该类型逐字段专项 | 已实现 |
-| FR-071 参考案例专属字段及原始来源 | 设计 §4.2、§5.3 表 5-2；指南 §2.2 表 3，SRS 明写来源 | DocumentsView 与 reference_metadata 保存名称、入库编号、案件类型、法条和裁判要旨；DocumentService.importDocument 固定 sourceUri=null，上传持久化 source_file_id | 参考案例的元数据入口，无原始出处输入 | TaskCreationIT#importingTxtFileFreezesRevisionAndDetectsScopeCandidate 仅旁证上传来源，未见参考案例来源专项 | 部分实现。上传原件可追踪，粘贴及公网上游出处无法登记 |
-| FR-072 先句号分号、再逗号判断，引号及过渡语例外 | 设计 §4.3.1 明定系统提供边界建议而语义由人判断；指南 §2.3 | WorkbenchView 提示与拆合，useSegmentationProposal.splitCandidates 原样扫描标点，SegmentationService 验证覆盖；候选未识别双引号范围，DemoLearnView/GuideView 可读完整例外 | 工作台「① 文本切割」标点候选与人工拆合 | codepoints.spec.ts 标点码点；WorkbenchView.spec.ts 扩展字符；AdjudicationPresentation.spec.ts 人工码点边界，未见引号例外专项 | 部分实现，主规则可人工遵守，候选却未提示或排除引号内标点 |
+| FR-071 参考案例专属字段及原始来源 | 设计 §4.2、§5.3 表 5-2；指南 §2.2 表 3，SRS 明写来源 | CaseMetadata、DocumentService、DocumentRepository、ScopeReadService、ExportService | 参考案例的元数据入口，无原始出处输入 | TaskCreationIT 来源 URI 回读、ExportIT 案件元数据与范围证据。 | 已实现。上传和粘贴均可登记原始来源 URI，参考案例现有专属字段保留。 |
+| FR-072 先句号分号、再逗号判断，引号及过渡语例外 | 设计 §4.3.1 明定系统提供边界建议而语义由人判断；指南 §2.3 | punctuationPositions、useSegmentationProposal、AdjudicationView | 工作台「① 文本切割」标点候选与人工拆合 | codepoints.spec.ts 保留原普通标点断言并加入嵌套引号、ASCII 双引号及补充字符。 | 已实现。切割候选按完整理由的引号状态筛选，过渡语并入和逗号子句的性质由人工判断。 |
 | FR-073 正式一致率严格超过 80% 并处理明显错误 | 设计 §4.3.3、API-07、IT-01；指南 §3 先反馈修改；R2 §2 公式及聚合待批准 | SegmentationService.recordMetric/confirmUnified、MetricRepository、V9，AdminMetricsView/AdjudicationView；人工修边和说明存在，未见反馈给提案作者并记录修改环节 | 登记一致率、确认统一切割、管理员口径 | SegmentationIT#consistencyExactlyEightyPercentIsRejected、#consistencyAboveEightyPercentAllowsUnifiedSegmentation、#missingWrittenApprovalCannotConfirmAndSameVersionCannotRewriteIt、#threeIndependentProposalsAreRecordedButCannotConfirmFormalUntilPolicyIsApproved | 待领域确认。工程阈值与证据已落地，明显错误的反馈修改闭环仍有缺口 |
 | FR-074 正式最终确认前至少两份独立有效提交 | 设计 §4.2/4.4/4.7.4、IT-12；指南 §8.2.3；R2 §1 | TaskService.create/changeMembers 角色和最低人数；ComparisonRoundService.freeze 校验同任务/切割/指南；AdjudicationService.requireValidRound/finalizeTask 只复查冻结集合 | 正式任务创建、冻结比较轮及最终确认门槛 | TaskCreationIT#formalTaskRequiresTwoDistinctAnnotators；ComparisonRoundIT#replacedMembersCannotFreezePreviousAuthorsButExitDoesNotUndoAnExistingFreeze；DemoReviewIT#demoCanBePreparedByOneAnnotatorButPublishesOnlyAfterReview；真实三作者 | 已实现，人数约束是正式最终裁定闸门，不阻止个人各自先后交稿 |
-| FR-075 关系界面及校验体现先 S 后区分 J/M，兼顾 I/A，允许人工重新分析 | 指南 §3 步骤三；设计 §4.5.1、§4.5.3–4.5.4，IT-02/16，S-UC-17 | WorkbenchView 关系页说明、参数槽与有序/无序类型帮助；useAnnotationDraft.builderHint/addRelation；RelationValidator.validate 与 semanticWarnings | 标注工作台 →「关系标注」→ 关系类型、成员、真实子关系与图示 | WorkbenchRedesign.spec「切换有向关系时不丢弃额外参数，必须先移除多余成员」；RelationValidatorTest#jointCanonicalKeyIsOrderInsensitiveWhileAttackIsOrdered、#acceptsNestedAttackOnSupportAndReportsUnusualSupportAsWarning；GraphProjectorTest#matchOverJointMergesIntoOnePlusNode | 部分实现。界面明确说明进路，服务端验证关系结构和个别语义提示。未看到对从支持结构区分组合/匹配的校验或专门反馈，不能把阶段硬锁当成指南要求 |
-| FR-076 无独立前提/子结论/结论录入，按已保存结构派生或明确标注分析 | 指南 §3 总体标注进路；设计 §4.6.1、§4.6.5 明确由关系计算并在旁栏展示，IT-02，S-UC-16/18 | WorkbenchView 要素和关系段；GraphLayout 按边布局；GraphProjector 提供结构/节点转图示 | 标注工作台 → 要素／关系／「图示审查」，不要求额外填写命题角色 | WorkbenchRedesign.spec「切割和要素阶段不渲染空图，完整显示指南释义」及「图示审查移除重复列表并仍可由图定位所选证据」；GraphProjectorTest#supportProducesSolidNodeWithArrowToSupportedProposition。用例不验证角色派生 | 部分实现。SRS 的不独立录入满足；指南、设计明定的结构角色识别与旁栏结果未定位到，图的上下位置不是显式派生角色 |
-| FR-077 校验个别判断匹配一般判断，并保存有向结构 | 指南 §5.1.3、§6.2–6.3.1；设计 §4.5.1、§4.5.4，S-UC-17 | RelationKind.M 保存有序二元；RelationValidator.semanticWarnings 的 matchedTargetIsNotGeneral 只检查直接第二参数；WorkbenchView.memberTitle；GraphProjector 的 M 投影 | 工作台「关系标注」→ 匹配，有匹配者/被匹配者槽位，保存后图示指向 | GraphProjectorTest#matchOverJointMergesIntoOnePlusNode、#supportOverMatchStartsFromMatchedGeneralProposition；RelationValidatorTest 检查通用参数、引用和有序行为，未见匹配者一般→一般的专门反例 | 部分实现。方向持久化且目标非一般有提示；匹配者类型及组合子项没有对应检查。设计允许非典型人工核对，并未要求将所有不典型匹配硬拒绝 |
+| FR-075 关系界面及校验体现先 S 后区分 J/M，兼顾 I/A，允许人工重新分析 | 指南 §3 步骤三；设计 §4.5.1、§4.5.3–4.5.4，IT-02/16，S-UC-17 | WorkbenchView 关系页说明、参数槽与有序/无序类型帮助；useAnnotationDraft.builderHint/addRelation；RelationValidator.validate 与 semanticWarnings | 标注工作台 →「关系标注」→ 关系类型、成员、真实子关系与图示 | WorkbenchRedesign.spec「切换有向关系时不丢弃额外参数，必须先移除多余成员」；RelationValidatorTest#jointCanonicalKeyIsOrderInsensitiveWhileAttackIsOrdered、#acceptsNestedAttackOnSupportAndReportsUnusualSupportAsWarning；GraphProjectorTest#matchOverJointMergesIntoOnePlusNode | 已实现，采用等效操作。界面提供 S 后区分 J/M 的指南路径，保存时校验结构并提示非典型匹配，标注员保留重新分析机会。 |
+| FR-076 无独立前提/子结论/结论录入，按已保存结构派生或明确标注分析 | 指南 §3 总体标注进路；设计 §4.6.1、§4.6.5 明确由关系计算并在旁栏展示，IT-02，S-UC-16/18 | PropositionRoles、AnnotationService、ExportService、WorkbenchView | 标注工作台 → 要素／关系／「图示审查」，不要求额外填写命题角色 | GraphProjectorTest#identityRepresentativesAndSupportRolesShareTheSamePropositions 验证链式支持三类角色。 | 已实现。工作台旁栏和 JSON 从已保存且由根可达的支持结构推导角色。证据不足的命题不赋角色。 |
+| FR-077 校验个别判断匹配一般判断，并保存有向结构 | 指南 §5.1.3、§6.2–6.3.1；设计 §4.5.1、§4.5.4，S-UC-17 | RelationValidator#semanticWarnings、#atypicalMatchSource | 工作台「关系标注」→ 匹配，有匹配者/被匹配者槽位，保存后图示指向 | RelationValidatorTest#matchingWarnsWhenACombinationContainsGeneralJudgments 核对组合子项，malformedMatchArgumentsKeepStructuralDiagnostics 验证非法结构继续返回校验错误。 | 已实现。匹配方向按原有有序结构保存，非典型匹配者、组合子项和目标提示人工复核。 |
 | FR-078 反对可指向命题或已存在支持关系，保持嵌套 | 指南 §5.1.4、§6.3.5；设计 §4.5.1、§4.6.4，IT-02/16，S-UC-17/18 | RelationValidator、NormalizedRelations、ExpressionFormatter、GraphProjector 的关系端点投影；ExportService 输出 relationNodes/roots 与表达式 | 工作台「反对」槽位可选命题或已建立关系；图示审查及成果结构/导出 | RelationValidatorTest#acceptsNestedAttackOnSupportAndReportsUnusualSupportAsWarning；GraphProjectorTest#attackOnSupportPointsToSupportNode、#revisedGuideNestedExamplesPreserveGraphAndSvg；ExportIT#resultJsonAndSvgShareTheSameStructure | 已实现。跨类型反对的语义与非支持关系边界由人工复核，和设计的提示策略一致 |
-| FR-079 I 仅语义等同，后续关系以最大序号作代表，原文不变 | 指南 §5.1.5、§6.2；设计 §4.5.1、§4.5.4 明确先展示受影响关系、确认后使用最大序号，S-UC-17 | useAnnotationDraft.builderHint 提示等义；RelationValidator 去重；GraphProjector.collapseIdentities 对显示图建立最大序号别名；ExpressionFormatter.formatRoots 读原参数；WorkbenchView 没有同一确认/影响清单 | 工作台「同一」和图示审查；图中多个成员共框，原文/片段可追踪 | GraphProjectorTest#identityDisplaysMembersInOneRectangleAndUsesLargestOrdinalAsRepresentative 证明图层 alias；未见后续表达式/UI 确认回归 | 部分实现。图示及证据保留成立；编辑器仍可继续选原片段，表达式也用原引用。设计的确认流程及统一表示未达。语义等同由标注员判断，无需自动语义判定 |
+| FR-079 I 仅语义等同，后续关系以最大序号作代表，原文不变 | 指南 §5.1.5、§6.2；设计 §4.5.1、§4.5.4 明确先展示受影响关系、确认后使用最大序号，S-UC-17 | IdentityGroup、GraphProjector、ExpressionFormatter、ExportService、useAnnotationDraft | 工作台「同一」和图示审查；图中多个成员共框，原文/片段可追踪 | GraphProjectorTest 核对共框、最大代表和表达式，WorkbenchRedesign.spec.ts 核对影响确认与原成员。 | 部分实现。新增 I 关系前展示影响并确认，后续编辑使用最大序号，图、表达式和结构角色共享代表规则，历史嵌套同一组及关系引用也应用该规则，JSON 含代表映射。历史比较键保留原引用，以维护冻结轮争议目标与决定的可追溯性。 |
 | FR-080 自动或半自动定位边界、标签、关系指向/方向差异 | 设计 §4.3.4、§4.7.2–4.7.4，API-07/10–13、IT-01/05，S-UC-20；R2 §1 方案 B | SegmentationService.segmentationComparison；DifferenceEngine.compare 与 compareBoundaries／compareElements／compareRelations；ComparisonRoundService；AdjudicationView 对全部 pairs 聚合 | 裁定工作台 →「统一切割」原文对照；要素全来源矩阵、「仅看分歧」；关系比较按比较对展开 | DifferenceEngineTest#differentSegmentationsCompareOnlyBoundaries、#elementLabelDifferenceIsReported、#reversedOrderedPairIsReportedAsDirectionDifference；SegmentationIT#comparisonReadsFrozenRangeAndOnlySubmittedProposalVersions；ComparisonRoundIT#thirdAuthorParticipatesInAllPairsAndCanBeAdopted；真实 Chromium 三作者比较 | 已实现 |
 | FR-081 登记和查看切割、结构化标注一致性口径及结果，支持周期比较 | SRS §3.2.8、TBD-01，设计 §4.3.3、IT-01、S-UC-15/20；指南 §3 的正式切割 >80%；R2 §2.4 区分正式切割和结构化一致性 | SegmentationService.recordMetric/listMetrics/confirmUnified；MetricAdminController、MetricRepository、V9；比较轮输出 DifferenceEngine 分歧项，未见结构化指标登记模型或周期聚合 | 「一致性口径」查看/批准，「统一切割」登记和查看已绑定指标；关系差异属于裁定，不等于统计 | SegmentationIT#formalMetricRejectsRepeatedProposalAndKeepsExactEvidence、#consistencyExactlyEightyPercentIsRejected、#consistencyAboveEightyPercentAllowsUnifiedSegmentation、#missingWrittenApprovalCannotConfirmAndSameVersionCannotRewriteIt、#threeIndependentProposalsAreRecordedButCannotConfirmFormalUntilPolicyIsApproved。无结构化指标或周期比较执行证据 | 待领域确认。切割计算可登记和回看。结构化一致性与周期对照缺少已批准口径及对应实现。 |
 | FR-082 保留指南、个人标注、统一切割、最终裁定、疑难说明的历史和修订链 | 设计 §4.1、§4.3.4、§4.7.4–4.7.5、§5.8，IT-05/09/11，S-UC-08/15/24/25 | GuideService/GuideRepository；SnapshotRepository/ValidityRepository；SegmentationService.migrationAdvice；AdjudicationService.recordReview/finalizeTask；V7/V8/V12 及 ResultEvidenceRepository；TeachingRepository.notes | 标注指南切版；裁定切割建议/轮次历史/专家复核；成果版本归档、替代链和来源；教学笔记按创建时间展示 | GuideReadinessIT#newFormalTaskRejectsDraftAndRetiredGuideButHistoryKeepsItsOriginalVersion；ComparisonRoundIT#switchingRoundStartsEmptyKeepsOnlyExplicitlyCopiedBaseTreeAndRejectsOldDecisions、#reviewIssuesArePrivateAndBecomeReadOnlyAfterReplacingTheirSegmentation；ExportIT#archivedFinalKeepsItsSourcesAndOnlyTheReplacementCanBeExported；V7→V12/冷备恢复证据；新增 TeachingIT#teacherNotesOnlyAcceptExistingFeedbackFromTheirActivity | 部分实现。已校验活动内反馈来源。疑难笔记仍缺针对同一事项的修订链。 |
 | FR-083 图和反馈展示结构，系统不宣称法律结论正确 | 指南 §6；设计 §4.6 与 §4.8.4，IT-02/07，S-UC-18/34 | GraphProjector、SvgRenderer 输出结构；AnswerComparator/TeachingService.recordedFeedback 仅对活动标准逐项比较 | 工作台/裁定/成果图示；试标「分项反馈」显示“与标准一致”或差异 | GraphProjectorTest#revisedGuideNestedExamplesPreserveGraphAndSvg；TeachingIT#wrongAnswersAreReportedItemByItem；TeachingRedesign.spec「交卷后先显示真实中文反馈」。无专门禁止法律结论用语的行文本断言，已静态核对输出字段与页面 | 已实现 |
-| FR-084 教师按实际分歧整理疑难题和指南校准建议，未批准规则不覆盖正式指南 | 设计 §4.8.1、§4.8.5、§5.6 teaching_note、API-22 明确仅可引用本人活动反馈，S-UC-34/35/08 | TeachingService.addNote/notes、TeachingRepository.countFeedbackSources/insertNote；ActivityView.addNote 发送空 sourceFeedbackIds，无逐题关联控件；GuideService 新版本启用及任务版本 FK | 活动详情先查分项差异，再在「疑难题与指南校准建议」填写文字；管理员另管理指南版次 | TeachingIT#feedbackAndSummaryUseTheSubmittedVersionAcrossPublicationAndMembershipChanges 支撑真实分歧；GuideReadinessIT#newFormalTaskRejectsDraftAndRetiredGuideButHistoryKeepsItsOriginalVersion、#concurrentActivationsCommitAndLeaveOneActiveVersion；新增 TeachingIT#teacherNotesOnlyAcceptExistingFeedbackFromTheirActivity | 部分实现。API 已校验反馈属于本活动。教师可以留文字笔记。反馈关联界面及设计规定的笔记写入幂等键尚缺。 |
+| FR-084 教师按实际分歧整理疑难题和指南校准建议，未批准规则不覆盖正式指南 | 设计 §4.8.1、§4.8.5、§5.6 teaching_note、API-22 明确仅可引用本人活动反馈，S-UC-34/35/08 | TeachingService#summary/addNote、TeachingRepository、ActivityView | 活动详情先查分项差异，再在「疑难题与指南校准建议」填写文字；管理员另管理指南版次 | TeachingIT#teacherNotesOnlyAcceptExistingFeedbackFromTheirActivity 检查真实反馈 ID、回读、跨活动拒绝和同键回放。 | 已实现。教师可在分项差异中关联实际反馈，笔记记录来源并支持幂等保存。 |
 | FR-085 成果输出文书类型和案件元数据、理由范围、切割标识、标签、关系、指南，若需脱敏记录其范围 | 设计 §4.9.1–4.9.4、API-17–18、IT-08/09，S-UC-27；指南 §6 图示格式 | ExportService 的 document/caseMetadata、documentRevision、reasonScope、segmentation/segmentId、elements、relationNodes/expressions、guide，ScopeReadService.evidence；SVG 由结构投影并带来源元数据 | 成果 → 成果归档/结构摘要 → JSON/SVG 导出与授权文件下载 | ExportIT#archivedFinalKeepsItsSourcesAndOnlyTheReplacementCanBeExported 覆盖文书元数据对象、修订、范围和哈希；#resultJsonAndSvgShareTheSameStructure、#jsonAndSvgExportProduceDownloadableFiles；冷备恢复四份导出 SHA-256 一致。无处理范围字段专项测试 | 部分实现。结构化 JSON 的主体字段完整，SVG 为论证图；未见可记录或输出脱敏范围的字段/入口。SRS 仅条件性要求范围说明，不要求自动脱敏 |
 
 ## IT-01～IT-17 实际验收
@@ -127,9 +133,71 @@
 | IT-14 | 切割、最终指针、决定、活动答案与反馈的跨实体约束 | PostgreSQL V1～V12。`DatabaseIntegrityIT#databaseRejectsInvalidReferencesAndFrozenMutation`、`CrossTaskConstraintIT`、`TeachingVersionIT#crossActivityAnswersAndCrossVersionFeedbackAreRejectedInPostgresql`。 | 已实现。 |
 | IT-15 | 并发授予冲突角色，终止旧角色后重新指派 | 任务成员维护。`TaskCreationIT#concurrentConflictingAssignmentsCompareAndSwapAndPreserveEndedRoles` 验证任务锁、角色互斥及历史保留。 | 已实现。 |
 | IT-16 | 引用异或、自引用和跨快照阻断、环、保序及集合往返 | 工作台关系、成果 JSON。`DatabaseIntegrityIT#relationArgumentsRejectBothEmptyBothPresentSelfAndCrossSnapshot`、`RelationValidatorTest`、`ComparisonRoundIT#separatelyAdoptedRootsKeepTheirSharedSubtreeInOneSnapshot`。 | 已实现。 |
-| IT-17 | 缺少／过期条件头 428／412、原键回放／冲突 409、GET 权限 | `SegmentationIT`、`AnnotationIT`、`ComparisonRoundIT`、`TeachingVersionIT#teachingWritePreconditionsAndIdempotencyHeadersAreEnforced`。指南 DRAFT 直读现为 404。 | 部分实现。若干旧写接口仍接受无条件兼容请求，API-24 历史详情和分页有缺口，见 FR-027／031／043。 |
+| IT-17 | 缺少／过期条件头 428／412、原键回放／冲突 409、GET 权限 | `SegmentationIT`、`AnnotationIT`、`ComparisonRoundIT`、`TeachingVersionIT#teachingWritePreconditionsAndIdempotencyHeadersAreEnforced`。指南 DRAFT 直读现为 404。 | 部分实现。任务成员条件写、切割草稿初建、统一切割回执、活动与笔记创建回执已有补齐。其余接口差异见下节。 |
 
-## 完整测试和构建
+## 原 28 项部分实现的复核
+
+| 分类 | 需求 | 本轮结论 |
+| --- | --- | --- |
+| 明确业务缺口，已补齐 | 020、022、026、052、067、071、072、076、077、084 | 已修复相应文书、进度、教学、切割、关系或导出入口。 |
+| 明确接口差异，已补齐 | 027、031 | 任务成员修改要求两个条件头，统一切割同键重试校验原 If-Match。 |
+| 等效实现 | 075 | 工作台及校验器用引导和诊断落实指南进路，标注者按实际关系重复分析。 |
+| 接口契约差异 | 001、004、005、006、015、019、021、025、029 | 注册在账号存在前无当前用户，现有回执的 actor 外键不能表达匿名调用。审批、账号、指南仍缺完整修订与回执契约。文书和任务创建回执、任务服务端分页、部分旧写序列仍有差异。 |
+| 明确业务或结构差异 | 016、057、068、079、082 | 指南原件到结构化规则的输入格式尚未批准。重新试标涉及每活动、学员的唯一工作区及历史答案关联。DEMO 用既有 FINAL 指针，再按任务性质隔离。冻结比较键与已保存的决定绑定，历史同一组代表化需维护原目标标识。疑难笔记已有追加历史，缺同一事项版本链。 |
+| 条件业务待确认 | 085 | 当前交付路径没有经定义的脱敏动作与处理范围字段。条件性范围说明仍未覆盖。 |
+| 专项证据 | 020、026、072、076、077、079、084 与 IT-17 | 本轮增加或加强断言。FR-003、083 等原已实现条目仍如实标出专项证据的局限。 |
+
+### IT-17 接口差异
+
+- API-01～03 的注册、角色申请和审批、账号和指南管理仍有幂等或条件修订差异。已有权限、状态转换及单一启用的工程保证。
+- API-04／05 的文书、范围、任务创建没有统一创建回执。任务成员和统一切割均执行版本与回执检查。API-06／08 支持首次保存的 If-None-Match，保留旧 If-Match 0 初建。
+- API-09／11～13／20 的部分旧操作接受正文中版本或操作编号，DEMO 发布沿用准备和复核两个入口。API-14 新建和 API-16 笔记已接幂等键。教学成员、答案指针和 API-21 原子创建发布仍有契约差异。
+- 已有查询按角色、归属和反馈可见性测试。API-23／24 中缺指定分页或历史详情的路由无法执行设计中对应的查询授权验收。
+
+### 领域确认
+
+FR-073 的正式一致率公式、缺失边界与多人通过口径，FR-081 的结构化一致率与周期统计，IT-10 的正式性能阈值，以及总评权重、反馈时机和指南歧义继续按 TBD 管理。只在合成验收数据库批准候选公式，用于验证严格大于 80% 的工程门槛。
+
+## 本轮实际验证
+
+### 测试与构建
+
+Maven package 执行 223 项测试，失败、错误及跳过均为 0，产出 Spring Boot JAR。Vitest 执行 33 个文件、159 项测试全部通过，Vue TypeScript 检查与 Vite 生产构建通过。按测试标识核对，集成基线 218 项后端、158 项前端用例全部保留。统一切割原回执重放用例以最初版本头重试，保留回执唯一、原响应和只执行一次的原断言，另验证相同键和新版本头冲突。
+
+### Docker 部署
+
+隔离 Docker 部署使用 PostgreSQL 16.16、Spring Boot 生产 JAR 与 Nginx 1.30.9。新库启动成功执行 V1～V12，Nginx 反代下验证正式任务、示范审核发布、教学、反馈和 JSON／SVG 下载。前端镜像构建排除主机的 node_modules 与 dist，在 Linux 构建阶段使用锁定依赖。
+
+### Chromium 核心流程与视觉
+
+Chromium 验证原文 Unicode 对齐、统一切割替换、教学固定 DEMO 与答案 v1/v2、教师关联实际反馈、失效成果归档与指南切版。登录、工作台、裁定、成果、教师活动、学生试标在五档视口共 30 个状态中，常规可见文字最低 14px，抽样法律原文 17px，无整页横向溢出或脚本错误。390×844 真实表单登录通过。 另从真实页面验证参考案例候选和来源回读、携带操作键的 DEMO 建课、工作台已保存命题角色展示。
+
+### 数据库升级
+
+MigrationUpgradeIT 在真实 PostgreSQL 上通过三项升级场景。V1→V2 保留确定的旧裁定顺序，冲突的旧有效性事件阻断升级。V4→V5 遇到多个 ACTIVE 指南时回滚并保留原记录。该分支沿用发布过的 V1～V12。 另在隔离 Docker PostgreSQL 16.16 中，使用最终镜像从 V7 升级至 V12，并核对旧任务、原文、裁定顺序及理由仍可读。
+
+### 备份和恢复
+
+停止集成基线的隔离 Compose 服务后，对数据库与文件卷分别冷备，检查无运行中的 postmaster.pid 并计算两份 SHA-256。恢复到独立卷并启动本轮应用，Flyway 校验保留 V12。原来的两份最终快照、四个导出文件的摘要及旧式未绑定 DEMO 的教学活动汇总全部回读通过。
+
+### 性能采样
+
+| 正文码点 | 片段 | 关系／深度 | 保存 ms | 读取 P95 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,000 | 50 | 30／5 | 34.63 | 38.09 |
+| 10,000 | 200 | 150／20 | 56.60 | 55.75 |
+| 50,000 | 500 | 300／80 | 78.73 | 81.05 |
+
+每档读取 20 次，两个并发写入分别返回 200 和 412。独立复测同时采集五组容器样本。观测到的最高读数为后端 320.6 MiB／82.60% CPU、PostgreSQL 72.79 MiB／65.21% CPU、Nginx 12.84 MiB／2.90% CPU。CPU 百分比按 Docker 核心计数，正式阈值和生产负载规格仍待确认。
+
+### 依赖公告适用性
+
+- npm 生产依赖重新查询为 0 个匹配。全量为 11 个开发依赖包（2 严重／1 高／8 中），涉及 Vitest、Tinypool、Vite 开发服务及其链路。交付容器只复制静态资源，测试和开发服务的暴露面在本地开发环境。
+- Maven 按 GitHub 已审公告重新查询 99 个解析依赖，其中 64 个为编译或运行，查询错误 0。运行项仍有 2 严重和 1 高。源码未发现 XSLT 视图或 SSE 动态片段渲染入口。Spring Boot 的临时目录公告涉及本地进程环境，验收后端以非 root 的 lawarg 用户运行，未共享容器临时目录，依赖版本仍受影响。[XSLT](https://github.com/advisories/GHSA-pc63-qcmh-9cmg) · [SSE](https://github.com/advisories/GHSA-j9f9-w8pj-32f8) · [临时目录](https://github.com/advisories/GHSA-wwpq-f5c3-7hvx)
+- Trivy 使用本地公告库复扫镜像。后端 Java 匹配同样的 2 严重与 1 高，Ubuntu glibc 包组 4 高。前端 Alpine 的 BusyBox 包组 3 高。PostgreSQL 镜像的 Go 公告位于启动所用的 gosu，1 严重、25 高，数据库服务包本身没有高或严重匹配。系统包目前仍在镜像中，扫描未断言这些路径全部不可达。
+- 按暂存的完整交付源码运行 Trivy 密钥扫描，命中 0。待推送清单仅含源码、测试、配置与 Markdown，未包含课程资料原件、实际标注数据、测试状态、备份、密钥或依赖目录。
+
+## 冻结版测试和构建
 
 | 执行项 | PR #5 最终 HEAD | 冻结验收分支 |
 | --- | --- | --- |
@@ -140,11 +208,11 @@
 
 按 Surefire XML 对照，PR #5 的 213 个测试标识全部保留，新增指南草稿授权 1 项、逆序切割 2 项、教学权限及笔记来源 2 项。前端按 JSON 报告的文件、完整测试名称和出现次数核对，158 次执行完全对应。两次 Maven 均实际运行 V5 多 ACTIVE 回退和历史有效性歧义阻断用例。预期迁移失败在 PostgreSQL 事务中回滚，用例均通过。
 
-## 干净环境安装
+## 冻结版干净环境安装
 
 从 PR #5 的 Git archive 导出源码。在无 `.env`、`.tools`、`node_modules` 和 `target` 的目录用全新的 npm 和 Maven 缓存运行 `scripts/setup.ps1 -Mode local`。脚本下载并校验 Maven 3.9.9，`npm ci` 及 Maven `test-compile` 成功。本次隔离范围为源码目录和依赖缓存，使用本机已有的 Java、Node 与 Docker Engine。
 
-## Docker 实际部署及恢复
+## 冻结版 Docker 部署及恢复
 
 - Docker Linux Engine 29.9.3 与 Compose 5.7.0。PR #5 与冻结版各用独立项目、回环端口和命名卷部署 PostgreSQL、后端、Nginx。两版的全新数据库均完成 V1～V12，真实 API 经 Nginx 走通正式裁定、DEMO 审核发布、教学提交、教师汇总和成果下载。冻结版生产镜像使用 Nginx 1.30.9。
 - 两版均执行 `scripts/verify-api-flows.py --browser-url … --benchmark --isolated-test-approval`。Chromium 验证了 Unicode 原文对齐及替换切割、教学 v1/v2 历史反馈、教师汇总、成果失效与替代链、指南启用及旧任务的 15 类标签。三作者来源选择、草稿未保存保护及指南并发启用另由既有套件验证，见覆盖表。
@@ -152,7 +220,7 @@
 - 停止 PR #5 合成数据库与应用后，冷备 PostgreSQL 数据卷和文件卷，确认备份中无 `postmaster.pid` 并记录两份 tar 的 SHA-256。各自恢复到新命名卷并启动另一 Compose 实例。`--recover-state` 回读正式和 DEMO 的两份有效最终版，校验快照、来源、决定标识、四份 JSON／SVG 下载文件的 SHA-256，以及教学汇总。恢复复验通过。
 - 干净安装、完整测试、镜像扫描、基准和迁移证据保存在本轮本地验收目录。测试中的合成口令、文件和数据库卷均未纳入提交。
 
-## 性能采样
+## 冻结版性能采样
 
 PR #5 通过本机 Nginx 反向代理实测三档。两个并发写均产生 200 和 412，每档读取 20 次。正式负载、阈值和 RPO／RTO 待确认。
 
@@ -166,7 +234,7 @@ PR #5 通过本机 Nginx 反向代理实测三档。两个并发写均产生 200
 
 冻结版 Docker 的完整 API／浏览器同次测得读取 P95 为 67.64／136.07／199.10 ms。随后在同一实例重跑规模矩阵，同步记录 3 次资源样本。采样最大值分别为后端 322.8 MiB／57.82% CPU、PostgreSQL 76.34 MiB／43.39% CPU、Nginx 13.2 MiB／3.03% CPU。该次读取 P95 为 58.55／42.02／67.58 ms。这些样本反映本机进程状态，正式性能和资源上限仍待确认。
 
-## 依赖安全核查
+## 冻结版依赖安全核查
 
 | 范围 | PR #5 最终 HEAD | 冻结版复扫 |
 | --- | --- | --- |
@@ -179,7 +247,7 @@ PR #5 通过本机 Nginx 反向代理实测三档。两个并发写均产生 200
 
 在现有版本线修补 Tomcat 10.1.63、Jackson 2.18.11、pgjdbc 42.7.12 和 Spring Framework 6.2.19，更新 Vue 运行依赖，并将前端基础镜像从已停止维护的 Nginx 1.27 Alpine 系列改为 1.30 Alpine。后端 Java 剩余严重公告涉及 Spring MVC 的 XSLT 视图及 SSE 片段渲染，项目源码未发现对应入口。Spring Boot 本地临时目录公告、镜像系统包及 PostgreSQL `gosu` 仍有匹配。开发依赖公告继续记录，生产前端交付为 Nginx 静态文件。公告匹配和适用性分别核查，发布环境的剩余风险仍需确认。[Vue 公告](https://github.com/advisories/GHSA-g2v6-rqmx-r4w6) · [XSLT 公告](https://github.com/advisories/GHSA-pc63-qcmh-9cmg) · [SSE 公告](https://github.com/advisories/GHSA-j9f9-w8pj-32f8) · [Spring Boot 公告](https://github.com/advisories/GHSA-wwpq-f5c3-7hvx)
 
-## 冻结修补与剩余差异
+## 冻结修补历史记录
 
 - 指南管理员拥有 DRAFT 列表与直读权限。普通登录用户不可列出草稿，直读返回 404，历史发布版可查。
 - 个人提案和统一切割按 Unicode 原文码点区间顺序分配展示序号、生成内容摘要并持久化。逆序输入已有真实 HTTP 回归。

@@ -41,6 +41,7 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   ifMatch?: number | string
+  ifNoneMatch?: boolean
   idempotencyKey?: string
   raw?: boolean
 }
@@ -58,6 +59,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     headers['If-Match'] = `"${options.ifMatch}"`
   }
 
+  if (options.ifNoneMatch) headers['If-None-Match'] = '*'
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
 
   const response = await fetch(`${BASE}${path}`, {
@@ -106,7 +108,11 @@ export const api = {
   post: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, 'ifMatch' | 'idempotencyKey'>) =>
     request<T>(path, { method: 'POST', body, ...options }),
   put: <T>(path: string, body: unknown, ifMatch?: number | string) =>
-    request<T>(path, { method: 'PUT', body, ifMatch }),
+    request<T>(path, {
+      method: 'PUT', body,
+      ...(ifMatch === 0 && (path.endsWith('/segmentation-proposals/me') || path.endsWith('/drafts/me'))
+        ? { ifNoneMatch: true } : { ifMatch })
+    }),
   patch: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, 'ifMatch' | 'idempotencyKey'>) =>
     request<T>(path, { method: 'PATCH', body, ...options }),
   form: <T>(path: string, form: FormData) => request<T>(path, { method: 'POST', body: form }),

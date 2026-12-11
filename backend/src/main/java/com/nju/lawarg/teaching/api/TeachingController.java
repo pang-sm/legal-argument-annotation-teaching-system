@@ -30,7 +30,8 @@ public class TeachingController {
 
     public record CreateActivityRequest(String name, UUID scopeId, UUID guideVersionId,
                                         List<TeachingService.PlanInput> segments,
-                                        List<UUID> memberIds, UUID demoTaskId, UUID demoFinalSnapshotId,
+                                        List<UUID> memberIds, UUID demoTaskId,
+                                        @com.fasterxml.jackson.annotation.JsonAlias("demoSnapshotId") UUID demoFinalSnapshotId,
                                         UUID standardSegVersionId) {
     }
 
@@ -65,10 +66,12 @@ public class TeachingController {
     }
 
     @PostMapping("/activities")
-    public ResponseEntity<TeachingService.ActivityView> create(@RequestBody CreateActivityRequest request) {
-        return ResponseEntity.status(201).body(teaching.create(request.name(), request.scopeId(),
-                request.guideVersionId(), request.segments(), request.memberIds(), request.demoTaskId(),
-                request.demoFinalSnapshotId(), request.standardSegVersionId()));
+    public ResponseEntity<TeachingService.ActivityView> create(@RequestBody CreateActivityRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        var result = teaching.create(request.name(), request.scopeId(), request.guideVersionId(), request.segments(),
+                request.memberIds(), request.demoTaskId(), request.demoFinalSnapshotId(),
+                request.standardSegVersionId(), key);
+        return ResponseEntity.status(201).eTag(Long.toString(result.revision())).body(result);
     }
 
     @GetMapping("/activities")
@@ -166,9 +169,10 @@ public class TeachingController {
 
     @PostMapping("/activities/{id}/notes")
     public ResponseEntity<Map<String, Object>> addNote(@PathVariable UUID id,
-                                                       @RequestBody NoteRequest request) {
+                                                       @RequestBody NoteRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
         return ResponseEntity.status(201).body(teaching.addNote(id, request.kind(), request.content(),
-                request.sourceFeedbackIds()));
+                request.sourceFeedbackIds(), IdempotencyKey.resolve(key, null)));
     }
 
     @GetMapping("/activities/{id}/notes")

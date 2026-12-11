@@ -13,7 +13,7 @@
 | `POST /admin/metric-definitions/{id}/confirm` | 管理员登记已取得的书面依据 `approvalEvidence`、批准人 `approvedBy` 和日期 `approvedOn`。历史无依据的确认状态不能用于新正式统一。 |
 | `POST /tasks/{id}/metrics` | 指定裁定者登记真实提案。保存输入、逐对证据、均值、最低值和批准依据。 |
 | `POST /tasks/{id}/unified-segmentations` | 以任务修订的 `If-Match` 确认。正式任务关联已登记指标及一致提案，精确比较严格大于 0.80。多人聚合政策待批准时返回 409。DEMO 人工统一豁免指标。 |
-| `POST /activities`、`GET /activities/{id}/answer-keys` | 新选教学素材可固定 `demoTaskId`、`demoFinalSnapshotId` 和 `standardSegVersionId`。教师可读已有答案版次，学生按本人已交快照读取反馈。 |
+| `POST /activities`、`GET /activities/{id}/answer-keys` | 新活动必须引用已发布 DEMO 的 `demoSnapshotId`，并携带 `Idempotency-Key`。服务器根据发布版固定任务、切割、范围与指南。兼容读取已创建的活动。 |
 | `POST /tasks/{id}/exports` | 当前有效快照才生成新文件。JSON 及带图的 SVG 绑定比较轮；包含私人来源的版本按裁定权限下载。标准幂等键可回放导出回执。 |
 
 在支持对应 HTTP 条件头的接口中，缺少 `If-Match` 返回 428，头部版本失配返回 412，依据失效或同键请求内容改变返回 409。显式支持旧 JSON 修订字段的接口继续识别旧客户端，旧载荷的冲突响应保持兼容。新写入应以服务端返回的资源版本作为依据。
@@ -61,14 +61,14 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/documents/import` | multipart：文件或粘贴文本、类别、标题、公开答案标记、案件元数据 |
+| POST | `/documents/import` | multipart：文件或粘贴文本、类别、标题、公开答案标记、案件元数据、可选原始来源 `sourceUri`。响应包含理由范围候选和回退提示，范围须人工确认。 |
 | POST | `/documents/{id}/scopes` | 确认裁判理由范围（码点区间） |
 | GET | `/documents/mine` | 本人导入的文书 |
 | GET | `/documents/{id}` | 文书、修订与元数据 |
 | POST | `/tasks` | 创建任务（FORMAL / DEMO） |
 | GET | `/tasks` | 本人可见任务 |
 | GET | `/tasks/{id}` | 任务视图（成员、阶段、进度） |
-| PATCH | `/tasks/{id}/members` | 人员调整（保留历史） |
+| PATCH | `/tasks/{id}/members` | 人员调整保留指派历史。须携带 `If-Match` 与 `Idempotency-Key`。 |
 | POST | `/tasks/{id}/demo/submit` | DEMO 提交审核 |
 | POST | `/tasks/{id}/demo/review` | DEMO 审核发布（指定审核人） |
 | GET | `/demo-samples` | 已发布 DEMO 示范 |
@@ -79,7 +79,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/tasks/{id}/segmentation-proposals/me` | 本人提案 + 理由原文 + ETag |
-| PUT | `/tasks/{id}/segmentation-proposals/me` | 保存提案（If-Match） |
+| PUT | `/tasks/{id}/segmentation-proposals/me` | 首次保存使用 `If-None-Match: *`，更新发送 `If-Match`。 |
 | POST | `/tasks/{id}/segmentation-proposals/submit` | 提交提案（幂等） |
 | GET | `/tasks/{id}/segmentation-comparison` | 指定裁定者只读。返回任务绑定的文书修订、理由范围及哈希、指南、理由原文和已提交提案来源。范围起止相对文书修订，提案边界相对理由首字符，均为 Unicode 码点 |
 | GET | `/tasks/{id}/segmentation-proposals` | 当前任务已提交提案（指定裁定者） |
@@ -118,7 +118,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/activities` | 创建活动（片段计划 + 成员） |
+| POST | `/activities` | 发送名称、发布版 `demoSnapshotId`、成员及 `Idempotency-Key`。客户端提供的切割等附加字段须与发布版一致。 |
 | GET | `/activities` | 本人相关活动 |
 | GET | `/activities/{id}` | 活动详情 |
 | PATCH | `/activities/{id}/members` | 成员增删 |
@@ -130,7 +130,7 @@
 | POST | `/activities/{id}/attempts/submit` | 提交试标（幂等） |
 | GET | `/training-snapshots/{id}/feedback` | 已交快照本人或本活动负责教师可读。逐题返回 `expected`、`actual`、`correct`、`difference`、`guideRef`、`answerKeyId` 和 `answerVersion` |
 | GET | `/activities/{id}/summary` | 本活动负责教师可读。`rows`、`submittedCount` 对应当前成员，`formerRows` 保留已离组提交，`historicalSubmittedCount` 为累计已交人数 |
-| POST/GET | `/activities/{id}/notes` | 疑难题与校准建议 |
+| POST/GET | `/activities/{id}/notes` | 疑难题与校准建议。写入须携带 `Idempotency-Key`，可关联本活动的 `sourceFeedbackIds`。 |
 
 ## 导出与文件
 

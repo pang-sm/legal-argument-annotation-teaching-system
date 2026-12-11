@@ -251,6 +251,12 @@ function stepSegment(delta: number) {
   }
 }
 
+const propositionRoleLabels: Record<string, string> = {
+  PREMISE: '前提',
+  INTERMEDIATE_CONCLUSION: '子结论',
+  CONCLUSION: '结论'
+}
+
 function relationKindName(kind: string): string {
   return { S: '支持', A: '反对', J: '组合', M: '匹配', I: '同一' }[kind] ?? kind
 }
@@ -528,7 +534,7 @@ onMounted(loadAll)
               </div>
 
               <div v-if="selectedSpanIndex === index && splitMode" class="builder mt-sm">
-                <p class="note mb-sm">选择拆分位置（按标点候选，基于 Unicode 码点）：</p>
+                <p class="note mb-sm">选择拆分位置。引号内标点作为同一单元处理。</p>
                 <div v-if="splitCandidates.length === 0" class="note">该片段内没有可用标点候选。</div>
                 <button
                   v-for="candidate in splitCandidates"
@@ -809,6 +815,14 @@ onMounted(loadAll)
               <option v-for="root in relations.filter(relation => roots.includes(relation.id))" :key="root.id" :value="root.id">{{ relationExpression(root) }}</option>
             </select>
           </label>
+          <section v-if="draft?.propositionRoles && Object.keys(draft.propositionRoles).length" class="info-box mb-sm">
+            <b>命题角色（按已保存的支持结构推导）</b>
+            <ul>
+              <li v-for="segment in (draft.segments ?? []).filter(item => draft?.propositionRoles?.[item.segmentId])" :key="segment.segmentId">
+                P{{ segment.ordinal }} · {{ propositionRoleLabels[draft.propositionRoles[segment.segmentId]] }}
+              </li>
+            </ul>
+          </section>
           <GraphCanvas
             :graph="draft?.graph"
             :highlight="highlightRelation"

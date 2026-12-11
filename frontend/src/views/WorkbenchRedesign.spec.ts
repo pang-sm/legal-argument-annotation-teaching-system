@@ -73,10 +73,33 @@ describe('工作台阶段工作区', () => {
     await w.find(`.kind-${kind}`).trigger('click')
     for (const id of ['s1', 's2', 's3']) await w.find('select[aria-label="添加命题片段参数"]').setValue(id)
     expect(w.findAll('button').some(b => b.text() === '调换参数方向')).toBe(false)
+    const confirmIdentity = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await button(w, `添加 ${kind} 关系`).trigger('click')
+    if (kind === 'I') expect(confirmIdentity).toHaveBeenCalledWith(expect.stringContaining('J(P1, P2) → J(P3, P3)'))
+    else expect(confirmIdentity).not.toHaveBeenCalled()
+    confirmIdentity.mockRestore()
     await button(w, '保存草稿').trigger('click')
     const payload = vi.mocked(api.put).mock.calls[0][1] as any
     expect(payload.relationNodes[1].args).toEqual([{ segmentId: 's1' }, { segmentId: 's2' }, { segmentId: 's3' }])
+  })
+
+  it('新关系引用历史嵌套同一组时使用最大命题序号', async () => {
+    const inner = { id: 'inner', kind: 'I', args: [{ segmentId: 's1' }, { segmentId: 's2' }] }
+    const outer = { id: 'outer', kind: 'I', args: [{ relationId: 'inner' }, { segmentId: 's3' }] }
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/drafts/me')
+      ? { ...structuredClone(draft), segments: [...segments, { ...segments[2], segmentId: 's4', ordinal: 4 }],
+          relationNodes: [inner, outer], roots: ['outer'] } as any
+      : path.includes('segmentation-proposals') ? { revision: 1, spans: [] } as any : task as any)
+    const w = await render()
+    await button(w, '③ 关系标注').trigger('click')
+    await w.find('.kind-S').trigger('click')
+    await w.get('select[aria-label="添加命题片段参数"]').setValue('s1')
+    await w.get('select[aria-label="添加命题片段参数"]').setValue('s4')
+    await button(w, '添加 S 关系').trigger('click')
+    await button(w, '保存草稿').trigger('click')
+    const payload = vi.mocked(api.put).mock.calls[0][1] as any
+    expect(payload.relationNodes[1]).toEqual(outer)
+    expect(payload.relationNodes[2].args).toEqual([{ segmentId: 's3' }, { segmentId: 's4' }])
   })
 
   it('切换有向关系时不丢弃额外参数，必须先移除多余成员', async () => {

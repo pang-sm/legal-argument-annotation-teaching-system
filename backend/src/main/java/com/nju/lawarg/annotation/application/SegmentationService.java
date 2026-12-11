@@ -141,12 +141,12 @@ public class SegmentationService {
         List<SpanInput> orderedSpans = validateCoverage(spans, length);
 
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId()).orElse(null);
-        if (proposal != null && "SUBMITTED".equals(proposal.state())) {
-            throw ApiException.conflict(ErrorCodes.PROPOSAL_SUBMITTED, "已提交的切割提案不可再修改");
-        }
         long currentRevision = proposal == null ? 0 : proposal.revision();
         if (expectedRevision != currentRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "切割提案已在其他终端更新，请重新加载", currentRevision);
+        }
+        if (proposal != null && "SUBMITTED".equals(proposal.state())) {
+            throw ApiException.conflict(ErrorCodes.PROPOSAL_SUBMITTED, "已提交的切割提案不可再修改");
         }
         String hash = hashSpans(reason, orderedSpans);
         UUID versionId = proposal == null
@@ -446,16 +446,24 @@ public class SegmentationService {
         if (operationId == null) {
             throw ApiException.invalid(ErrorCodes.MISSING_OPERATION_ID, "统一切割确认必须携带 operationId");
         }
-        // Hash only request content, never mutable task state. Record fields have stable ordering.
-        record UnifiedRequest(List<UUID> proposalIds, List<SpanInput> spans, UUID metricId, String reason) { }
-        String requestHash = Hashes.sha256(Json.write(new UnifiedRequest(proposalIds, spans, metricId, reason)));
+        record UnifiedRequest(List<UUID> proposalIds, List<SpanInput> spans, UUID metricId, String reason,
+                              long expectedRevision) { }
+        String requestHash = Hashes.sha256(Json.write(new UnifiedRequest(proposalIds, spans, metricId,
+                reason, expectedRevision)));
         var previous = receipts.find(actor.userId(), "UNIFIED", taskId, operationId);
         if (!previous.isEmpty()) {
             var receipt = previous.get(0);
+            var result = Json.read(receipt.responseBody(), UnifiedResult.class);
+            // Older receipts omitted If-Match. The recorded response identifies the version they accepted.
             if (!receipt.requestHash().equals(requestHash)) {
-                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的统一切割请求");
+                record LegacyUnifiedRequest(List<UUID> proposalIds, List<SpanInput> spans, UUID metricId, String reason) { }
+                String previousHash = Hashes.sha256(Json.write(new LegacyUnifiedRequest(proposalIds, spans, metricId, reason)));
+                boolean changedRevision = result.revision() != null && result.revision() - 1 != expectedRevision;
+                if (changedRevision || !receipt.requestHash().equals(previousHash)) {
+                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作编号不能用于不同的统一切割请求");
+                }
             }
-            return Json.read(receipt.responseBody(), UnifiedResult.class);
+            return result;
         }
         TaskContext ctx = taskContext.context(taskId);
         if (ctx.revision() != expectedRevision) {

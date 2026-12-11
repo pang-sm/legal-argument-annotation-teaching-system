@@ -288,7 +288,7 @@ onMounted(loadAll)
           <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
         </div>
         <p class="note mt">
-          支持 JSON 与 SVG 同源导出；无关系结构时不生成 SVG 图形。
+          支持 JSON 与 SVG 同源导出。无关系结构时无法生成 SVG。本版暂不支持 Excel 或 PNG。
         </p>
 
         <h4 class="mt">导出记录</h4>

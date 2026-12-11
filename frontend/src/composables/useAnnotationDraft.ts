@@ -136,6 +136,55 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     return relation ? `${relation.kind}(…)` : '关系节点'
   }
 
+  function identityRepresentatives(nodes: RelationNodeInput[]) {
+    const groups: Set<string>[] = []
+    const ordinals = new Map(segments.value.map(segment => [segment.segmentId, segment.ordinal]))
+    const byId = new Map(nodes.map(node => [node.id, node]))
+    const identityMembers = new Map<string, Set<string>>()
+    function membersOf(node: RelationNodeInput, visited = new Set<string>()): Set<string> {
+      if (visited.has(node.id) || node.kind !== 'I') return new Set()
+      const previous = identityMembers.get(node.id)
+      if (previous) return previous
+      visited.add(node.id)
+      const members = new Set<string>()
+      for (const arg of node.args) {
+        if (arg.segmentId) members.add(arg.segmentId)
+        const child = arg.relationId ? byId.get(arg.relationId) : undefined
+        if (child) membersOf(child, visited).forEach(id => members.add(id))
+      }
+      visited.delete(node.id)
+      identityMembers.set(node.id, members)
+      return members
+    }
+    for (const node of nodes) {
+      if (node.kind !== 'I') continue
+      const group = new Set(membersOf(node))
+      if (group.size < 2) continue
+      for (let i = groups.length - 1; i >= 0; i--) {
+        if ([...groups[i]].some(id => group.has(id))) {
+          groups[i].forEach(id => group.add(id))
+          groups.splice(i, 1)
+        }
+      }
+      groups.push(group)
+    }
+    const aliases = new Map<string, string>()
+    for (const group of groups) {
+      const ordered = [...group].sort((a, b) => (ordinals.get(a) ?? 0) - (ordinals.get(b) ?? 0))
+      const representative = ordered.at(-1)
+      if (representative) group.forEach(id => aliases.set(id, representative))
+    }
+    const relationIds = new Map<string, string>()
+    for (const [id, members] of identityMembers) {
+      const member = members.values().next().value
+      const representative = member ? aliases.get(member) : undefined
+      if (representative) relationIds.set(id, representative)
+    }
+    return { segments: aliases, relations: relationIds }
+  }
+
+  const representatives = computed(() => identityRepresentatives(relations.value))
+
   function addRelation() {
     if (!canEdit.value) return
     const kind = builderKind.value
@@ -149,13 +198,36 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
       return
     }
     const id = crypto.randomUUID()
-    relations.value.push({
-      id,
-      kind,
-      args: builderMembers.value.map((member) =>
-        member.type === 'segment' ? { segmentId: member.id } : { relationId: member.id }
-      )
+    if (kind === 'I' && builderMembers.value.some(member => member.type === 'relation')) {
+      toastWarn('同一关系只接受具有同等语义的命题')
+      return
+    }
+    const args = builderMembers.value.map(member => {
+      if (member.type === 'segment') {
+        return { segmentId: kind === 'I' ? member.id : representatives.value.segments.get(member.id) ?? member.id }
+      }
+      const representative = representatives.value.relations.get(member.id)
+      return representative ? { segmentId: representative } : { relationId: member.id }
     })
+    if (new Set(args.map(arg => arg.segmentId ?? arg.relationId)).size !== args.length) {
+      toastWarn('参数引用同一组命题，请选择不同的代表')
+      return
+    }
+    const next = { id, kind, args }
+    if (kind === 'I') {
+      const aliases = identityRepresentatives([...relations.value, next])
+      const affected = relations.value.flatMap(relation => {
+        if (relation.kind === 'I') return []
+        const before = relationExpression(relation)
+        const after = relationExpression(relation, new Set(), aliases)
+        return before === after ? [] : [before + ' → ' + after]
+      })
+      const representativeId = aliases.segments.get(args[0].segmentId!)
+      const ordinal = segments.value.find(segment => segment.segmentId === representativeId)?.ordinal
+      const impact = affected.length ? affected.join('\n') : '无现有关系受影响'
+      if (!window.confirm('确认这些命题语义等同，并使用 P' + ordinal + ' 作为代表？\n' + impact)) return
+    }
+    relations.value.push(next)
     roots.value.push(id)
     builderMembers.value = []
     draftDirty.value = true
@@ -197,16 +269,23 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     draftDirty.value = true
   }
 
-  function relationExpression(relation: RelationNodeInput, ancestors = new Set<string>()): string {
+  function relationExpression(relation: RelationNodeInput, ancestors = new Set<string>(),
+                              aliases = representatives.value): string {
     if (ancestors.has(relation.id)) return '（循环引用）'
     const visited = new Set(ancestors).add(relation.id)
     const parts = relation.args.map((arg) => {
       if (arg.segmentId) {
-        const segment = segments.value.find((s) => s.segmentId === arg.segmentId)
+        const id = relation.kind === 'I' ? arg.segmentId : aliases.segments.get(arg.segmentId) ?? arg.segmentId
+        const segment = segments.value.find(s => s.segmentId === id)
         return segment ? `P${segment.ordinal}` : '?'
       }
-      const child = relations.value.find((r) => r.id === arg.relationId)
-      return child ? relationExpression(child, visited) : '?'
+      const representative = relation.kind === 'I' || !arg.relationId ? undefined : aliases.relations.get(arg.relationId)
+      if (representative) {
+        const segment = segments.value.find(item => item.segmentId === representative)
+        return segment ? 'P' + segment.ordinal : '?'
+      }
+      const child = relations.value.find(r => r.id === arg.relationId)
+      return child ? relationExpression(child, visited, aliases) : '?'
     })
     return `${relation.kind}(${parts.join(', ')})`
   }

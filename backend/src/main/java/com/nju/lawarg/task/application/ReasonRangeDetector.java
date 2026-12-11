@@ -4,8 +4,8 @@ import com.nju.lawarg.common.CodePoints;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 裁判理由范围候选识别。自动识别只提供候选，不能替代创建者确认。
@@ -17,7 +17,10 @@ public class ReasonRangeDetector {
     public record Candidate(int startCp, int endCp, String basis, List<String> warnings) {
     }
 
-    private static final String[] ORDINARY_START = {"本院认为", "本院经审理认为", "本院经审查认为"};
+    private static final Pattern ORDINARY_START = Pattern.compile("本院(?:经审理|经审查)?认为\\h*[，,:：]?");
+    private static final Pattern REASONS = Pattern.compile("(?m)^\\h*裁判理由(?:\\h*[:：]\\h*|\\h*(?:\\n|$))");
+    private static final Pattern NEXT_SECTION = Pattern.compile(
+            "(?m)^\\h*(?:裁判要旨|裁判要点|关联索引|裁判结果|相关法条|基本案情|关键词)\\h*(?:[:：]|$)");
     private static final String[] ORDINARY_END = {"判决如下", "裁定如下", "调解如下"};
 
     public Candidate detect(String documentType, String text) {
@@ -29,48 +32,36 @@ public class ReasonRangeDetector {
 
     private Candidate ordinary(String text) {
         List<String> warnings = new ArrayList<>();
-        int start = firstIndexOf(text, ORDINARY_START);
-        if (start < 0) {
+        var opening = ORDINARY_START.matcher(text);
+        int start = 0;
+        if (opening.find()) {
+            start = opening.end();
+        } else {
             warnings.add("未找到“本院认为”，请人工指定裁判理由起始位置");
-            start = 0;
         }
-        int endMarker = firstIndexOf(text, ORDINARY_END);
+        int endMarker = firstIndexOf(text, ORDINARY_END, start);
         int end;
         if (endMarker < 0) {
             warnings.add("未找到“判决如下/裁定如下”，请人工指定结束位置");
             end = text.length();
         } else {
-            end = sentenceStart(text, endMarker);
+            end = Math.max(start, sentenceStart(text, endMarker));
         }
         return toCandidate(text, start, end, "普通裁判文书：本院认为之后至判决如下所在句之前", warnings);
     }
 
     private Candidate guidingOrReference(String text) {
         List<String> warnings = new ArrayList<>();
-        int marker = text.indexOf("裁判理由");
-        int start;
-        if (marker < 0) {
-            warnings.add("未找到“裁判理由”标题，请人工指定起始位置");
-            start = 0;
+        var heading = REASONS.matcher(text);
+        int start = 0;
+        if (heading.find()) {
+            start = heading.end();
         } else {
-            int lineEnd = text.indexOf('\n', marker);
-            start = lineEnd < 0 ? text.length() : lineEnd + 1;
+            warnings.add("未找到“裁判理由”标题，已使用全文，请人工确认");
+            return toCandidate(text, 0, text.length(), "指导性/参考案例：裁判理由部分", warnings);
         }
-        String[] endMarkers = {"裁判要旨", "关联索引", "裁判结果", "相关法条", "基本案情", "关键词"};
-        int end = text.length();
-        for (String m : endMarkers) {
-            int idx = text.indexOf(m, start);
-            if (idx >= 0) {
-                end = Math.min(end, lineStart(text, idx));
-            }
-        }
-        if (end <= start) {
-            warnings.add("结束边界识别失败，已使用全文，请人工确认");
-            end = text.length();
-        }
-        if (end < text.length()) {
-            warnings.add("结束边界取自后续标题之前，请人工确认");
-        }
+        var next = NEXT_SECTION.matcher(text);
+        int end = next.find(start) ? next.start() : text.length();
         return toCandidate(text, start, end, "指导性/参考案例：裁判理由部分", warnings);
     }
 
@@ -98,15 +89,15 @@ public class ReasonRangeDetector {
         return new Candidate(newStart, newEnd, basis, warnings);
     }
 
-    private static int firstIndexOf(String text, String[] needles) {
-        List<Integer> found = new ArrayList<>();
-        for (String n : needles) {
-            int idx = text.indexOf(n);
-            if (idx >= 0) {
-                found.add(idx);
+    private static int firstIndexOf(String text, String[] needles, int from) {
+        int earliest = -1;
+        for (String needle : needles) {
+            int index = text.indexOf(needle, from);
+            if (index >= 0 && (earliest < 0 || index < earliest)) {
+                earliest = index;
             }
         }
-        return found.stream().min(Comparator.naturalOrder()).orElse(-1);
+        return earliest;
     }
 
     /** 返回包含 index 的句子起点。 */
@@ -120,8 +111,4 @@ public class ReasonRangeDetector {
         return 0;
     }
 
-    private static int lineStart(String text, int index) {
-        int i = text.lastIndexOf('\n', index - 1);
-        return i < 0 ? 0 : i + 1;
-    }
 }

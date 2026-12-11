@@ -2,7 +2,7 @@ import { computed, ref, type Ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { ProposalView, TaskView } from '@/api/types'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { cpLength, punctuationPositions, sliceCp } from '@/utils/codepoints'
+import { punctuationPositions, sliceCp } from '@/utils/codepoints'
 
 /** 个人切割提案独立保存，阶段切换不重建状态，也不清除结构化草稿的修改。 */
 export function useSegmentationProposal(taskId: string, task: Ref<TaskView | null>, busy: Ref<boolean>, onSubmitted: () => Promise<void>) {
@@ -54,8 +54,9 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     ]
     const seen = new Set<number>()
     for (const set of sets) {
-      for (const position of punctuationPositions(text, set.chars)) {
-        if (position <= 0 || position >= cpLength(text) || seen.has(position)) continue
+      for (const offset of punctuationPositions(reasonText.value, set.chars)) {
+        const position = offset - span.startCp
+        if (position <= 0 || offset >= span.endCp || seen.has(position)) continue
         seen.add(position)
         candidates.push({
           offset: position,

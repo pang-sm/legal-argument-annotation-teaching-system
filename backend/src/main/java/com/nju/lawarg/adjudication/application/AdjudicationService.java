@@ -664,7 +664,7 @@ public class AdjudicationService implements ReviewProgressPort {
         ValidationResult result = validator.validate(m.payload(), guide, labels, true, false);
         NormalizedRelations relations = result.normalized();
         GraphView graph = projector.project(relations, labeler, ordinalBySegment::get);
-        List<String> expressions = formatter.formatRoots(relations, labeler);
+        List<String> expressions = formatter.formatRoots(relations, labeler, ordinalBySegment::get);
 
         List<Member> members = round == null ? List.of() : rounds.members(round.id());
         var memberBySnapshot = members.stream().collect(java.util.stream.Collectors.toMap(Member::snapshotId, member -> member));
@@ -684,7 +684,7 @@ public class AdjudicationService implements ReviewProgressPort {
             var member = memberBySnapshot.get(s.snapshotId());
             submissions.add(new AdjudicationDraftView.SubmissionColumn(s.snapshotId().toString(),
                     String.valueOf(s.ownerId()), name, s.submittedAt().toString(), s.contentHash(),
-                    subLabels, s.valid() ? expressionsOf(s, labeler, guide) : List.of(),
+                    subLabels, s.valid() ? expressionsOf(s, labeler, ordinalBySegment::get, guide) : List.of(),
                     s.valid() ? s.roots() : List.of(), s.valid(), member == null ? null : member.authorState()));
         }
 
@@ -714,7 +714,7 @@ public class AdjudicationService implements ReviewProgressPort {
         if (round != null && round.baseFinalSnapshotId() != null && !blocked
                 && !rounds.hasInvalidFinalDependencies(round.baseFinalSnapshotId())) {
             var base = snapshots.load(taskId, round.baseFinalSnapshotId());
-            var baseExpressions = expressionsOf(base, labeler, guide);
+            var baseExpressions = expressionsOf(base, labeler, ordinalBySegment::get, guide);
             var roots = new ArrayList<BaseFinalRoot>();
             for (int i = 0; i < base.roots().size(); i++) {
                 String id = base.roots().get(i);
@@ -820,6 +820,7 @@ public class AdjudicationService implements ReviewProgressPort {
 
     private List<String> expressionsOf(SnapshotReadPort.SnapshotView snapshot,
                                        java.util.function.Function<String, String> labeler,
+                                       java.util.function.Function<String, Integer> ordinalOf,
                                        GuideRuleSet guide) {
         ArgumentPayload payload = new ArgumentPayload(ArgumentPayload.currentSchemaVersion(),
                 snapshot.elements().stream()
@@ -837,7 +838,7 @@ public class AdjudicationService implements ReviewProgressPort {
             labels.put(e.segmentId(), e.labelCode());
         }
         ValidationResult result = validator.validate(payload, guide, labels, true, false);
-        return formatter.formatRoots(result.normalized(), labeler);
+        return formatter.formatRoots(result.normalized(), labeler, ordinalOf);
     }
 
     /** 撤销入口需要先定位决定所属任务；授权在 decide 内再次校验。 */

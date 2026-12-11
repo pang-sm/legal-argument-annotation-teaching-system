@@ -201,11 +201,22 @@ function boundaryDescription(position: number) {
   return !uncut.length ? `所选 ${sources.length} 份提案边界一致` : `边界分歧：${cutting.join('、') || '无提案'}切分；${uncut.join('、')}未切`
 }
 
+const splitOffsets = computed(() =>
+  punctuationPositions(segmentationComparison.value?.reasonText ?? '', '，。；！？：、,;!?\n')
+)
+const splitOptionsBySpan = computed(() => {
+  const offsets = splitOffsets.value
+  let position = 0
+  return unifiedSpans.value.map(span => {
+    while (position < offsets.length && offsets[position] <= span.startCp) position++
+    const first = position
+    while (position < offsets.length && offsets[position] < span.endCp) position++
+    return offsets.slice(first, position)
+  })
+})
+
 function splitOptions(index: number) {
-  const span = unifiedSpans.value[index]
-  if (!span) return []
-  return punctuationPositions(sourceQuote(span.startCp, span.endCp), '，。；！？：、,;!?\n')
-    .map(position => span.startCp + position).filter(position => position > span.startCp && position < span.endCp)
+  return splitOptionsBySpan.value[index] ?? []
 }
 
 const displayedSegments = computed(() => {

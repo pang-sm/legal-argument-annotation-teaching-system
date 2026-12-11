@@ -47,7 +47,7 @@ public class TeachingRepository {
                               String contentHash, Instant submittedAt) {
     }
 
-    public record FeedbackRow(String itemKey, String dimension, String expectedValue, String actualValue,
+    public record FeedbackRow(UUID feedbackId, String itemKey, String dimension, String expectedValue, String actualValue,
                               Boolean isCorrect, String difference, String guideRef) {
     }
 
@@ -81,19 +81,19 @@ public class TeachingRepository {
                 row.standardSegVersionId());
     }
 
-    public Optional<DemoSource> lockPublishedDemo(UUID taskId) {
+    public Optional<DemoSource> lockPublishedDemo(UUID snapshotId) {
         return jdbc.query("""
                 select t.id, t.scope_id, t.guide_version_id, t.current_final_id, t.active_seg_id
                 from annotation_task t
                 join annotation_snapshot s on s.id = t.current_final_id and s.seg_version_id = t.active_seg_id
-                where t.id = ? and t.kind = 'DEMO' and t.demo_state = 'PUBLISHED'
+                where s.id = ? and t.kind = 'DEMO' and t.demo_state = 'PUBLISHED'
                   and coalesce((select v.state from version_validity v
                     where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
                     order by v.event_order desc limit 1), 'VALID') = 'VALID'
                 for share of t
                 """, (rs, i) -> new DemoSource(rs.getObject("id", UUID.class), rs.getObject("scope_id", UUID.class),
                 rs.getObject("guide_version_id", UUID.class), rs.getObject("current_final_id", UUID.class),
-                rs.getObject("active_seg_id", UUID.class)), taskId).stream().findFirst();
+                rs.getObject("active_seg_id", UUID.class)), snapshotId).stream().findFirst();
     }
 
     public List<DemoSegment> demoSegments(UUID segVersionId) {
@@ -312,14 +312,14 @@ public class TeachingRepository {
     }
 
     private static final String FEEDBACK_SELECT = """
-            select s.id as snapshot_id, i.item_key, i.dimension, i.expected_value, f.actual_value,
+            select s.id as snapshot_id, f.id as feedback_id, i.item_key, i.dimension, i.expected_value, f.actual_value,
                    f.is_correct, f.difference, coalesce(f.guide_ref, i.guide_section) as guide_ref
             from training_snapshot s
             join answer_item i on i.answer_key_id = s.answer_key_id and i.enabled
             left join training_feedback f on f.training_snapshot_id = s.id and f.answer_item_id = i.id
             """;
     private static final RowMapper<FeedbackRow> FEEDBACK_MAPPER = (rs, i) -> new FeedbackRow(
-            rs.getString("item_key"), rs.getString("dimension"), rs.getString("expected_value"),
+            rs.getObject("feedback_id", UUID.class), rs.getString("item_key"), rs.getString("dimension"), rs.getString("expected_value"),
             rs.getString("actual_value"), (Boolean) rs.getObject("is_correct"),
             rs.getString("difference"), rs.getString("guide_ref"));
 
@@ -386,8 +386,13 @@ public class TeachingRepository {
     }
 
     public List<java.util.Map<String, Object>> notes(UUID activityId) {
-        return jdbc.queryForList("select id, note_kind, content, created_by, created_at from teaching_note "
-                + "where activity_id = ? order by created_at", activityId);
+        return jdbc.query("""
+                select id, note_kind, content, created_by, created_at, source_feedback_ids::text
+                from teaching_note where activity_id = ? order by created_at, id
+                """, (rs, i) -> Map.of("id", rs.getObject("id", UUID.class),
+                "note_kind", rs.getString("note_kind"), "content", rs.getString("content"),
+                "created_by", rs.getObject("created_by", UUID.class), "created_at", rs.getTimestamp("created_at"),
+                "sourceFeedbackIds", Json.read(rs.getString("source_feedback_ids"), List.class)), activityId);
     }
 
     public static String asJson(Object value) {

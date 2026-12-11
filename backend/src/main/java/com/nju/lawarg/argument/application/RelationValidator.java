@@ -366,6 +366,7 @@ public class RelationValidator {
 
     private void semanticWarnings(Map<String, ArgumentPayload.RelationNodeInput> nodeById,
                                   Map<String, String> labels, ValidationResult.Builder b) {
+        Map<String, Boolean> matchSourceWarnings = new HashMap<>();
         for (ArgumentPayload.RelationNodeInput n : nodeById.values()) {
             Optional<RelationKind> kindOpt = RelationKind.parse(n.kind());
             if (kindOpt.isEmpty() || n.args() == null || n.args().size() != 2) {
@@ -378,10 +379,18 @@ public class RelationValidator {
                         "个别规范判断支持一般规范/事实判断在理论上少见，请复核",
                         "relationNodes." + n.id(), n.id(), "§5.1.1");
             }
-            if (kindOpt.get() == RelationKind.M && matchedTargetIsNotGeneral(to)) {
-                b.warn(ErrorCodes.MATCH_TARGET_NOT_GENERAL,
-                        "匹配的典型情形是个别判断匹配一般判断，当前被匹配对象为 " + to,
-                        "relationNodes." + n.id(), n.id(), "§5.1.3");
+            if (kindOpt.get() == RelationKind.M) {
+                var target = n.args().getLast();
+                if (matchedTargetIsNotGeneral(to) || (target != null && target.relationId() != null)) {
+                    b.warn(ErrorCodes.MATCH_TARGET_NOT_GENERAL,
+                            "匹配的被匹配者通常是一般规范或一般事实判断，请复核",
+                            "relationNodes." + n.id() + ".args[1]", n.id(), "§5.1.3");
+                }
+                if (atypicalMatchSource(n.args().getFirst(), nodeById, labels, matchSourceWarnings)) {
+                    b.warn("MATCH_SOURCE_NOT_INDIVIDUAL",
+                            "匹配者通常是个别判断或由个别判断构成的组合，请复核",
+                            "relationNodes." + n.id() + ".args[0]", n.id(), "§5.1.3");
+                }
             }
             if (kindOpt.get() == RelationKind.A) {
                 String targetKind = null;
@@ -397,6 +406,21 @@ public class RelationValidator {
                 }
             }
         }
+    }
+
+    private static boolean atypicalMatchSource(ArgumentPayload.ArgInput arg,
+                                               Map<String, ArgumentPayload.RelationNodeInput> nodes,
+                                               Map<String, String> labels, Map<String, Boolean> cachedWarnings) {
+        if (arg == null) return false;
+        if (arg.relationId() == null) return isGeneral(labelOf(arg, labels));
+        var child = nodes.get(arg.relationId());
+        if (child == null || child.args() == null) return false;
+        Boolean cached = cachedWarnings.get(child.id());
+        if (cached != null) return cached;
+        boolean atypical = !"J".equalsIgnoreCase(child.kind()) || child.args().stream()
+                .anyMatch(member -> atypicalMatchSource(member, nodes, labels, cachedWarnings));
+        cachedWarnings.put(child.id(), atypical);
+        return atypical;
     }
 
     private static String labelOf(ArgumentPayload.ArgInput arg, Map<String, String> labels) {

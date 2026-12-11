@@ -85,10 +85,16 @@ public class SnapshotRepository {
     }
 
     public boolean existsPersonal(UUID taskId, UUID ownerId, UUID segVersionId) {
-        Integer n = jdbc.queryForObject("select count(*) from annotation_snapshot where task_id = ? "
-                        + "and owner_id = ? and seg_version_id = ? and source_kind = 'PERSONAL'",
-                Integer.class, taskId, ownerId, segVersionId);
-        return n != null && n > 0;
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists (
+                    select 1 from annotation_snapshot s
+                    where s.task_id = ? and s.owner_id = ? and s.seg_version_id = ?
+                      and s.source_kind = 'PERSONAL'
+                      and coalesce((select v.state from version_validity v
+                          where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
+                          order by v.event_order desc limit 1), 'VALID') = 'VALID'
+                )
+                """, Boolean.class, taskId, ownerId, segVersionId));
     }
 
     public List<SnapshotRow> personal(UUID taskId, UUID segVersionId) {

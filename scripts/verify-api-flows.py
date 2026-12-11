@@ -30,7 +30,7 @@ class Api:
             self.csrf = body['csrfToken']
             self.user_id = body['userId']
 
-    def request(self, method, path, body=None, revision=None, expected=(200,), form=False, raw=False):
+    def request(self, method, path, body=None, revision=None, expected=(200,), form=False, raw=False, operation=None):
         headers = {'Cookie': self.cookie, 'X-XSRF-TOKEN': self.csrf}
         data = None
         if body is not None:
@@ -38,6 +38,8 @@ class Api:
             data = urllib.parse.urlencode(body).encode() if form else json.dumps(body, ensure_ascii=False).encode()
         if revision is not None:
             headers['If-Match'] = f'"{revision}"'
+        if operation is not None:
+            headers['Idempotency-Key'] = str(operation)
         req = urllib.request.Request(self.base + '/api/v1' + path, data=data, headers=headers, method=method)
         try:
             response = urllib.request.urlopen(req, timeout=120)
@@ -187,11 +189,11 @@ def run_flows(actors):
     actors['creator'].post(p + '/demo/submit')
     actors['adjudicator'].post(p + '/demo/review', {'approve': True, 'note': 'Synthetic fixture reviewed for acceptance'})
     public_demos = actors['student_a'].get('/demo-samples')
-    assert any(d['id'] == demo['id'] for d in public_demos)
+    published = next(sample for sample in public_demos if sample['id'] == demo['id'])
     teacher = actors['adjudicator']
-    plan = [{'key': f'S{i + 1}', 'startCp': len(text) * i // 3, 'endCp': len(text) * (i + 1) // 3} for i in range(3)]
-    activity = teacher.post('/activities', {'name': 'Codex synthetic teaching acceptance', 'scopeId': demo['scopeId'],
-        'guideVersionId': guide_id, 'segments': plan, 'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,))
+    activity = teacher.post('/activities', {'name': 'Codex synthetic teaching acceptance',
+        'demoSnapshotId': published['currentFinalId'],
+        'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,), operation=uuid4())
     ap = '/activities/' + activity['id']
     answer = teacher.post(ap + '/answer-keys', {'items': [
         {'itemKey': 'S1', 'dimension': 'ELEMENT_LABEL', 'expectedValue': {'labelCode': 'SF'}, 'enabled': True},

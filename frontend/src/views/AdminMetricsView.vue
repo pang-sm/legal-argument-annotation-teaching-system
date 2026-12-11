@@ -63,7 +63,7 @@ onMounted(load)
   </PageHeader>
 
   <StatusBanner kind="info" title="正式统一确认门槛">
-    双人正式统一切割须使用已有书面批准的口径，指标绑定本次实际提案，且精确比率严格大于 80%。三人及以上的正式通过口径待批准。
+    双人正式统一切割须使用书面批准口径且精确比率严格大于 80%；三人及以上通过口径待批准。
   </StatusBanner>
 
   <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load" />

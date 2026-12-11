@@ -23,6 +23,14 @@ import StatusBanner from '@/components/StatusBanner.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
 import { punctuationPositions } from '@/utils/codepoints'
+import {
+  describeRelationMeaning,
+  extractRelationOrdinals,
+  extractRelationRootKind,
+  relationDiffKindLabel,
+  relationKindName,
+  resolveRelationKey
+} from '@/utils/relationPresentation'
 
 const route = useRoute()
 const taskId = String(route.params.id)
@@ -78,6 +86,18 @@ const opinionForm = ref<Record<string, { opinion: string; person: string; eviden
 const segmentsById = computed(() => {
   const map = new Map<string, UnifiedSegment>()
   for (const segment of segments.value) map.set(segment.segmentId, segment)
+  return map
+})
+
+const ordinalBySegmentId = computed(() => {
+  const map = new Map<string, number>()
+  for (const segment of segments.value) map.set(segment.segmentId, segment.ordinal)
+  return map
+})
+
+const segmentByOrdinal = computed(() => {
+  const map = new Map<number, UnifiedSegment>()
+  for (const segment of segments.value) map.set(segment.ordinal, segment)
   return map
 })
 
@@ -179,10 +199,21 @@ function sourceName(id: string) {
 }
 
 function readableRelationKey(key: string) {
-  return key.replace(/P:([^,()\s]+)/g, (_, segmentId: string) => {
-    const segment = segmentsById.value.get(segmentId)
-    return segment ? `P${segment.ordinal}` : '片段未返回'
-  })
+  return resolveRelationKey(key, ordinalBySegmentId.value)
+}
+
+function relationMeaning(raw: string) {
+  return describeRelationMeaning(raw, ordinalBySegmentId.value)
+}
+
+function relationEvidenceSegments(raw: string): UnifiedSegment[] {
+  return extractRelationOrdinals(raw, ordinalBySegmentId.value)
+    .map((ordinal) => segmentByOrdinal.value.get(ordinal))
+    .filter((segment): segment is UnifiedSegment => Boolean(segment))
+}
+
+function relationRootKind(raw: string) {
+  return extractRelationRootKind(raw)
 }
 
 function elementSourceText(segmentId: string) {
@@ -1028,7 +1059,7 @@ onMounted(loadAll)
             </details>
           </div>
           <p class="note mt">
-            双人使用原始交集与并集判断阈值。展示值可舍入，精确比率等于 80% 时不通过。
+            精确比率须严格大于 80%（等于 80% 不通过）。
           </p>
         </section>
       </div>
@@ -1046,7 +1077,7 @@ onMounted(loadAll)
         <div v-if="unifiedSpans.length === 0" class="empty">先选择提案生成统一草案，再按四项原则逐段调整边界。</div>
         <section data-testid="boundary-comparison">
           <h3>裁判理由原文与边界</h3>
-          <p class="note">边界从理由首字符起按 Unicode 码点计数。已选择 {{ selectedProposalSources.length }} 份提案，点击原文中的边界可切换采纳状态。</p>
+          <p class="note">已选择 {{ selectedProposalSources.length }} 份提案，点击原文边界可切换采纳。</p>
           <p class="source-passage"><template v-for="run in comparisonRuns" :key="run.end"><span class="source-run">{{ run.text }}</span><button
             v-if="run.end < sourceCodePoints.length" type="button" class="boundary-marker" :data-boundary="run.end"
             :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="!unifiedSpans.length"
@@ -1144,7 +1175,6 @@ onMounted(loadAll)
           >
             {{ onlyDiffSegments ? '显示全部片段' : `仅看分歧片段（${diffSegmentIds.size}）` }}
           </button>
-          <span class="note">「采纳」绑定原始提交快照；「裁定者重标」明确记录为裁定者独立输入</span>
         </div>
 
         <p v-if="roundEditBlocked" class="empty">确认有效的比较来源后可作要素裁定。</p>
@@ -1210,9 +1240,6 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
-        <p class="note mt">
-          原独立提交快照不可覆盖；每次裁定均保留决定人、时间、理由与来源快照。撤销通过追加 REVOKE 记录实现，不删除历史。
-        </p>
       </section>
     </template>
 
@@ -1228,17 +1255,30 @@ onMounted(loadAll)
           </button>
         </div>
         <div v-if="!visibleRelationTargets.length" class="empty">当前筛选下无关系目标。</div>
-        <article v-for="target in visibleRelationTargets" :key="target.targetKey" class="diff-row">
-          <div class="row tight">
-            <code class="relation-target-key">{{ readableRelationKey(target.targetKey) }}</code>
-            <span class="pill" :class="openRelationStates.has(target.status) ? 'pill-demo' : 'pill-ok'">
+        <article v-for="target in visibleRelationTargets" :key="target.targetKey" class="relation-target-item">
+          <div class="relation-target-head">
+            <span v-if="relationRootKind(target.targetKey)" class="rel-badge" :class="`rel-${relationRootKind(target.targetKey)}`">
+              {{ relationKindName(relationRootKind(target.targetKey)!) }}
+            </span>
+            <h3 class="relation-meaning">{{ relationMeaning(target.targetKey) }}</h3>
+            <span class="chip" :class="openRelationStates.has(target.status) ? 'chip-half' : 'chip-ok'">
               {{ relationStates[target.status] ?? target.status }}
             </span>
+            <span class="spacer"></span>
             <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked" @click="reviewRelation(target.targetKey)">提请专家复核</button>
           </div>
-          <ul class="round-source-list">
+          <ul v-if="relationEvidenceSegments(target.targetKey).length" class="relation-evidence-list">
+            <li v-for="seg in relationEvidenceSegments(target.targetKey)" :key="seg.segmentId">
+              <b class="mono">P{{ seg.ordinal }}</b>
+              <span>{{ seg.quote }}</span>
+            </li>
+          </ul>
+          <p class="relation-expr-supplement">
+            形式化表达式：<code class="relation-target-key">{{ readableRelationKey(target.targetKey) }}</code>
+          </p>
+          <ul class="round-source-list relation-source-actions">
             <li v-for="source in target.sources" :key="`${source.snapshotId}:${source.rootNodeId}`">
-              <span>{{ sourceName(source.snapshotId) }}</span>
+              <span class="relation-source-owner">{{ sourceName(source.snapshotId) }}</span>
               <div class="row tight">
                 <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || roundEditBlocked"
                   @click="adoptRelation(source.snapshotId, source.rootNodeId)">采纳子树</button>
@@ -1250,9 +1290,12 @@ onMounted(loadAll)
         </article>
         <details v-if="draft.baseFinalRoots?.length" class="ref-box mt">
           <summary>保留基准最终版中的结构</summary>
-          <p class="note">请在本次裁定理由中记录保留依据。</p>
-          <div v-for="root in draft.baseFinalRoots" :key="root.rootNodeId" class="row tight">
-            <code class="relation-target-key">{{ readableRelationKey(root.targetKey) }}</code>
+          <p class="note">请在上方「本次裁定理由」中记录保留依据。</p>
+          <div v-for="root in draft.baseFinalRoots" :key="root.rootNodeId" class="base-root-row">
+            <div class="base-root-copy">
+              <span class="relation-meaning-inline">{{ relationMeaning(root.targetKey) }}</span>
+              <code class="relation-target-key relation-expr-inline">{{ readableRelationKey(root.targetKey) }}</code>
+            </div>
             <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
               @click="keepRelation(root)">保留当前结构</button>
           </div>
@@ -1264,21 +1307,44 @@ onMounted(loadAll)
           <h2>关系差异识别</h2>
           <span class="pill pill-demo">{{ relationDiffs.length }} 项差异</span>
         </div>
-        <details v-for="pair in relationPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`" class="ref-box mt">
+        <details v-for="pair in relationPairs" :key="`${pair.snapshotA}:${pair.snapshotB}`" class="ref-box mt" open>
           <summary>{{ sourceName(pair.snapshotA) }} ↔ {{ sourceName(pair.snapshotB) }}（{{ pair.report.relationDiffs.length }} 项）</summary>
           <div v-for="(diff, index) in pair.report.relationDiffs" :key="index" class="diff-row">
-            <div class="row tight"><span class="pill pill-err">{{ diff.kind }}</span><span>{{ diff.detail }}</span></div>
-            <div v-if="diff.expressionA || diff.expressionB" class="row mt-sm small">
-              <span v-if="diff.expressionA">{{ sourceName(pair.snapshotA) }}：<code class="mono">{{ diff.expressionA }}</code></span>
-              <span v-if="diff.expressionB">{{ sourceName(pair.snapshotB) }}：<code class="mono">{{ diff.expressionB }}</code></span>
+            <div class="row tight">
+              <span class="pill pill-err">{{ relationDiffKindLabel(diff.kind) }}</span>
+              <span class="relation-diff-detail">{{ diff.detail }}</span>
             </div>
+            <div v-if="diff.expressionA || diff.expressionB" class="relation-diff-compare">
+              <div v-if="diff.expressionA" class="relation-diff-side">
+                <span class="note">{{ sourceName(pair.snapshotA) }}</span>
+                <p class="relation-meaning-inline">{{ relationMeaning(diff.expressionA) }}</p>
+                <p class="relation-expr-supplement">表达式：<code class="mono">{{ diff.expressionA }}</code></p>
+              </div>
+              <div v-if="diff.expressionB" class="relation-diff-side">
+                <span class="note">{{ sourceName(pair.snapshotB) }}</span>
+                <p class="relation-meaning-inline">{{ relationMeaning(diff.expressionB) }}</p>
+                <p class="relation-expr-supplement">表达式：<code class="mono">{{ diff.expressionB }}</code></p>
+              </div>
+            </div>
+            <ul
+              v-if="relationEvidenceSegments(`${diff.expressionA ?? ''} ${diff.expressionB ?? ''}`).length"
+              class="relation-evidence-list"
+            >
+              <li v-for="seg in relationEvidenceSegments(`${diff.expressionA ?? ''} ${diff.expressionB ?? ''}`)" :key="seg.segmentId">
+                <b class="mono">P{{ seg.ordinal }}</b>
+                <span>{{ seg.quote }}</span>
+              </li>
+            </ul>
           </div>
         </details>
       </section>
 
       <section class="card">
-        <div class="card-head"><h2>各份提交的顶层关系子树</h2></div>
-        <p class="note">当前页面按整棵根子树采纳或撤销，尚无结构化关系重标入口。两份结构均不适用时，请登记专家复核事项。</p>
+        <div class="card-head">
+          <h2>各份提交的顶层关系子树</h2>
+          <span class="spacer"></span>
+          <span class="note">按整棵根子树采纳；如均不适用请提请专家复核</span>
+        </div>
         <div v-if="!draft?.submissions.length" class="empty">尚无真实提交。</div>
         <div v-else class="adj-columns">
           <div v-for="submission in draft.submissions" :key="submission.snapshotId" class="adj-card">
@@ -1293,14 +1359,27 @@ onMounted(loadAll)
               <p>快照：<code>{{ submission.snapshotId }}</code></p>
               <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
             </details>
-            <div v-if="submission.expressions.length === 0" class="note">该提交没有关系结构（可合法为空）。</div>
+            <div v-if="submission.expressions.length === 0" class="note">该提交未建立关系结构。</div>
             <div
               v-for="(expression, index) in submission.expressions"
               :key="index"
-              class="adj-line"
-              style="align-items: flex-start"
+              class="adj-line relation-sub-item"
             >
-              <div style="flex: 1"><code class="mono" style="color: var(--ink)">{{ expression }}</code></div>
+              <div class="relation-sub-copy">
+                <div class="row tight">
+                  <span v-if="relationRootKind(expression)" class="rel-badge" :class="`rel-${relationRootKind(expression)}`">
+                    {{ relationKindName(relationRootKind(expression)!) }}
+                  </span>
+                  <span class="relation-meaning-inline">{{ relationMeaning(expression) }}</span>
+                </div>
+                <ul v-if="relationEvidenceSegments(expression).length" class="relation-evidence-list compact">
+                  <li v-for="seg in relationEvidenceSegments(expression)" :key="seg.segmentId">
+                    <b class="mono">P{{ seg.ordinal }}</b>
+                    <span>{{ seg.quote }}</span>
+                  </li>
+                </ul>
+                <p class="relation-expr-supplement">形式化表达式：<code class="mono">{{ expression }}</code></p>
+              </div>
               <button
                 v-if="task.kind === 'DEMO'"
                 type="button"
@@ -1318,21 +1397,33 @@ onMounted(loadAll)
       <section class="card">
         <div class="card-head">
           <h2>当前有效关系裁定</h2>
-          <span class="spacer"></span>
-          <span class="note">按根关系整棵子树采纳，嵌套结构完整保留</span>
         </div>
         <div v-if="effectiveRelationDecisions.length === 0" class="empty">尚未采纳任何关系。</div>
         <div v-else class="table-wrap">
           <table class="tbl">
-            <thead><tr><th>目标结构</th><th>动作</th><th>来源快照</th><th>裁定理由</th><th style="width: 80px">操作</th></tr></thead>
+            <thead><tr><th>关系含义与原文证据</th><th>动作</th><th>来源快照</th><th>裁定理由</th><th style="width: 80px">操作</th></tr></thead>
             <tbody>
               <tr v-for="decision in effectiveRelationDecisions" :key="decision.id">
-                <td class="mono small">
-                  <span data-testid="relation-expression">{{ readableRelationKey(decision.targetKey) }}</span>
-                  <details data-testid="relation-target-details"><summary>结构技术详情</summary><code>{{ decision.targetKey }}</code></details>
+                <td>
+                  <div class="row tight">
+                    <span v-if="relationRootKind(decision.targetKey)" class="rel-badge" :class="`rel-${relationRootKind(decision.targetKey)}`">
+                      {{ relationKindName(relationRootKind(decision.targetKey)!) }}
+                    </span>
+                    <span class="relation-meaning-inline">{{ relationMeaning(decision.targetKey) }}</span>
+                  </div>
+                  <ul v-if="relationEvidenceSegments(decision.targetKey).length" class="relation-evidence-list compact">
+                    <li v-for="seg in relationEvidenceSegments(decision.targetKey)" :key="seg.segmentId">
+                      <b class="mono">P{{ seg.ordinal }}</b>
+                      <span>{{ seg.quote }}</span>
+                    </li>
+                  </ul>
+                  <p class="relation-expr-supplement">
+                    表达式：<code data-testid="relation-expression" class="mono">{{ readableRelationKey(decision.targetKey) }}</code>
+                  </p>
+                  <details data-testid="relation-target-details" class="inline-disclosure"><summary>结构技术详情</summary><code>{{ decision.targetKey }}</code></details>
                 </td>
                 <td><span class="pill pill-formal">{{ actionLabel(decision.action) }}</span></td>
-                <td class="mono small">{{ decision.sourceSnapshotId ? sourceName(decision.sourceSnapshotId) : '裁定者独立重标' }}</td>
+                <td class="small">{{ decision.sourceSnapshotId ? sourceName(decision.sourceSnapshotId) : '裁定者独立重标' }}</td>
                 <td class="small">{{ decision.reason }}</td>
                 <td>
                   <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || (roundEditBlocked && !decision.sourceInvalid)"
@@ -1343,13 +1434,12 @@ onMounted(loadAll)
           </table>
         </div>
 
-        <div class="mt">
-          <h4>裁定草稿中的最终表达式</h4>
-          <div class="expr-panel">
-            <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
-            <div v-if="!draft?.expressions?.length" class="note">当前裁定草稿没有根关系。</div>
+        <details v-if="draft?.expressions?.length" class="ref-box mt">
+          <summary>裁定草稿形式化表达式（{{ draft.expressions.length }} 条）</summary>
+          <div class="expr-panel mt-sm">
+            <code v-for="(expression, index) in draft.expressions" :key="index">{{ expression }}</code>
           </div>
-        </div>
+        </details>
       </section>
     </template>
 
@@ -1359,8 +1449,6 @@ onMounted(loadAll)
         <section class="card">
           <div class="card-head">
             <h2>裁定论证图预览</h2>
-            <span class="spacer"></span>
-            <span class="note">与导出 SVG 同源投影</span>
           </div>
           <GraphCanvas
             :graph="draft?.graph"
@@ -1381,36 +1469,46 @@ onMounted(loadAll)
         <section class="card">
           <div class="card-head">
             <h2>最终确认核验清单</h2>
-            <span class="spacer"></span>
-            <span :class="draft?.graphConfirmed ? 'pill pill-ok' : 'pill pill-demo'">
-              {{ draft?.graphConfirmed ? '图示已复核' : '图示待复核' }}
-            </span>
           </div>
 
-          <ul class="checklist">
-            <li :class="decidedElementCount === segments.length && segments.length > 0 ? 'check-ok' : 'check-warn'">
-              <b>要素覆盖：</b>已裁定 {{ decidedElementCount }} / {{ segments.length }} 个片段
+          <ul class="final-checklist" aria-label="最终确认核验项">
+            <li :class="decidedElementCount === segments.length && segments.length > 0 ? 'is-ok' : 'is-warn'">
+              <span class="fc-mark" aria-hidden="true">{{ decidedElementCount === segments.length && segments.length > 0 ? '✓' : '·' }}</span>
+              <span class="fc-label">要素覆盖</span>
+              <span class="fc-value">已裁定 {{ decidedElementCount }} / {{ segments.length }} 段</span>
             </li>
-            <li :class="unresolved === 0 ? 'check-ok' : 'check-block'">
-              <b>专家复核：</b>{{ unresolved === 0 ? `无待复核事项（已处理 ${resolvedCount} 项）` : `存在 ${unresolved} 项待专家复核，阻断最终确认` }}
+            <li v-if="draft?.comparisonRoundId || openRelationCount > 0" :class="openRelationCount === 0 ? 'is-ok' : 'is-warn'">
+              <span class="fc-mark" aria-hidden="true">{{ openRelationCount === 0 ? '✓' : '!' }}</span>
+              <span class="fc-label">关系处理</span>
+              <span class="fc-value">{{ openRelationCount === 0 ? '全部关系目标已处理' : `尚有 ${openRelationCount} 项关系目标待处理` }}</span>
             </li>
-            <li :class="draft?.graphConfirmed ? 'check-ok' : 'check-warn'">
-              <b>图示复核：</b>{{ draft?.graphConfirmed ? '已确认节点、符号、连线与表达式一致' : '尚未确认复核图示' }}
+            <li :class="draft?.warnings?.length ? 'is-warn' : 'is-ok'">
+              <span class="fc-mark" aria-hidden="true">{{ draft?.warnings?.length ? '!' : '✓' }}</span>
+              <span class="fc-label">结构校验</span>
+              <span class="fc-value">{{ draft?.warnings?.length ? `${draft.warnings.length} 项结构提示` : '通过' }}</span>
+            </li>
+            <li :class="unresolved === 0 ? 'is-ok' : 'is-block'">
+              <span class="fc-mark" aria-hidden="true">{{ unresolved === 0 ? '✓' : '!' }}</span>
+              <span class="fc-label">专家复核</span>
+              <span class="fc-value">{{ unresolved === 0 ? `无待复核（已处理 ${resolvedCount} 项）` : `存在 ${unresolved} 项待专家复核，阻断最终确认` }}</span>
+            </li>
+            <li v-if="task.kind === 'FORMAL' && roundEditBlocked" class="is-block">
+              <span class="fc-mark" aria-hidden="true">!</span>
+              <span class="fc-label">比较轮来源</span>
+              <span class="fc-value">来源失效或轮次已更新，需重建比较轮</span>
+            </li>
+            <li :class="draft?.graphConfirmed ? 'is-ok' : 'is-warn'">
+              <span class="fc-mark" aria-hidden="true">{{ draft?.graphConfirmed ? '✓' : '·' }}</span>
+              <span class="fc-label">图示复核</span>
+              <span class="fc-value">{{ draft?.graphConfirmed ? '已确认复核' : '尚未确认复核图示' }}</span>
             </li>
           </ul>
 
-          <div v-if="draft?.warnings?.length">
+          <div v-if="draft?.warnings?.length" class="mt-sm">
             <div v-for="(warning, index) in draft.warnings" :key="index" class="alert alert-warn">
               <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
               {{ warning.message }}
             </div>
-          </div>
-          <div v-else class="alert alert-ok">最终结构校验通过（结构合法性校验，不替代法律实质判断）。</div>
-
-          <h4>形式化表达式</h4>
-          <div class="expr-panel">
-            <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
-            <div v-if="!draft?.expressions?.length" class="note">没有根关系。</div>
           </div>
 
           <div class="row mt">
@@ -1424,10 +1522,14 @@ onMounted(loadAll)
               最终确认并生成结果
             </button>
           </div>
-          <p class="note mt">
-            最终确认前需处理全部必要关系目标与专家复核事项，并核对图示。正式任务还需当前比较轮的冻结来源均有效。
-            <span v-if="openRelationCount">当前有 {{ openRelationCount }} 项关系目标待处理。</span>
-          </p>
+
+          <details class="final-expr-details mt">
+            <summary>形式化表达式（{{ draft?.expressions?.length ?? 0 }} 条）</summary>
+            <div class="expr-panel mt-sm">
+              <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
+              <div v-if="!draft?.expressions?.length" class="note">当前无根关系。</div>
+            </div>
+          </details>
 
           <div v-if="task.currentFinalId" class="alert alert-info mt">
             当前有效最终结果：<code class="mono">{{ task.currentFinalId }}</code>
@@ -1443,10 +1545,10 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>提请专家复核</h2>
           <span class="spacer"></span>
-          <span class="note">待复核事项存在时，服务端将阻断最终确认</span>
+          <span class="note">待复核项将阻断最终确认</span>
         </div>
         <p v-if="relationReviewTarget" class="note">
-          争议关系 <code>{{ readableRelationKey(relationReviewTarget) }}</code>
+          争议关系：<b>{{ relationMeaning(relationReviewTarget) }}</b>（<code>{{ readableRelationKey(relationReviewTarget) }}</code>）
           <button type="button" class="btn-mini" @click="relationReviewTarget = ''">清除所选关系</button>
         </p>
         <label v-else class="fld">
@@ -1463,7 +1565,7 @@ onMounted(loadAll)
           <textarea v-model="reviewQuestion" rows="2" placeholder="例如：该片段是否应标为争议焦点 IS？"></textarea>
         </label>
         <button type="button" class="btn btn-primary sm" :disabled="busy" @click="createReview">登记待复核事项</button>
-        <p class="note mt">未经真实专家线下确认不得伪造意见；所有意见均需登记确认人说明与客观依据。</p>
+        <p class="note mt">须据实登记线下专家确认意见、确认人与依据。</p>
       </section>
 
       <section class="card">
@@ -1755,6 +1857,182 @@ onMounted(loadAll)
 .adjudication-page :deep(.adj-line) { flex-wrap: wrap; gap: 12px; font-size: 15px; }
 .adjudication-page :deep(.expr-panel code) { font-size: 15px; }
 .adjudication-page :deep(.checklist) { font-size: 15px; line-height: 1.75; }
+.relation-target-item {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.relation-target-item:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+.relation-target-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.relation-meaning {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.relation-meaning-inline {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.55;
+}
+.relation-evidence-list {
+  list-style: none;
+  margin: 12px 0 10px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--line-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.relation-evidence-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  line-height: 1.8;
+  color: var(--ink);
+}
+.relation-evidence-list li b {
+  font-size: 14px;
+  color: var(--accent);
+  flex: none;
+}
+.relation-evidence-list.compact {
+  margin: 8px 0 6px;
+}
+.relation-evidence-list.compact li {
+  font-size: 16px;
+  line-height: 1.7;
+}
+.relation-expr-supplement {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+.relation-expr-supplement code {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.relation-source-actions li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.relation-source-owner {
+  font-weight: 500;
+  color: var(--ink);
+}
+.base-root-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.base-root-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.relation-expr-inline {
+  font-size: 14px;
+  color: var(--ink-3);
+}
+.relation-diff-detail {
+  font-weight: 500;
+  color: var(--ink);
+}
+.relation-diff-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 20px;
+  margin-top: 10px;
+}
+.relation-diff-side {
+  min-width: 0;
+}
+.relation-sub-item {
+  align-items: flex-start;
+}
+.relation-sub-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.final-checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.final-checklist li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.final-checklist li:last-child {
+  border-bottom: 0;
+}
+.fc-mark {
+  width: 18px;
+  flex: none;
+  text-align: center;
+  font-weight: 700;
+  font-size: 15px;
+}
+.fc-label {
+  width: 84px;
+  flex: none;
+  font-weight: 600;
+  color: var(--ink);
+}
+.fc-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-2);
+}
+.final-checklist li.is-ok .fc-mark {
+  color: var(--ok);
+}
+.final-checklist li.is-warn .fc-mark,
+.final-checklist li.is-warn .fc-value {
+  color: var(--warn);
+}
+.final-checklist li.is-block .fc-mark,
+.final-checklist li.is-block .fc-value {
+  color: var(--err);
+  font-weight: 500;
+}
+.final-expr-details {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+}
+.final-expr-details summary {
+  font-size: 14px;
+  font-weight: 500;
+}
 .graph-final-grid { grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); align-items: start; }
 @media (max-width: 1200px) {
   .element-comparison { overflow: visible; }

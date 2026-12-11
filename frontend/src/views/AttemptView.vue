@@ -239,7 +239,7 @@ onMounted(loadAll)
   <div v-else-if="activity && attempt" class="teaching-view attempt-view">
     <PageHeader
       :title="`独立试标 · ${activity.name}`"
-      :subtitle="submitted ? '核对本次提交的分项反馈，并查阅对应指南。' : '根据原文独立判断要素与关系。提交后可查看反馈。'"
+      :subtitle="submitted ? undefined : '独立完成要素与关系标注，提交后查看分项反馈。'"
       :breadcrumbs="[
         { label: '首页', to: '/' },
         { label: '教学活动', to: '/activities' },
@@ -267,26 +267,33 @@ onMounted(loadAll)
       提交结果待确认：服务端可能已完成本次提交。暂时锁定编辑与保存；请点击「确认提交」使用原操作键重试，不会创建另一份提交。
     </div>
 
-    <div v-if="submitted" class="alert alert-ok">
-      <p>已提交。评价仅覆盖本次答案版本的可比项目 <b>{{ score ?? '无可比较项目' }}</b>。
-        已配置的可作答题漏答计错。未配置的题目不计分。</p>
-      <p v-if="attempt.historicalScore" class="note">原版留存成绩 {{ attempt.historicalScore.correct }} / {{ attempt.historicalScore.comparable }}，包含旧版曾计分的不可作答题。</p>
-    </div>
-
     <section v-if="submitted" class="card feedback-report" aria-label="本次试标反馈">
-      <div class="card-head"><h2>分项反馈</h2><span class="pill pill-off">{{ attempt.answerVersion != null ? `本次答案版本 v${attempt.answerVersion}` : '本次提交无绑定答案版本' }}</span><span class="spacer"></span><span v-if="score" class="pill pill-formal">{{ score }} 项一致</span></div>
-      <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，只记录提交状态。</div>
+      <div class="card-head feedback-report-head">
+        <h2>分项反馈</h2>
+        <span class="note">{{ attempt.answerVersion != null ? `本次答案版本 v${attempt.answerVersion}` : '本次提交无绑定答案版本' }}</span>
+        <span class="spacer"></span>
+        <strong class="feedback-score">{{ score ? `${score} 项一致` : '无可比较项目' }}</strong>
+      </div>
+      <p class="note feedback-meta-note">
+        已提交。评价仅覆盖本次答案版本的可比项目，漏答计错、未配置题不计分。
+        <template v-if="attempt.historicalScore">
+          原版留存成绩 {{ attempt.historicalScore.correct }} / {{ attempt.historicalScore.comparable }}（含旧版不可作答题）。
+        </template>
+      </p>
+      <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，仅记录提交状态。</div>
       <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
-        <div class="row"><span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span><h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3></div>
+        <div class="feedback-item-head">
+          <h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3>
+          <span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span>
+        </div>
         <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
         <div v-if="item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED'" class="feedback-comparison">
           <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
-          <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南（未登记具体章节）' }}</router-link></div>
+          <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南' }}</router-link></div>
         </div>
-        <p class="feedback-explanation">{{ item.difference }}</p>
+        <p v-if="item.difference && item.difference !== teachingFeedbackStatus(item)" class="feedback-explanation">{{ item.difference }}</p>
       </article>
-      <p class="note feedback-footnote">反馈按本次提交绑定的版本显示已配置题目。</p>
     </section>
 
     <component :is="submitted ? 'details' : 'div'" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'">
@@ -374,7 +381,6 @@ onMounted(loadAll)
           <p v-if="relationMembers.length" class="note">已选顺序：{{ relationMembers.join(['S', 'A', 'M'].includes(relationKind) ? ' → ' : '、') }}</p>
           <div class="row mt-sm">
             <button type="button" class="btn btn-primary sm" :disabled="busy || submitUncertain || relationMembers.length < 2" @click="addRelation">添加关系</button>
-            <span class="note">支持、反对、匹配需要两个有序参数；组合、同一至少两个成员</span>
           </div>
         </div>
 
@@ -401,7 +407,3 @@ onMounted(loadAll)
 </template>
 
 <style scoped src="../styles/teaching.css"></style>
-
-<style scoped>
-.teaching-view .feedback-unscored { border-left-color: var(--line); }
-</style>

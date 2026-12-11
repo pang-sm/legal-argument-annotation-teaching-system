@@ -82,7 +82,6 @@ onUnmounted(() => observer?.disconnect())
 <template>
   <PageHeader
     title="标注指南"
-    subtitle="新指南启用后，已开始任务仍使用原绑定版本。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '标注指南' }]"
   >
     <template #actions>

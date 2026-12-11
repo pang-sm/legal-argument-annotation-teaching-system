@@ -114,7 +114,7 @@ onMounted(load)
 <template>
   <PageHeader
     title="指南版本"
-    subtitle="启用新版本仅影响后续新建任务，已开始任务继续绑定原版本。"
+    subtitle="启用新版本仅影响新建任务，已有任务保持原版本。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '指南版本' }]"
   >
     <template #actions>
@@ -157,7 +157,6 @@ onMounted(load)
 
     <section v-if="showEditor" class="card">
       <div class="card-head"><h2>高级维护：登记结构化规则</h2></div>
-      <p>登记并启用新版本；校验失败不影响当前版本，已开始任务继续绑定原版本。</p>
       <label class="fld">
         版次编号
         <input v-model="versionCode" />
@@ -171,9 +170,6 @@ onMounted(load)
         <button type="button" class="btn btn-primary sm" :disabled="busy || !versionCode" @click="register">登记并启用</button>
         <button type="button" class="btn btn-ghost sm" @click="showEditor = false">取消</button>
       </div>
-      <p class="note mt">
-        新标签必须进入新指南版本；启用后旧任务仍按原版本解释。不得直接改写已提交快照引用的规则。
-      </p>
     </section>
 
     <section v-if="current" class="card">

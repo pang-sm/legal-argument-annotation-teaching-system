@@ -95,7 +95,6 @@ onMounted(load)
 <template>
   <PageHeader
     title="DEMO 示范学习"
-    subtitle="阅读已审核发布的案例，按四个步骤学习标注方法。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: 'DEMO 示范学习' }]"
   >
     <template #actions>
@@ -149,11 +148,6 @@ onMounted(load)
           <span class="spacer"></span>
           <span class="note">共 {{ segments.length }} 个统一片段</span>
         </div>
-        <div class="rule-inline mb-sm">
-          <p>
-            以句号、分号为第一次切割单位；逗号子句中同性质且无明显支持或反对关系时可合并为一个要素。过渡语与后方第一个要素合并，双引号内容以双引号为单位。
-          </p>
-        </div>
         <div class="text-frame">
           <button
             type="button"
@@ -175,10 +169,6 @@ onMounted(load)
           <span class="spacer"></span>
           <span class="note">15 个互斥叶标签</span>
         </div>
-        <p class="note mb-sm">
-          非命题：IS 争议焦点、AS 态度声明、SS 总结性陈述、JG 判决依据、JD 判决结果、Non-O 其它。
-          命题：SF/GF 事实判断、SM（含 SM-C）个别规范判断、GM 一般规范判断（必须选择具体子类型）。
-        </p>
         <div class="table-wrap">
           <table class="tbl">
             <thead><tr><th style="width: 60px">序号</th><th>原文</th><th style="width: 110px">类型</th><th>归类说明</th></tr></thead>
@@ -207,9 +197,6 @@ onMounted(load)
           <span class="spacer"></span>
           <span class="note">共 {{ relationNodes.length }} 个关系节点</span>
         </div>
-        <p class="note mb-sm">
-          先标注支持关系，再从支持结构中区分组合与匹配，同时处理同一与反对。嵌套结构逐层保留，不得跨层合并。
-        </p>
         <div class="expr-panel">
           <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
           <div v-if="expressions.length === 0" class="note">该示范没有关系结构。</div>
@@ -236,9 +223,6 @@ onMounted(load)
           <span class="spacer"></span>
           <span class="note">点击命题节点可高亮对应图元</span>
         </div>
-        <p class="note mb-sm">
-          图示由服务端 GraphProjector 同源投影：命题为矩形、关系为圆形；“+”节点表示组合或匹配；同一关系以框内“/”表示。
-        </p>
         <GraphCanvas
           :graph="graph"
           :highlight="highlightRelation"

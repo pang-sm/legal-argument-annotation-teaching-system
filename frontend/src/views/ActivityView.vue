@@ -310,7 +310,7 @@ onMounted(loadAll)
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !selectedCandidateValid" @click="addMember">加入活动</button>
           </div>
         </div>
-        <p class="note mt">移除成员只停止后续访问，历史试标记录永久保留。</p>
+        <p v-if="isTeacher" class="note mt">移除成员不影响历史试标记录。</p>
       </section>
     </div>
 
@@ -389,7 +389,6 @@ onMounted(loadAll)
             </table>
           </div>
           <details class="answer-technical"><summary>高级详情：已发布题目原始数据</summary><pre>{{ JSON.stringify(answerKey.items, null, 2) }}</pre></details>
-          <p class="note mt-sm">标准答案仅在服务端用于比对，学生在提交试标前不会收到任何期望值。</p>
         </div>
 
         <div class="mt">
@@ -404,7 +403,7 @@ onMounted(loadAll)
           </div>
 
           <h4 class="mt">平面论证关系题</h4>
-          <p class="note">与学生作答能力一致：仅引用固定片段，不配置嵌套关系。支持、反对、匹配保留参数方向；组合、同一不区分顺序。</p>
+          <p class="note">仅引用固定片段（不支持嵌套）；支持、反对、匹配区分方向。</p>
           <div class="relation-question-builder">
             <label class="fld">关系类型<select v-model="relationKind" aria-label="关系题类型" :disabled="busy" @change="changeRelationKind"><option v-for="(name, kind) in teachingRelationNames" :key="kind" :value="kind">{{ kind }} · {{ name }}关系</option></select></label>
             <label v-for="(_, index) in relationArgs" :key="index" class="fld">{{ ['S', 'A', 'M'].includes(relationKind) ? (index === 0 ? '参数 1 · 起点' : '参数 2 · 目标') : `成员 ${index + 1}` }}<select v-model="relationArgs[index]" :aria-label="`关系题参数 ${index + 1}`" :disabled="busy"><option value="">请选择片段</option><option v-for="segment in activity.segments" :key="segment.key" :value="segment.key" :disabled="relationArgs.includes(segment.key) && relationArgs[index] !== segment.key">{{ segment.key }} · {{ segment.quote }}</option></select></label>
@@ -424,7 +423,7 @@ onMounted(loadAll)
             生成并发布新答案版本
           </button>
           <p class="note mt">
-            已用于比较的答案版本不可原地修改；修改将生成新版本，历史反馈继续绑定原版本。
+            发布将生成新版本，历史反馈仍绑定原版本。
           </p>
         </div>
       </section>
@@ -453,7 +452,6 @@ onMounted(loadAll)
             <span class="note">{{ formatDate(note.created_at) }}</span>
           </div>
         </div>
-        <p class="note mt">教学笔记仅作为校准参考建议，不会直接修改正式任务引用的指南版本。</p>
       </section>
     </template>
 
@@ -463,32 +461,25 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>我的试标状态</h2>
           <span class="spacer"></span>
-          <span v-if="attempt" :class="attempt.submitted ? 'pill pill-ok' : 'pill pill-demo'">
+          <span v-if="attempt" :class="attempt.submitted ? 'chip chip-ok' : 'chip chip-half'">
             {{ attempt.submitted ? '已提交' : '草稿进行中' }}
           </span>
         </div>
         <div v-if="!attempt" class="empty">加载中…</div>
         <template v-else>
-          <dl class="kv">
-            <dt>当前状态</dt>
-            <dd>{{ attempt.submitted ? '已提交（快照已保存）' : '草稿未提交' }}</dd>
-            <template v-if="attempt.submitted">
-              <dt>本次答案版本</dt>
-              <dd>{{ attempt.answerVersion != null ? `v${attempt.answerVersion}` : '提交时无绑定答案版本' }}</dd>
-            </template>
+          <dl v-if="attempt.submitted" class="kv">
+            <dt>本次答案版本</dt>
+            <dd>{{ attempt.answerVersion != null ? `v${attempt.answerVersion}` : '提交时无绑定答案版本' }}</dd>
             <dt>可比项</dt>
-            <dd>{{ attempt.submitted ? attempt.comparable ?? '—' : '—' }}</dd>
+            <dd>{{ attempt.comparable ?? '—' }}</dd>
             <dt>一致项</dt>
-            <dd>{{ attempt.submitted ? attempt.correct ?? '—' : '—' }}</dd>
+            <dd>{{ attempt.correct ?? '—' }}</dd>
           </dl>
           <div class="row mt">
             <router-link class="btn btn-primary sm" :to="`/attempt/${activityId}`">
               {{ attempt.submitted ? '查看我的答案与反馈' : '继续独立试标' }}
             </router-link>
           </div>
-          <p class="note mt">
-            提交前系统不会返回标准答案。未配置题目时仅显示提交状态，不生成虚构分数。
-          </p>
         </template>
       </section>
     </template>

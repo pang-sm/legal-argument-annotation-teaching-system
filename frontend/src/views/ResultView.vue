@@ -412,7 +412,7 @@ onMounted(loadAll)
           <h4 class="mt">形式化表达式</h4>
           <div class="expr-panel">
             <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
-            <div v-if="expressions.length === 0" class="note">无根关系（JSON 输出空 roots）。</div>
+            <div v-if="expressions.length === 0" class="note">当前无根关系。</div>
           </div>
 
           <div v-if="bundle.warnings.length" class="mt">
@@ -484,7 +484,7 @@ onMounted(loadAll)
                 <td>{{ (result.roots ?? []).includes(node.id) ? '是' : '' }}</td>
               </tr>
               <tr v-if="relationNodes.length === 0">
-                <td colspan="3" class="muted">没有关系结构。空关系是合法结果，系统不强迫编造关系。</td>
+                <td colspan="3" class="muted">当前无关系结构。</td>
               </tr>
             </tbody>
           </table>

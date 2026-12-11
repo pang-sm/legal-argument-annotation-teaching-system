@@ -1,6 +1,6 @@
 package com.nju.lawarg.task.application;
 
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.common.ErrorCodes;
 import com.nju.lawarg.common.Hashes;
 
@@ -33,22 +33,21 @@ public class TaskService {
     private final DocumentRepository documents;
     private final GuideService guides;
     private final UserDirectoryPort users;
-    private final com.nju.lawarg.common.port.ReviewProgressPort reviewProgress;
     private final com.nju.lawarg.common.AuditLog auditLog;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
+    private final TaskViewService views;
 
     public TaskService(AuthorizationPolicy auth, TaskRepository tasks, DocumentRepository documents,
                        GuideService guides, UserDirectoryPort users,
-                       com.nju.lawarg.common.port.ReviewProgressPort reviewProgress,
-                       com.nju.lawarg.common.AuditLog auditLog, ReceiptRepository receipts) {
+                       com.nju.lawarg.common.AuditLog auditLog, OperationReceipts receipts, TaskViewService views) {
         this.auth = auth;
         this.tasks = tasks;
         this.documents = documents;
         this.guides = guides;
         this.users = users;
-        this.reviewProgress = reviewProgress;
         this.auditLog = auditLog;
         this.receipts = receipts;
+        this.views = views;
     }
 
     /**
@@ -56,8 +55,8 @@ public class TaskService {
      * 且裁定者不得兼任被比较的标注员；公开答案案例不得建立正式盲标任务。
      */
     @Transactional
-    public AnnotationTask create(String name, UUID scopeId, UUID guideVersionId, String kind,
-                                 List<UUID> annotatorIds, UUID adjudicatorId) {
+    public TaskView create(String name, UUID scopeId, UUID guideVersionId, String kind,
+                           List<UUID> annotatorIds, UUID adjudicatorId, UUID operationId) {
         CurrentUser creator = CurrentUserHolder.require();
         if (!creator.roles().contains("CREATOR")) {
             throw ApiException.forbidden("需要任务创建者角色");
@@ -73,6 +72,17 @@ public class TaskService {
         if (!scope.document().createdBy().equals(creator.userId())) {
             throw ApiException.notFound("理由范围不存在");
         }
+        var key = new OperationReceipts.Key(creator.userId(), "TASK_CREATE",
+                OperationReceipts.CREATION_SCOPE, operationId);
+        var request = new TaskCreation(name.trim(), scopeId, guideVersionId, kind,
+                annotatorIds == null ? List.of() : annotatorIds.stream()
+                        .distinct().sorted(java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())).toList(),
+                adjudicatorId);
+        String requestHash = OperationReceipts.requestHash(request);
+        receipts.lock(key);
+        var replay = receipts.replay(key, requestHash, TaskView.class);
+        if (replay.isPresent()) return replay.get();
+
         // 确认指南版本真实存在；不存在时拒绝，不回退为“当前最新”
         if ("FORMAL".equals(kind)) {
             guides.requireActiveRuleSet(guideVersionId);
@@ -111,7 +121,7 @@ public class TaskService {
 
         UUID taskId = UUID.randomUUID();
         AnnotationTask task = new AnnotationTask(taskId, name.trim(), scopeId, guideVersionId, kind,
-                creator.userId(), null, null, "FORMAL".equals(kind) ? null : "PREPARING", 0,
+                creator.userId(), null, null, null, null, null, "FORMAL".equals(kind) ? null : "PREPARING", 0,
                 Instant.now(), Instant.now());
         tasks.insert(task);
         tasks.insertMember(taskId, creator.userId(), "MANAGER");
@@ -119,13 +129,18 @@ public class TaskService {
             tasks.insertMember(taskId, annotator, "ANNOTATOR");
         }
         tasks.insertMember(taskId, adjudicatorId, "ADJUDICATOR");
-        return task;
+        TaskView response = views.view(taskId);
+        receipts.save(key, requestHash, taskId, "TASK", response);
+        return response;
     }
+
+    private record TaskCreation(String name, UUID scopeId, UUID guideVersionId, String kind,
+                                List<UUID> annotators, UUID adjudicatorId) {}
 
     /** 人员调整：记录前后归属，不删除已有提交与历史来源。 */
     @Transactional
-    public void changeMembers(UUID taskId, List<UUID> annotatorIds, UUID adjudicatorId,
-                              Long expectedRevision, UUID operationId) {
+    public TaskView changeMembers(UUID taskId, List<UUID> annotatorIds, UUID adjudicatorId,
+                                  long expectedRevision, UUID operationId) {
         auth.requireTaskManager(taskId);
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
@@ -136,16 +151,15 @@ public class TaskService {
             throw ApiException.invalid(ErrorCodes.INVALID_MEMBER, "标注员账号不能为空");
         }
         String requestHash = Hashes.sha256(expectedRevision + "|" + adjudicatorId + "|" + wanted.stream().sorted().toList());
-        if (operationId != null) {
-            var previous = receipts.find(actor, "TASK_MEMBERS", taskId, operationId);
-            if (!previous.isEmpty()) {
-                if (!previous.getFirst().requestHash().equals(requestHash)) {
-                    throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "此操作键已用于其他人员变更");
-                }
-                return;
-            }
+        var key = new OperationReceipts.Key(actor, "TASK_MEMBERS", taskId, operationId);
+        var previous = receipts.find(key);
+        if (previous.isPresent()) {
+            var receipt = previous.get();
+            OperationReceipts.requireMatchingHash(receipt.requestHash(), requestHash);
+            return receipt.responseBody() == null ? null
+                    : com.nju.lawarg.common.Json.read(receipt.responseBody(), TaskView.class);
         }
-        if (expectedRevision != null && task.revision() != expectedRevision) {
+        if (task.revision() != expectedRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务成员已更新，请刷新核对", task.revision());
         }
         for (UUID id : wanted) {
@@ -185,15 +199,14 @@ public class TaskService {
         }
         if (replaceAdjudicator) tasks.insertMember(taskId, adjudicatorId, "ADJUDICATOR");
         tasks.bumpRevision(taskId);
-        if (operationId != null) {
-            receipts.insert(actor, "TASK_MEMBERS", taskId, operationId, requestHash, taskId, "TASK");
-        }
+        var response = views.view(taskId);
+        receipts.save(key, requestHash, taskId, "TASK", response);
+        return response;
     }
 
     /** DEMO：准备完成后提交指定审核人人工审核。 */
     @Transactional
     public void submitDemoForReview(UUID taskId) {
-        CurrentUser user = CurrentUserHolder.require();
         auth.requireTaskManager(taskId);
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
@@ -204,30 +217,87 @@ public class TaskService {
             throw ApiException.conflict(ErrorCodes.INVALID_DEMO_STATE, "当前状态不能提交审核");
         }
         tasks.setDemoState(taskId, "IN_REVIEW");
-        tasks.bumpRevision(taskId);
     }
 
-    /** DEMO：由指定审核人（本任务裁定者）确认发布或退回。 */
+    public record DemoPublication(UUID snapshotId, UUID publishedDemoId, String demoState) {}
+
+    @Transactional
+    public DemoPublication publishDemo(UUID taskId, UUID segVersionId, boolean graphConfirmed,
+                                       String note, long preparedRevision, UUID operationId) {
+        AnnotationTask task = lockDemoForReview(taskId);
+        UUID reviewer = CurrentUserHolder.require().userId();
+        var key = new OperationReceipts.Key(reviewer, "DEMO_PUBLISH", taskId, operationId);
+        record PublicationRequest(UUID segmentation, boolean graphConfirmed, String note, long preparedRevision) {}
+        String requestHash = OperationReceipts.requestHash(new PublicationRequest(segVersionId, graphConfirmed,
+                note == null ? null : note.trim(), preparedRevision));
+        var replay = receipts.replay(key, requestHash, DemoPublication.class);
+        if (replay.isPresent()) return replay.get();
+        requireReviewState(task);
+        if (segVersionId == null || !segVersionId.equals(task.activeSegId())) {
+            throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "审核依据的标准切割已更新");
+        }
+        requirePreparedDemo(task);
+        if (preparedRevision != task.demoPreparedRevision()) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "待审核示范已更新", task.demoPreparedRevision());
+        }
+        if (!graphConfirmed) {
+            throw ApiException.unprocessable(ErrorCodes.GRAPH_NOT_CONFIRMED, "发布前须审核并确认示范图示");
+        }
+        DemoPublication result = publishPreparedDemo(task, reviewer, note, operationId);
+        receipts.save(key, requestHash, result.snapshotId(), "ANNOTATION_SNAPSHOT", result);
+        return result;
+    }
+
+    /** 审核退回一直保留原版本。旧客户端的确认由相同发布约束校验。 */
     @Transactional
     public void reviewDemo(UUID taskId, boolean approve, String note) {
-        CurrentUser reviewer = CurrentUserHolder.require();
+        AnnotationTask task = lockDemoForReview(taskId);
+        requireReviewState(task);
+        UUID reviewer = CurrentUserHolder.require().userId();
+        if (approve) {
+            requirePreparedDemo(task);
+            throw new ApiException(org.springframework.http.HttpStatus.PRECONDITION_REQUIRED,
+                    ErrorCodes.MISSING_IF_MATCH, "请使用示范发布接口提交待审核版本");
+        }
+        if (note == null || note.isBlank()) {
+            throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "请输入退回审核理由");
+        }
+        tasks.setDemoState(taskId, "REJECTED");
+        auditLog.record(reviewer, "DEMO_REJECTED", "ANNOTATION_TASK", taskId, null,
+                java.util.Map.of("note", note.trim()));
+    }
+
+    private AnnotationTask lockDemoForReview(UUID taskId) {
         auth.requireTaskAdjudicator(taskId);
         AnnotationTask task = tasks.lock(taskId)
                 .orElseThrow(() -> ApiException.notFound("任务不存在"));
+        auth.requireTaskAdjudicator(taskId);
         if (!task.demo()) {
-            throw ApiException.unprocessable(ErrorCodes.NOT_DEMO_TASK, "只有 DEMO 示范任务需要发布审核");
+            throw ApiException.conflict(ErrorCodes.NOT_DEMO_TASK, "只有 DEMO 示范任务需要发布审核");
         }
+        return task;
+    }
+
+    private static void requireReviewState(AnnotationTask task) {
         if (!"IN_REVIEW".equals(task.demoState())) {
             throw ApiException.conflict(ErrorCodes.INVALID_DEMO_STATE, "任务不在待审核状态");
         }
-        if (approve && !reviewProgress.finalExists(taskId)) {
+    }
+
+    private void requirePreparedDemo(AnnotationTask task) {
+        if (task.demoPreparedId() == null || !tasks.validDemoPreparation(task.demoPreparedId())) {
             throw ApiException.conflict(ErrorCodes.NO_FINAL_RESULT, "发布前必须存在已确认的最终示范结果");
         }
-        tasks.setDemoState(taskId, approve ? "PUBLISHED" : "REJECTED");
-        tasks.bumpRevision(taskId);
-        auditLog.record(reviewer.userId(), approve ? "DEMO_PUBLISHED" : "DEMO_REJECTED",
-                "ANNOTATION_TASK", taskId, null,
-                java.util.Map.of("note", note == null ? "" : note));
+    }
+
+    private DemoPublication publishPreparedDemo(AnnotationTask task, UUID reviewer, String note, UUID operationId) {
+        if (note == null || note.isBlank()) {
+            throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "请输入示范审核说明");
+        }
+        tasks.publishDemo(task, reviewer, note.trim());
+        auditLog.record(reviewer, "DEMO_PUBLISHED", "ANNOTATION_TASK", task.id(), operationId,
+                java.util.Map.of("note", note.trim(), "snapshotId", task.demoPreparedId().toString()));
+        return new DemoPublication(task.demoPreparedId(), task.demoPreparedId(), "PUBLISHED");
     }
 
     private void requireUserWithRole(UUID userId, String role, String label) {

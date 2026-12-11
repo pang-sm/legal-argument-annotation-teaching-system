@@ -4,6 +4,7 @@ import com.nju.lawarg.common.ErrorCodes;
 
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.identity.domain.UserAccount;
 import com.nju.lawarg.identity.infrastructure.AccountRepository;
 import com.nju.lawarg.identity.infrastructure.RoleGrantRepository;
@@ -13,11 +14,14 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -34,40 +38,67 @@ public class IdentityService {
     private final SessionRepository sessions;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
     private final Duration sessionTtl;
+    private final OperationReceipts receipts;
+    private final CredentialReceiptHash credentialHash;
 
     public IdentityService(AccountRepository accounts,
                            RoleGrantRepository grants,
-                           SessionRepository sessions,
+                           SessionRepository sessions, OperationReceipts receipts,
+                           CredentialReceiptHash credentialHash,
                            @Value("${lawarg.session.ttl:PT8H}") Duration sessionTtl) {
         this.accounts = accounts;
         this.grants = grants;
         this.sessions = sessions;
         this.sessionTtl = sessionTtl;
+        this.receipts = receipts;
+        this.credentialHash = credentialHash;
+    }
+
+    public record RegistrationResult(UUID userId, String loginName, String displayName, List<String> roles) {
+    }
+
+    record NewAccount(String loginName, String displayName, String password) {
+        static NewAccount of(String loginName, String displayName, String password) {
+            String name = normalizeLoginName(loginName);
+            if (name.length() < 3 || name.length() > 64 || name.indexOf(0) >= 0) {
+                throw ApiException.invalid(ErrorCodes.INVALID_LOGIN_NAME, "账号长度需为 3～64 个字符");
+            }
+            String display = displayName == null ? "" : displayName.trim();
+            if (display.isBlank() || display.length() > 100 || display.indexOf(0) >= 0) {
+                throw ApiException.invalid(ErrorCodes.INVALID_DISPLAY_NAME, "显示名称不能为空且不超过 100 字");
+            }
+            validatePassword(password);
+            return new NewAccount(name, display, password);
+        }
+
+        UserAccount encodedBy(BCryptPasswordEncoder encoder) {
+            Instant now = Instant.now();
+            return new UserAccount(UUID.randomUUID(), loginName, displayName, encoder.encode(password),
+                    "ACTIVE", 0, now, now);
+        }
     }
 
     /** 注册只创建普通账号，不默认授予任何业务角色。 */
     @Transactional
-    public UserAccount register(String loginName, String displayName, String password) {
-        String name = normalizeLoginName(loginName);
-        if (name.length() < 3 || name.length() > 64) {
-            throw ApiException.invalid(ErrorCodes.INVALID_LOGIN_NAME, "账号长度需为 3～64 个字符");
-        }
-        if (displayName == null || displayName.isBlank() || displayName.trim().length() > 100) {
-            throw ApiException.invalid(ErrorCodes.INVALID_DISPLAY_NAME, "显示名称不能为空且不超过 100 字");
-        }
-        validatePassword(password);
-        if (accounts.loginNameExists(name)) {
-            throw ApiException.conflict(ErrorCodes.LOGIN_NAME_TAKEN, "该账号已存在");
-        }
-        UserAccount account = new UserAccount(UUID.randomUUID(), name, displayName.trim(),
-                encoder.encode(password), "ACTIVE", 0, Instant.now(), Instant.now());
-        accounts.insert(account);
-        return account;
+    public RegistrationResult register(String loginName, String displayName, String password, UUID operationId) {
+        NewAccount input = NewAccount.of(loginName, displayName, password);
+        String hash = credentialHash.forRequest(operationId, "register", input);
+        receipts.lock("anonymous-register:" + operationId);
+        return accounts.registrationReplay(operationId, hash, RegistrationResult.class).orElseGet(() -> {
+            UserAccount account = input.encodedBy(encoder);
+            if (!accounts.insertIfAvailable(account)) {
+                throw ApiException.conflict(ErrorCodes.LOGIN_NAME_TAKEN, "该账号已存在");
+            }
+            RegistrationResult result = new RegistrationResult(account.id(), account.loginName(),
+                    account.displayName(), List.of());
+            accounts.saveRegistration(operationId, hash, account.id(), result);
+            return result;
+        });
     }
 
     @Transactional
     public LoginResult login(String loginName, String password) {
-        UserAccount account = accounts.findByLoginName(normalizeLoginName(loginName))
+        UserAccount account = accounts.lockLoginForShare(normalizeLoginName(loginName))
                 .orElseThrow(() -> ApiException.unauthorized("账号或口令不正确"));
         if (!encoder.matches(password == null ? "" : password, account.passwordHash())) {
             throw ApiException.unauthorized("账号或口令不正确");
@@ -119,13 +150,13 @@ public class IdentityService {
         if (password == null || password.length() < 8) {
             throw ApiException.invalid(ErrorCodes.WEAK_PASSWORD, "口令至少 8 位");
         }
-        if (password.length() > 128) {
-            throw ApiException.invalid(ErrorCodes.WEAK_PASSWORD, "口令不超过 128 位");
+        if (password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw ApiException.invalid(ErrorCodes.WEAK_PASSWORD, "口令最长为 72 个 UTF-8 字节");
         }
     }
 
     private static String normalizeLoginName(String loginName) {
-        return loginName == null ? "" : loginName.trim().toLowerCase();
+        return loginName == null ? "" : loginName.trim().toLowerCase(Locale.ROOT);
     }
 
     private static String newToken() {

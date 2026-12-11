@@ -26,8 +26,7 @@ def adjudicate(page, actors, guide, create_task):
         spans = [{'startCp': a, 'endCp': b} for a, b in zip(bounds, bounds[1:])]
         own = path + '/segmentation-proposals/me'
         saved = actor.request('PUT', own, {'spans': spans}, actor.get(own)['revision'])[0]
-        actor.post(path + '/segmentation-proposals/submit', {'operationId': str(uuid4())},
-                   revision=saved['revision'])
+        actor.post(own + '/submit', revision=saved['revision'], operation=uuid4())
         proposal_ids.append(saved['segVersionId'])
     page.goto(path + '/adjudication')
     panel = page.get_by_test_id('boundary-comparison')
@@ -87,10 +86,31 @@ def teaching(browser, base, teacher, actors, existing_activity_id):
         'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,), operation=uuid4())
     activity_id = activity['id']
     path = '/activities/' + activity_id
+    teacher.goto(path)
+    trained = teacher.get_by_label('选择学员账号')
+    expect(trained.locator('option', has_text='培训标注员').first).to_be_attached()
+    annotator_id = actors['annotator_b'].user_id
+    trained.select_option(annotator_id)
+    with teacher.expect_response(lambda r: r.url.endswith('/members') and r.request.method == 'PATCH') as added:
+        teacher.get_by_role('button', name='加入活动').click()
+    assert added.value.ok, added.value.text()
+    assert any(member['userId'] == annotator_id and member['eligibility'] == 'TRAINED_ANNOTATOR'
+               for member in added.value.json()['members'])
+    trainee = page_for(browser, base, actors['annotator_b'])
+    trainee.goto(path)
+    expect(trainee.get_by_role('link', name='进入独立试标')).to_be_visible()
+    trainee.goto('/attempt/' + activity_id)
+    trainee_save = trainee.get_by_role('button', name='保存草稿')
+    expect(trainee_save).to_be_visible()
+    with trainee.expect_response(lambda r: r.url.endswith('/attempts/me') and r.request.method == 'PUT') as saved:
+        trainee_save.click()
+    assert saved.value.ok, saved.value.text()
+    trainee.context.close()
+
     def publish(label):
         teacher.goto(path)
         teacher.get_by_label('S1 标准要素类型').select_option(label)
-        with teacher.expect_response(lambda r: r.url.endswith('/publish') and r.request.method == 'POST') as sent:
+        with teacher.expect_response(lambda r: (r.url.endswith('/answer-keys') or r.url.endswith('/publish')) and r.request.method == 'POST') as sent:
             teacher.get_by_role('button', name='生成并发布新答案版本').click()
         assert sent.value.ok
 
@@ -138,53 +158,151 @@ def archive(page, actor, result):
     decision_ids = {d['id'] for d in snapshot['provenance']['decisions']}
     assert set(result['decisionIds']).issubset(decision_ids)
     segment = snapshot['elements'][0]['segmentId']
+    draft = actor.get(path + '/adjudication-draft')
     actor.post(path + '/decisions', {'targetKind': 'ELEMENT', 'targetKey': segment, 'action': 'RELABEL',
                                      'newValue': {'labelCode': 'SM'}, 'reason': 'Browser archive fixture',
-                                     'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']})
+                                     'segVersionId': draft['segVersionId'],
+                                     'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']},
+               revision=draft['revision'], operation=uuid4())
     page.reload()
     expect(export).to_be_disabled()
     expect(page.get_by_role('button', name='导出 SVG')).to_be_disabled()
     expect(page.get_by_role('button', name='最终版 历史失效', exact=False)).to_be_visible()
-    actor.post(path + '/exports', {'snapshotId': sid, 'format': 'JSON', 'operationId': str(uuid4())},
-               expected=(409,))
+    actor.post(path + '/exports', {'snapshotId': sid, 'format': 'JSON'},
+               expected=(409,), operation=uuid4())
     draft = actor.get(path + '/adjudication-draft')
     actor.post(path + '/graph-confirmation', {'reason': 'Reviewed revised synthetic graph',
-               'expectedRevision': draft['revision'], 'expectedSegVersionId': draft['segVersionId']})
+               'expectedSegVersionId': draft['segVersionId'],
+               'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']},
+               revision=draft['revision'], operation=uuid4())
     revised = actor.get(path + '/adjudication-draft')
-    replacement = actor.post(path + '/finalizations', {'draftRevision': revised['revision'],
-                             'graphConfirmed': True, 'operationId': str(uuid4())})['finalSnapshotId']
+    replacement = actor.post(path + '/finalizations', {'segVersionId': revised['segVersionId'], 'graphConfirmed': True,
+                              'expectedComparisonRoundId': snapshot['provenance']['comparisonRound']['id']},
+                             revision=revised['revision'], operation=uuid4())['finalSnapshotId']
     assert actor.get(path + '/results/' + sid)['result']['validity']['replacementSnapshotId'] == replacement
     page.reload()
     page.get_by_role('button', name='查阅替代版本').click()
     expect(export).to_be_enabled()
 
 
+def manage_roles(browser, base, actors):
+    context = browser.new_context(base_url=base)
+    applicant = context.new_page()
+    applicant.goto('/login')
+    login = 'browser_' + uuid4().hex[:10]
+    display = '合成申请 ' + login
+    applicant.get_by_role('button', name='注册普通账号').click()
+    applicant.get_by_label('账号', exact=True).fill(login)
+    applicant.get_by_label('显示名称').fill(display)
+    applicant.get_by_label('口令', exact=True).fill(uuid4().hex)
+    with applicant.expect_response(lambda r: r.url.endswith('/auth/register')) as registered:
+        applicant.get_by_role('button', name='创建普通账号').click()
+    assert registered.value.ok, registered.value.text()
+    applicant.get_by_role('button', name='登录系统').click()
+    applicant.get_by_label('申请角色').select_option('STUDENT')
+    applicant.get_by_label('申请理由').fill('合成课程验收')
+    with applicant.expect_response(lambda r: r.url.endswith('/role-applications') and r.request.method == 'POST') as submitted:
+        applicant.get_by_role('button', name='提交申请').click()
+    assert submitted.value.ok, submitted.value.text()
+
+    admin = page_for(browser, base, actors['admin'])
+    admin.goto('/admin/users')
+    pending = admin.get_by_role('row').filter(has_text=display)
+    with admin.expect_response(lambda r: r.url.endswith('/decision')) as decided:
+        pending.get_by_role('button', name='批准', exact=True).click()
+    assert decided.value.ok, decided.value.text()
+    admin.get_by_label('申请状态').select_option('APPROVED')
+    expect(admin.get_by_role('heading', name='角色审批历史')).to_be_visible()
+    expect(admin.get_by_role('row').filter(has_text=display).filter(has_text='合成课程验收')).to_be_visible()
+    admin.get_by_label('账号或姓名').fill(login)
+    admin.get_by_role('button', name='查询', exact=True).click()
+    account = admin.get_by_role('row').filter(has_text=login).filter(has=admin.get_by_role('button', name='配置角色'))
+    account.get_by_role('button', name='配置角色').click()
+    account.get_by_role('checkbox', name='标注员', exact=True).check()
+    with admin.expect_response(lambda r: r.url.endswith('/roles') and r.request.method == 'PATCH') as configured:
+        account.get_by_role('button', name='保存角色变更').click()
+    assert configured.value.ok, configured.value.text()
+
+    profile = applicant.request.get('/api/v1/auth/me')
+    assert sorted(profile.json()['roles']) == ['ANNOTATOR', 'STUDENT']
+    with applicant.expect_response(lambda r: r.url.endswith('/auth/logout')) as logged_out:
+        applicant.get_by_role('button', name='退出登录').click()
+    assert logged_out.value.ok and applicant.request.get('/api/v1/auth/me').status == 401
+    expect(admin.get_by_role('row').filter(has_text=display).filter(has_text='合成课程验收')).to_be_visible()
+    context.close()
+    admin.context.close()
+
+
 def activate_guide(browser, base, actors, task, original_id):
     admin = page_for(browser, base, actors['admin'])
     admin.goto('/admin/guides')
-    admin.get_by_role('button', name='基于当前版本登记新版本').click()
+    admin.get_by_role('button', name='导入指南源文件').click()
     code = 'browser-' + uuid4().hex[:12]
+    admin.locator('input[type=file]').set_input_files({
+        'name': 'synthetic-guide.txt', 'mimeType': 'text/plain',
+        'buffer': f'合成验收指南 {code}\n范围、切割、要素类型、关系、图示、裁定及教学，仅供测试。'.encode()
+    })
+    with admin.expect_response(lambda r: r.url.endswith('/guides/import-preview') and r.request.method == 'POST') as preview:
+        admin.get_by_role('button', name='预览原文').click()
+    assert preview.value.ok
     admin.get_by_label('版次编号').fill(code)
-    with admin.expect_response(lambda r: r.url.endswith('/activate') and r.request.method == 'POST') as activation:
-        admin.get_by_role('button', name='登记并启用').click()
-    assert activation.value.ok
+    admin.get_by_role('checkbox', name='我已对照源文件核对版次、章节、标签和关系规则').check()
+    with admin.expect_response(lambda r: r.url.endswith('/guides') and r.request.method == 'POST') as registration:
+        admin.get_by_role('button', name='登记草稿').click()
+    assert registration.value.status == 201, registration.value.text()
     row = admin.get_by_role('row').filter(has_text=code)
+    with admin.expect_response(lambda r: r.url.endswith('/activate') and r.request.method == 'POST') as activation:
+        row.get_by_role('button', name='启用', exact=True).click()
+    assert activation.value.ok
+    admin.get_by_label('状态').select_option('ACTIVE')
     expect(row).to_contain_text('当前生效')
-    versions = actors['admin'].get('/guides')
+    versions = actors['admin'].get('/guides')['items']
     assert [v['versionCode'] for v in versions if v['state'] == 'ACTIVE'] == [code]
     assert actors['creator'].get('/tasks/' + task['id'])['guideVersionId'] == original_id
     assert len(actors['creator'].get('/guides/' + original_id)['labels']) == 15
 
 
-def verify(base, actors, state, create_task, finish):
+def capture_viewports(browser, base, actors, state, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    targets = {
+        'admin': ('admin', '/admin/users'),
+        'creator': ('creator', '/documents'),
+        'annotator': ('annotator_a', '/tasks/' + state['formal']['taskId'] + '/workbench'),
+        'adjudicator': ('adjudicator', '/tasks/' + state['formal']['taskId'] + '/adjudication'),
+        'teacher': ('adjudicator', '/activities/' + state['activityId']),
+        'student': ('student_a', '/attempt/' + state['activityId']),
+    }
+    for width, height in ((1920, 1080), (1440, 900), (1366, 768), (1024, 768), (390, 844)):
+        for name, (actor, path) in targets.items():
+            page = page_for(browser, base, actors[actor])
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.set_viewport_size({'width': width, 'height': height})
+            page.goto(path)
+            expect(page.locator('h1')).to_be_visible()
+            assert '/login' not in page.url, page.url
+            page.wait_for_load_state('networkidle')
+            assert not errors, (name, errors)
+            assert page.locator('html').evaluate('(e) => e.scrollWidth <= e.clientWidth + 1'), (name, width)
+            page.screenshot(path=str(directory / f'{name}-{width}x{height}.png'))
+            page.context.close()
+
+
+def verify(base, actors, state, create_task, finish, screenshot_dir=None):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=os.environ.get('LAWARG_BROWSER_CHANNEL'))
         try:
             teacher = page_for(browser, base, actors['adjudicator'])
-            task = adjudicate(teacher, actors, state['guideId'], create_task)
+            guide = actors['creator'].get('/guides/active')
+            active_id = guide.get('id') or guide['versionId']
+            task = adjudicate(teacher, actors, active_id, create_task)
             teaching(browser, base, teacher, actors, state['activityId'])
             draft = actors['annotator_a'].get('/tasks/' + task['id'] + '/drafts/me')
             archive(teacher, actors['adjudicator'], finish(actors, task, draft))
-            activate_guide(browser, base, actors, task, state['guideId'])
+            manage_roles(browser, base, actors)
+            state['browserManagement'] = 'Registration, role application, approval, role assignment, logout and retained application'
+            activate_guide(browser, base, actors, task, active_id)
+            if screenshot_dir:
+                capture_viewports(browser, base, actors, state, screenshot_dir)
         finally:
             browser.close()

@@ -17,6 +17,8 @@ public record TaskContext(
         UUID createdBy,
         UUID activeSegId,
         UUID currentFinalId,
+        UUID demoPreparedId,
+        UUID publishedDemoId,
         String documentType,
         String documentTitle,
         boolean answerPublic,

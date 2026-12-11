@@ -4,7 +4,9 @@ import com.nju.lawarg.common.ErrorCodes;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nju.lawarg.common.ApiException;
-import com.nju.lawarg.common.IdempotencyKey;
+import com.nju.lawarg.common.OperationReceipts;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.export.application.ExportFailureRecorder;
 import com.nju.lawarg.export.application.ExportService;
 import org.springframework.http.ResponseEntity;
@@ -14,9 +16,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -77,9 +79,10 @@ public class ResultController {
         if (request.snapshotId() == null) {
             throw ApiException.invalid(ErrorCodes.MISSING_SNAPSHOT, "必须指定要导出的快照");
         }
+        UUID operationId = OperationReceipts.requireOperation(operationKey);
+        if (request.operationId() != null) throw ApiException.badRequest("导出操作键须通过请求头传递");
         try {
-            return ResponseEntity.status(201).body(exports.export(taskId, request.snapshotId(),
-                    request.format(), operationKey == null ? request.operationId() : IdempotencyKey.resolve(operationKey, request.operationId())));
+            return ResponseEntity.status(201).body(exports.export(taskId, request.snapshotId(), request.format(), operationId));
         } catch (ApiException e) {
             failureRecorder.record(taskId, request.snapshotId(), request.format(), e);
             throw e;
@@ -87,7 +90,10 @@ public class ResultController {
     }
 
     @GetMapping("/exports")
-    public List<ExportService.ExportRecordView> records(@PathVariable UUID taskId) {
-        return exports.records(taskId);
+    public PageView<ExportService.ExportRecordView> records(@PathVariable UUID taskId,
+            @RequestParam(required = false) UUID snapshotId, @RequestParam(required = false) String format,
+            @RequestParam(required = false) String state, @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return exports.records(taskId, snapshotId, format, state, new PageRequest(page, pageSize));
     }
 }

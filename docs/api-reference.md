@@ -5,9 +5,9 @@
 | 接口（前缀 `/api/v1`） | 权限、版本与结果 |
 | --- | --- |
 | `GET /tasks/{id}/comparison-rounds` | 指定裁定者读取候选、当前轮、历史轮和源状态，响应包含 `taskRevision`。候选投影禁止缓存，以反映独立新提交。 |
-| `POST /tasks/{id}/comparison-rounds` | 指定裁定者以 `If-Match`、`Idempotency-Key` 和明确确认的 `snapshotIds` 冻结。版本过期 412。集合含不合格来源或不足两名作者时拒绝。相同键与载荷回放原轮。 |
+| `POST /tasks/{id}/comparison-rounds` | 指定裁定者以 `If-Match`、`Idempotency-Key` 和明确确认的 `snapshotIds` 冻结。版本过期 412。集合含不合格来源或不足两名作者时拒绝。相同键与载荷回放原轮及原任务 ETag。正文版本与操作键字段返回 400。 |
 | `POST /tasks/{id}/comparisons` | FORMAL 默认读取当前冻结轮。显式传快照列表用于只读核对。写入裁定仍受当前轮限制。DEMO 保留单人准备。 |
-| `POST /tasks/{id}/snapshots/{snapshotId}/withdrawal` | 有资格的本人撤回个人作品，或指定裁定者明确判定来源失效。`reason` 必填。成功 204，相关最终版进入历史并停止新导出、下载失效来源的文件。 |
+| `POST /tasks/{id}/snapshots/{snapshotId}/withdrawal` | 有资格的本人撤回个人作品，或指定裁定者明确判定来源失效。`reason` 必填。发送任务 `If-Match` 与 `Idempotency-Key`。成功 204 及新任务 ETag，同键同请求回放，相关最终版进入历史并停止新导出、下载失效来源的文件。 |
 | `POST /tasks/{id}/decisions` | 正式决定绑定当前比较轮和草稿依据。关系 `EXCLUDE` 要求规范目标键、来源快照、根节点和理由。`KEEP_CURRENT` 要求轮次登记的基准最终版及同上下文根。图示与最终确认校验必要关系目标及待复核事项。 |
 | `GET /tasks/{id}/segmentation-migration-advice?oldSegVersionId=&newSegVersionId=` | 按任务处理权限读两个统一版的区间建议。返回重叠码点、双向覆盖率、IoU、多对多标志和无匹配；需要跨文本对齐时返回 `NEEDS_ALIGNMENT`。 |
 | `POST /admin/metric-definitions/{id}/confirm` | 管理员登记已取得的书面依据 `approvalEvidence`、批准人 `approvedBy` 和日期 `approvedOn`。历史无依据的确认状态不能用于新正式统一。 |
@@ -16,17 +16,34 @@
 | `POST /activities`、`GET /activities/{id}/answer-keys` | 新活动必须引用已发布 DEMO 的 `demoSnapshotId`，并携带 `Idempotency-Key`。服务器根据发布版固定任务、切割、范围与指南。兼容读取已创建的活动。 |
 | `POST /tasks/{id}/exports` | 当前有效快照才生成新文件。JSON 及带图的 SVG 绑定比较轮；包含私人来源的版本按裁定权限下载。标准幂等键可回放导出回执。 |
 
-在支持对应 HTTP 条件头的接口中，缺少 `If-Match` 返回 428，头部版本失配返回 412，依据失效或同键请求内容改变返回 409。显式支持旧 JSON 修订字段的接口继续识别旧客户端，旧载荷的冲突响应保持兼容。新写入应以服务端返回的资源版本作为依据。
+课程交付按设计 v2 §6 对应 API 编号核对，差异和实际测试见[设计符合性报告](final-design-compliance-report.md)。下方旧路径供查阅既有客户端，写入时以课程交付契约为准。
 
-前缀 `/api/v1`，UTF-8 JSON，同源 Cookie 会话。写请求需要 `X-XSRF-TOKEN`（登录与注册除外）。
+前缀 `/api/v1`，UTF-8 JSON，同源 Cookie 会话。写请求携带 `X-XSRF-TOKEN`，登录和注册除外。
 
-## 约定
+## 条件、回执与分页
 
-- `GET` 成功 200；新建 201；无响应体 204。
-- `400` 字段/格式错误（含 `MISSING_IF_MATCH`、`INVALID_IF_MATCH`）；`401` 未认证；`403` 无权限或 CSRF 失败；`404` 不存在或受限隐藏；`409` 状态/版本冲突；`415` 不支持的格式；`422` 业务结构非法。
-- 错误体：`{code, message, requestId, details[], latestRevision?}`。
-- 草稿/切割提案 `GET` 返回 `ETag`；`PUT` 必须带 `If-Match: "<revision>"`。
-- 提交类接口必须携带 `operationId`（UUID），同键同载荷返回原结果，同键不同载荷 409。
+- 已有资源的受保护操作带 `If-Match: "<revision>"`。首次保存切割、标注、试标草稿用 `If-None-Match: *`。
+- 创建、提交、确认等幂等操作带 `Idempotency-Key` UUID。相同键与业务请求回放原结果，改变请求内容或条件版本使用新键。
+- 428 缺少必需条件，412 版本过期，409 状态、依据或重放冲突，415 不支持的格式，422 业务输入错误。错误体含 `code`、`message`、`requestId`，适用时包含 `details` 和 `latestRevision`。
+- 已迁移的列表默认 `page=1&pageSize=20`，最大 100 行，返回 `items`、`page`、`pageSize`、`total`。筛选作用于当前身份可见范围。
+
+| 课程交付入口 | 操作与主要约束 |
+| --- | --- |
+| `POST /auth/register` | 匿名创建键，独立回执，不保存口令原文。 |
+| `POST /role-applications`、`POST /role-applications/{id}/decision` | 创建回执；审批使用申请 ETag 和操作键。 |
+| `GET /users`、`GET /role-applications`、`GET /guides` | 授权分页。分配人员身份仅返回授权分配用途的摘要。 |
+| `POST /guides/import-preview`、`POST /guides`、`POST /guides/{id}/activate` | 预览提交多部分 `file`，登记提交原 `file` 和 JSON `data`，人工核对后登记草稿，按草稿 ETag 启用；登记和启用均带操作键。 |
+| `POST /documents/import` | 分段上传或粘贴正文；上传字节进入请求摘要；导入响应带修订 ETag。 |
+| `GET /documents`、`GET /documents/{id}/revisions`、`GET /documents/{id}/scopes` | 文书、修订目录及确认范围分页。授权成员读取元数据，全文修订只供文书所有者操作。 |
+| `POST /documents/{id}/revisions`、`POST /documents/{id}/scopes` | 追加版次或确认当期范围，含操作键与修订 ETag。新版可同时登记实际脱敏范围及说明。 |
+| `POST /tasks`、`GET /tasks`、`PATCH /tasks/{id}/members` | 任务创建回执；按 `kind` 与 `stage` 分页；成员变更回放原任务视图及 ETag。 |
+| `POST /tasks/{id}/segmentation-proposals/me/submit` | 本人草稿 ETag 与操作键。旧提交路径使用同样条件。 |
+| `POST /tasks/{id}/segmentation-proposals/{proposalId}/feedback`、`POST /tasks/{id}/segmentation-proposals/me/revisions` | 指定裁定者退修和原作者创建新副本，原提交保留。 |
+| `GET /tasks/{id}/segmentation-proposals`、`GET /tasks/{id}/unified-segmentations`、`GET /tasks/{id}/review-issues` | 任务归属裁剪、历史查询和分页。 |
+| `POST /tasks/{id}/demo-publications` | 审核人核对图示及切割，用准备草稿 ETag 与操作键发布示范版。 |
+| `POST /activities/{id}/attempts/me/restart`、`GET /training-snapshots/{id}` | 重试创建独立工作副本，历史快照保持原答案版本。 |
+| `GET /activities/{id}/notes/{issueId}/versions`、`POST /activities/{id}/notes/{issueId}/versions` | 教师查阅同一事项历史，按当前修订追加新记录。 |
+| `POST /tasks/{id}/exports`、`GET /tasks/{id}/exports` | 创建使用操作键，列表按快照、格式或状态分页。JSON 和 SVG 元数据包含文书脱敏记录。 |
 
 ## 账号与权限
 
@@ -45,7 +62,7 @@
 | PATCH | `/admin/users/{id}/status` | 停用/启用（撤销会话） |
 | POST | `/admin/users/{id}/password-reset` | 重置口令（撤销会话） |
 | PATCH | `/admin/users/{id}/roles` | 授予/撤销角色 |
-| GET | `/directory/users?role=ANNOTATOR` | 人员选择目录（创建者/教师/管理员/裁定者） |
+| GET | `/directory/users?role=ANNOTATOR` | 任务创建者可查标注员与裁定者，教师可查学生与标注员。教师在活动中加入标注员即授予该活动的培训资格。 |
 
 ## 指南
 
@@ -108,7 +125,7 @@
 | GET | `/tasks/{id}/adjudication-draft` | 裁定草稿、决定、提交列、图示 |
 | POST | `/tasks/{id}/decisions` | 采纳、要素重标、撤销、关系明确不采纳、保留基准结构 |
 | POST | `/decisions/{id}/revoke` | 撤销某决定（追加记录） |
-| POST | `/tasks/{id}/graph-confirmation` | 确认图示复核 |
+| POST | `/tasks/{id}/graph-confirmation` | 指定裁定者确认图示复核。发送草稿 `If-Match` 与 `Idempotency-Key`，正文为 `reason`、审阅时的 `expectedSegVersionId` 及适用的 `expectedComparisonRoundId`。同键同请求回放原草稿与 ETag。 |
 | POST | `/tasks/{id}/review-issues` | 登记待复核事项 |
 | GET | `/tasks/{id}/review-issues` | 仅指定裁定者。`segVersionId` 绑定切割，`historical` 标记只读旧记录 |
 | POST | `/review-issues/{id}/opinion` | 登记真实复核意见。旧切割或历史无切割依据的记录返回 409 |
@@ -120,17 +137,19 @@
 | --- | --- | --- |
 | POST | `/activities` | 发送名称、发布版 `demoSnapshotId`、成员及 `Idempotency-Key`。客户端提供的切割等附加字段须与发布版一致。 |
 | GET | `/activities` | 本人相关活动 |
-| GET | `/activities/{id}` | 活动详情 |
-| PATCH | `/activities/{id}/members` | 成员增删 |
-| POST | `/activities/{id}/answer-keys` | 创建答案版本 |
-| POST | `/activities/{id}/answer-keys/{keyId}/publish` | 发布答案版本 |
+| GET | `/activities/{id}` | 授权活动详情及活动 ETag。归档后，授权用户可继续访问历史作答、答案和反馈。 |
+| PATCH | `/activities/{id}/members` | 负责教师以活动 `If-Match` 及 `Idempotency-Key` 增删学员。学生角色优先，单一标注员角色可获活动培训资格。 |
+| POST | `/activities/{id}/answer-keys` | 负责教师以活动 `If-Match` 及操作键创建答案版本，可同时发布。 |
+| POST | `/activities/{id}/answer-keys/{keyId}/publish` | 负责教师以活动 `If-Match` 及操作键发布答案版本。 |
 | GET | `/activities/{id}/answer-keys/current` | 本活动负责教师的答案配置入口 |
 | GET | `/activities/{id}/attempts/me` | 本人试标；已交卷时含提交快照与当次绑定的答案版本 |
-| PUT | `/activities/{id}/attempts/me` | 保存本人试标草稿，支持 If-Match。旧活动兼容 `expectedRevision` 请求体 |
-| POST | `/activities/{id}/attempts/submit` | 提交试标（幂等） |
+| PUT | `/activities/{id}/attempts/me` | 保存本人试标草稿。首建 `If-None-Match: *`，更新 `If-Match`，正文仅 `segVersionId` 和 `payload`。响应带草稿 ETag。 |
+| POST | `/activities/{id}/attempts/submit` | 本人用试标 `If-Match`、`Idempotency-Key` 及正文 `segVersionId` 提交。正文版本或操作键字段返回 400。同键同请求回放原响应。 |
 | GET | `/training-snapshots/{id}/feedback` | 已交快照本人或本活动负责教师可读。逐题返回 `expected`、`actual`、`correct`、`difference`、`guideRef`、`answerKeyId` 和 `answerVersion` |
 | GET | `/activities/{id}/summary` | 本活动负责教师可读。`rows`、`submittedCount` 对应当前成员，`formerRows` 保留已离组提交，`historicalSubmittedCount` 为累计已交人数 |
 | POST/GET | `/activities/{id}/notes` | 疑难题与校准建议。写入须携带 `Idempotency-Key`，可关联本活动的 `sourceFeedbackIds`。 |
+
+V20 从旧库可证明的审核记录核对活动固定的 DEMO、范围、指南和切割。缺少完整审核证据的活动显示为已归档，保留原数据及有权读取能力。归档后的新写入返回 `ACTIVITY_CLOSED`（409），旧客户端的正文版本字段不能取代条件头。活动归档与复作分别使用活动和本人试标的条件修订，均要求操作键。笔记新建使用操作键，笔记修订另需当前笔记版本。
 
 ## 导出与文件
 

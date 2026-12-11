@@ -8,7 +8,6 @@ name: lawarg
 services:
   db:
     image: postgres:16-alpine
-    container_name: lawarg-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${LAWARG_DB_NAME:-lawarg}
@@ -16,7 +15,7 @@ services:
       POSTGRES_PASSWORD: ${LAWARG_DB_PASSWORD:-changeme_local_dev}
       TZ: Asia/Shanghai
     ports:
-      - "${LAWARG_DB_PORT:-5432}:5432"
+      - "127.0.0.1:${LAWARG_DB_PORT:-5432}:5432"
     volumes:
       - lawarg-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -30,7 +29,6 @@ services:
   backend:
     build:
       context: ./backend
-    container_name: lawarg-backend
     restart: unless-stopped
     depends_on:
       db:
@@ -41,6 +39,7 @@ services:
       LAWARG_DB_PASSWORD: ${LAWARG_DB_PASSWORD:-changeme_local_dev}
       LAWARG_DB_POOL: ${LAWARG_DB_POOL:-10}
       LAWARG_PORT: 8080
+      SPRING_PROFILES_ACTIVE: ${LAWARG_PROFILE:-default}
       LAWARG_SESSION_TTL: ${LAWARG_SESSION_TTL:-PT8H}
       LAWARG_CSRF_SECRET: ${LAWARG_CSRF_SECRET:-local-dev-csrf-secret-change-me}
       LAWARG_SECURE_COOKIES: ${LAWARG_SECURE_COOKIES:-false}
@@ -68,7 +67,6 @@ services:
   frontend:
     build:
       context: ./frontend
-    container_name: lawarg-frontend
     restart: unless-stopped
     depends_on:
       backend:
@@ -76,7 +74,7 @@ services:
     environment:
       LAWARG_BACKEND_URL: http://backend:8080
     ports:
-      - "${LAWARG_WEB_PORT:-8080}:80"
+      - "${LAWARG_WEB_BIND:-127.0.0.1}:${LAWARG_WEB_PORT:-8080}:80"
     networks:
       - lawarg
 

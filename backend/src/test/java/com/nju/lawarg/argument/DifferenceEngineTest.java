@@ -99,6 +99,41 @@ class DifferenceEngineTest {
     }
 
     @Test
+    void comparesNestedReferencesThroughTheLargestOrdinalIdentityMember() {
+        String p3 = UUID.randomUUID().toString();
+        String p4 = UUID.randomUUID().toString();
+        var elements = List.of(new SnapshotReadPort.ElementItem(P1, "SF", null),
+                new SnapshotReadPort.ElementItem(P2, "SF", null),
+                new SnapshotReadPort.ElementItem(p3, "SF", null),
+                new SnapshotReadPort.ElementItem(p4, "SF", null));
+        var i1 = node("i1", "I", new SnapshotReadPort.ArgumentItem(0, P1, false),
+                new SnapshotReadPort.ArgumentItem(1, P2, false));
+        var i2 = node("i2", "I", new SnapshotReadPort.ArgumentItem(0, p3, false),
+                new SnapshotReadPort.ArgumentItem(1, P2, false));
+        var a = identitySnapshot(elements, i1, i2, p4, "i1", true);
+        var b = identitySnapshot(elements, i1, i2, p4, p3, false);
+
+        assertThat(engine.compare(a, b).relationDiffs()).isEmpty();
+        assertThat(a.relationNodes().get(2).args().getFirst().segmentOrRelationId()).isEqualTo("i1");
+    }
+
+    private static SnapshotReadPort.SnapshotView identitySnapshot(List<SnapshotReadPort.ElementItem> elements,
+            SnapshotReadPort.RelationItem i1, SnapshotReadPort.RelationItem i2, String target,
+            String source, boolean relationRef) {
+        return new SnapshotReadPort.SnapshotView(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                "PERSONAL", SEG, UUID.randomUUID(), "hash", Instant.now(), elements,
+                List.of(i1, i2, node("s", "S", new SnapshotReadPort.ArgumentItem(0, source, relationRef),
+                        new SnapshotReadPort.ArgumentItem(1, target, false)),
+                        node("a", "A", new SnapshotReadPort.ArgumentItem(0, target, false),
+                                new SnapshotReadPort.ArgumentItem(1, "s", true))),
+                List.of("i1", "i2", "s", "a"), true);
+    }
+
+    private static SnapshotReadPort.RelationItem node(String id, String kind, SnapshotReadPort.ArgumentItem... args) {
+        return new SnapshotReadPort.RelationItem(id, kind, List.of(args));
+    }
+
+    @Test
     void boundaryComparisonOnlyLocatesPositions() {
         var diffs = engine.compareBoundaries(List.of(10, 20), List.of(10, 25));
         assertThat(diffs).extracting(DifferenceEngine.BoundaryDiff::kind)

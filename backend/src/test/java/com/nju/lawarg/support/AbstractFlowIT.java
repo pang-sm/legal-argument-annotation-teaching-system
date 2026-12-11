@@ -88,7 +88,7 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         }).toList();
         jdbc.update("""
                 insert into teaching_activity(id,name,teacher_id,scope_id,guide_version_id,state,revision,segment_plan)
-                values (?, ?, ?, ?, ?, 'OPEN', 0, ?::jsonb)
+                values (?, ?, ?, ?, ?, 'CLOSED', 0, ?::jsonb)
                 """, id, name, teacher, scope, guide, com.nju.lawarg.common.Json.write(segments));
         for (UUID learner : learners) {
             String eligibility = Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -99,6 +99,64 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
                     """, id, learner, eligibility);
         }
         return id;
+    }
+
+    protected record TeachingDemo(UUID task, UUID segmentation, UUID snapshot,
+                                  String reviewerLogin, String annotatorLogin) {}
+
+    protected TeachingDemo publishTeachingDemo(UUID creator, UUID scope, UUID guide, String text,
+                                                 List<Map<String, Object>> spans) {
+        String reviewer = uniqueLogin("demo-reviewer"), annotator = uniqueLogin("demo-annotator");
+        UUID reviewerId = fixtures.user(reviewer, "ADJUDICATOR");
+        UUID annotatorId = fixtures.user(annotator, "ANNOTATOR");
+        UUID task = UUID.randomUUID(), segmentation = UUID.randomUUID(), snapshot = UUID.randomUUID();
+        jdbc.update("""
+                insert into annotation_task(id,name,scope_id,guide_version_id,kind,created_by,demo_state)
+                values (?,'发布示范夹具',?,?,'DEMO',?,'IN_REVIEW')
+                """, task, scope, guide, creator);
+        jdbc.update("""
+                insert into task_member(id,task_id,user_id,member_kind)
+                values (gen_random_uuid(),?,?,'ADJUDICATOR'),(gen_random_uuid(),?,?,'ANNOTATOR')
+                """, task, reviewerId, task, annotatorId);
+        jdbc.update("""
+                insert into segmentation_version(id,task_id,kind,state,scope_id,confirmed_by,content_hash)
+                values (?,?,'UNIFIED','CONFIRMED',?,?,?)
+                """, segmentation, task, scope, reviewerId, "a".repeat(64));
+        int ordinal = 0;
+        for (var span : spans) {
+            int start = (int) span.get("startCp"), end = (int) span.get("endCp");
+            jdbc.update("""
+                    insert into segment(id,seg_version_id,ordinal,start_cp,end_cp,quote_text)
+                    values (gen_random_uuid(),?,?,?,?,?)
+                    """, segmentation, ++ordinal, start, end, CodePoints.substring(text, start, end));
+        }
+        jdbc.update("""
+                insert into annotation_snapshot(id,task_id,source_kind,seg_version_id,guide_version_id,content_hash)
+                values (?,?,'DEMO',?,?,?)
+                """, snapshot, task, segmentation, guide, "b".repeat(64));
+        jdbc.update("update annotation_task set active_seg_id=?, demo_prepared_id=?, demo_prepared_revision=1 where id=?",
+                segmentation, snapshot, task);
+        assertThat(api().postWrite(login(reviewer), "/api/v1/tasks/" + task + "/demo-publications",
+                Map.of("segVersionId", segmentation, "graphConfirmed", true, "reviewNote", "合成夹具审核"),
+                1L, Map.class).getStatusCode().value()).isEqualTo(200);
+        return new TeachingDemo(task, segmentation, snapshot, reviewer, annotator);
+    }
+
+    protected UUID teachingActivity(TestApi.Session teacher, String name, TeachingDemo demo, List<UUID> learners) {
+        var created = idempotentPost(teacher, "/api/v1/activities",
+                Map.of("name", name, "demoSnapshotId", demo.snapshot(), "memberIds", learners), UUID.randomUUID(), Map.class);
+        assertThat(created.getStatusCode().value()).as("%s", created.getBody()).isEqualTo(201);
+        return UUID.fromString(created.getBody().get("id").toString());
+    }
+
+    protected ResponseEntity<Map> teachingActivityWrite(TestApi.Session teacher, String path, String suffix,
+                                                         HttpMethod method, Object body) {
+        var current = api().get(teacher, path, Map.class);
+        assertThat(current.getStatusCode().value()).isEqualTo(200);
+        var headers = api().headers(teacher, true);
+        headers.setIfMatch(current.getHeaders().getETag());
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        return rest.exchange(path + suffix, method, new HttpEntity<>(body, headers), Map.class);
     }
 
     protected <T> ResponseEntity<T> idempotentPost(TestApi.Session session, String path, Object body,
@@ -142,8 +200,11 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> submitProposal(String login, UUID taskId, long revision) {
         var session = login(login);
-        return api().post(session, "/api/v1/tasks/" + taskId + "/segmentation-proposals/submit",
-                Map.of("revision", revision, "operationId", UUID.randomUUID().toString()), Map.class);
+        HttpHeaders headers = api().headers(session, true);
+        headers.setIfMatch("\"" + revision + "\"");
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        return rest.exchange("/api/v1/tasks/" + taskId + "/segmentation-proposals/me/submit",
+                HttpMethod.POST, new HttpEntity<>(Map.of(), headers), Map.class);
     }
 
     /** 每个用例登记一份新的指标口径，避免用例之间相互“已确认”。 */
@@ -188,6 +249,12 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         HttpHeaders headers = api().headers(session, true);
         if (revision != null) {
             headers.setIfMatch("\"" + revision + "\"");
+        }
+        if (path.endsWith("/unified-segmentations") && body instanceof Map<?, ?> payload) {
+            Map<Object, Object> business = new LinkedHashMap<>(payload);
+            Object key = business.remove("operationId");
+            headers.set("Idempotency-Key", key == null ? UUID.randomUUID().toString() : key.toString());
+            return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(business, headers), Map.class);
         }
         return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
     }
@@ -235,10 +302,11 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> submitAnnotation(String login, UUID taskId, long draftRevision,
                                                    UUID segVersionId, UUID operationId) {
-        return api().post(login(login), "/api/v1/tasks/" + taskId + "/submissions", Map.of(
-                "draftRevision", draftRevision,
-                "segVersionId", segVersionId.toString(),
-                "operationId", operationId.toString()), Map.class);
+        var headers = api().headers(login(login), true);
+        headers.setIfMatch("\"" + draftRevision + "\"");
+        headers.set("Idempotency-Key", operationId.toString());
+        return rest.exchange("/api/v1/tasks/" + taskId + "/submissions", HttpMethod.POST,
+                new HttpEntity<>(Map.of("segVersionId", segVersionId), headers), Map.class);
     }
 
     /** 建立指定正文的测试世界，便于精确构造一致性边界。 */
@@ -255,6 +323,12 @@ public abstract class AbstractFlowIT extends AbstractIntegrationTest {
         var document = fixtures.document(creatorId, text, false);
         return new World(creator, a, b, adj, creatorId, aId, bId, adjId, guideId,
                 document.scopeId(), document.text());
+    }
+
+    protected World withScope(World world, UUID scopeId) {
+        return new World(world.creatorLogin(), world.annotatorALogin(), world.annotatorBLogin(),
+                world.adjudicatorLogin(), world.creatorId(), world.annotatorAId(), world.annotatorBId(),
+                world.adjudicatorId(), world.guideId(), scopeId, world.reasonText());
     }
 
     protected static List<Map<String, Object>> spans(int... ends) {

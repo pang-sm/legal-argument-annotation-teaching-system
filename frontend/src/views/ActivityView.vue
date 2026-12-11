@@ -2,14 +2,16 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, AnswerKeyView, AttemptView, RuleSet, SummaryView } from '@/api/types'
+import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, RuleSet, SummaryView, TeachingCandidate, TeachingNote } from '@/api/types'
+import GraphCanvas from '@/components/GraphCanvas.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { teachingCandidates, teachingEligibilityLabel, canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
+import { retryKey } from '@/utils/retryKey'
 
 const route = useRoute()
 const activityId = String(route.params.id)
@@ -19,7 +21,21 @@ const ruleSet = ref<RuleSet | null>(null)
 const attempt = ref<AttemptView | null>(null)
 const summary = ref<SummaryView | null>(null)
 const answerKey = ref<AnswerKeyView | null>(null)
-const notes = ref<{ id: string; note_kind: string; content: string; created_at: string; sourceFeedbackIds?: string[] }[]>([])
+const answerHistory = ref<AnswerKeyView[]>([])
+const answerHistoryError = ref('')
+const answerPage = ref(1)
+const answerTotal = ref(0)
+const chosenAnswer = ref<AnswerKeyView | null>(null)
+const notes = ref<TeachingNote[]>([])
+const noteHistory = ref<TeachingNote[]>([])
+const activeHistory = ref('')
+const editingNote = ref<TeachingNote | null>(null)
+const notePage = ref(1)
+const notePageSize = 20
+const noteTotal = ref(0)
+const example = ref<{ elements: { segmentId: string; labelCode: string }[]; expressions: string[]; graph: GraphView } | null>(null)
+const exampleError = ref('')
+const exampleLoading = ref(false)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -37,6 +53,9 @@ const noteKind = ref<'DIFFICULT_ITEM' | 'CALIBRATION_SUGGESTION'>('DIFFICULT_ITE
 const noteContent = ref('')
 const noteSources = ref<string[]>([])
 let pendingNote: { signature: string; key: string } | undefined
+let pendingClose: { revision: number; key: string } | undefined
+const memberOperation = retryKey()
+const answerOperation = retryKey()
 const noteSourceLabels = computed(() => new Map(
   [...(summary.value?.rows ?? []), ...(summary.value?.formerRows ?? [])].flatMap(row =>
     row.differences.flatMap(item => item.feedbackId
@@ -45,13 +64,31 @@ const noteSourceLabels = computed(() => new Map(
   )
 ))
 const addMemberId = ref('')
-const candidates = ref<{ id: string; displayName: string; loginName: string; roles: string[] }[]>([])
+const candidates = ref<TeachingCandidate[]>([])
 
 const isTeacher = computed(() => activity.value?.myRole === 'TEACHER')
+const closed = computed(() => activity.value?.state === 'CLOSED' || activity.value?.state === 'ARCHIVED')
+const summaryGroups = computed(() => {
+  if (!summary.value) return []
+  const groups: { title: string; rows: SummaryView['rows'] }[] = []
+  for (const [title, rows] of [
+    ['当前成员', summary.value.rows], ['已移除成员的历史提交', summary.value.formerRows ?? []]
+  ] as const) {
+    const byAnswer = new Map<string, SummaryView['rows']>()
+    for (const row of rows) {
+      const version = row.answerVersion != null ? `答案 v${row.answerVersion}`
+        : row.state === 'SUBMITTED' ? '提交时无标准答案' : '未提交'
+      if (!byAnswer.has(version)) byAnswer.set(version, [])
+      byAnswer.get(version)!.push(row)
+    }
+    for (const [version, entries] of byAnswer) groups.push({ title: `${title} · ${version}`, rows: entries })
+  }
+  return groups
+})
 const labelOptions = computed(() =>
   groupLabelsByGuide(ruleSet.value?.labels ?? []).flatMap((group) => group.labels)
 )
-const filteredCandidates = computed(() => candidates.value.filter(user => `${user.displayName} ${user.loginName}`.toLocaleLowerCase().includes(memberSearch.value.trim().toLocaleLowerCase()) && !activity.value?.members.some(member => member.userId === user.id && member.active)))
+const filteredCandidates = computed(() => candidates.value.filter(user => user.displayName.toLocaleLowerCase().includes(memberSearch.value.trim().toLocaleLowerCase()) && !activity.value?.members.some(member => member.userId === user.id && member.active)))
 const selectedCandidateValid = computed(() => filteredCandidates.value.some(user => user.id === addMemberId.value))
 watch(filteredCandidates, () => { if (!selectedCandidateValid.value) addMemberId.value = '' })
 const questionCount = computed(() => Object.values(expected.value).filter(Boolean).length + relationQuestions.value.length)
@@ -86,13 +123,17 @@ async function loadAll() {
     ruleSet.value = await api.get<RuleSet>(`/guides/${activity.value.guideVersionId}`)
     if (isTeacher.value) {
       summary.value = await api.get<SummaryView>(`/activities/${activityId}/summary`)
-      notes.value = await api.get(`/activities/${activityId}/notes`)
+      await refreshNotes()
       if (activity.value.answerKeyId) {
         answerKey.value = await api.get<AnswerKeyView>(`/activities/${activityId}/answer-keys/current`)
       } else {
         answerKey.value = null
       }
-      candidates.value = await api.get('/directory/users?role=STUDENT')
+      const [students, annotators] = closed.value ? [[], []] : await Promise.all([
+        api.get<{ id: string; displayName: string }[]>('/directory/users?role=STUDENT'),
+        api.get<{ id: string; displayName: string }[]>('/directory/users?role=ANNOTATOR')
+      ])
+      candidates.value = teachingCandidates(students, annotators)
     } else {
       expected.value = {}
       relationQuestions.value = []
@@ -119,11 +160,28 @@ async function refreshSummary() {
   }
 }
 
+async function loadExample(event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open || example.value || exampleLoading.value) return
+  exampleLoading.value = true
+  exampleError.value = ''
+  try {
+    example.value = await api.get(`/activities/${activityId}/demo`)
+  } catch (e) {
+    exampleError.value = errorMessage(e)
+  } finally {
+    exampleLoading.value = false
+  }
+}
+
 async function addMember() {
-  if (busy.value || !isTeacher.value || !selectedCandidateValid.value) return
+  if (busy.value || closed.value || !isTeacher.value || !selectedCandidateValid.value) return
   busy.value = true
   try {
-    await api.patch(`/activities/${activityId}/members`, { add: [addMemberId.value], remove: [] })
+    const body = { add: [addMemberId.value], remove: [] }
+    const revision = activity.value?.revision
+    await api.patch(`/activities/${activityId}/members`, body,
+      { ifMatch: revision, idempotencyKey: memberOperation.forRequest([revision, body]) })
+    memberOperation.clear()
     addMemberId.value = ''
     await loadAll()
     toastOk('成员已加入')
@@ -135,9 +193,14 @@ async function addMember() {
 }
 
 async function removeMember(userId: string) {
+  if (busy.value || closed.value) return
   busy.value = true
   try {
-    await api.patch(`/activities/${activityId}/members`, { add: [], remove: [userId] })
+    const body = { add: [], remove: [userId] }
+    const revision = activity.value?.revision
+    await api.patch(`/activities/${activityId}/members`, body,
+      { ifMatch: revision, idempotencyKey: memberOperation.forRequest([revision, body]) })
+    memberOperation.clear()
     await loadAll()
     toastOk('成员已移除，历史记录保留')
   } catch (e) {
@@ -147,7 +210,8 @@ async function removeMember(userId: string) {
   }
 }
 
-async function publishAnswerKey() {
+async function saveAnswerKey(publish: boolean) {
+  if (busy.value || closed.value) return
   const items: Record<string, unknown>[] = []
   for (const segment of activity.value?.segments ?? []) {
     const code = expected.value[segment.key]
@@ -162,6 +226,7 @@ async function publishAnswerKey() {
       dimension: 'ELEMENT_LABEL',
       expectedValue: { labelCode: code },
       guideSection: section.sectionKey,
+      ...(segment.segmentId ? { segmentId: segment.segmentId } : {}),
       enabled: true
     })
   }
@@ -181,9 +246,12 @@ async function publishAnswerKey() {
   }
   busy.value = true
   try {
-    const key = await api.post<AnswerKeyView>(`/activities/${activityId}/answer-keys`, { items })
-    await api.post(`/activities/${activityId}/answer-keys/${key.id}/publish`, {})
-    toastOk(`标准答案版本 v${key.versionNo} 已发布`)
+    const body = { items, publish }
+    const revision = activity.value?.revision
+    const key = await api.post<AnswerKeyView>(`/activities/${activityId}/answer-keys`, body,
+      { ifMatch: revision, idempotencyKey: answerOperation.forRequest([revision, body]) })
+    answerOperation.clear()
+    toastOk(`标准答案版本 v${key.versionNo} ${publish ? '已发布' : '已保存草稿'}`)
     await loadAll()
   } catch (e) {
     toastError(errorMessage(e))
@@ -192,10 +260,46 @@ async function publishAnswerKey() {
   }
 }
 
-async function refreshNotes() {
+async function loadAnswerHistory(page = 1) {
+  answerHistoryError.value = ''
+  try {
+    const result = await api.get<PageView<AnswerKeyView>>(`/activities/${activityId}/answer-keys?page=${page}&pageSize=20`)
+    answerHistory.value = result.items
+    answerPage.value = result.page
+    answerTotal.value = result.total
+  } catch (e) {
+    answerHistoryError.value = errorMessage(e)
+  }
+}
+
+async function publishDraftAnswer(key: AnswerKeyView) {
+  if (busy.value || closed.value) return
+  if (!window.confirm(`发布草稿 v${key.versionNo}？`)) return
+  busy.value = true
+  try {
+    const revision = activity.value?.revision
+    await api.post(`/activities/${activityId}/answer-keys/${key.id}/publish`, {},
+      { ifMatch: revision, idempotencyKey: answerOperation.forRequest([revision, key.id]) })
+    answerOperation.clear()
+    chosenAnswer.value = null
+    await loadAll()
+    await loadAnswerHistory()
+    toastOk(`标准答案版本 v${key.versionNo} 已发布`)
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshNotes(page = notePage.value) {
   notesLoading.value = true
   try {
-    notes.value = await api.get(`/activities/${activityId}/notes`)
+    const query = page > 1 ? `?page=${page}&pageSize=${notePageSize}` : ''
+    const result = await api.get<PageView<TeachingNote>>(`/activities/${activityId}/notes${query}`)
+    notes.value = result.items
+    notePage.value = result.page
+    noteTotal.value = result.total
     notesError.value = ''
   } catch (e) {
     notesError.value = errorMessage(e)
@@ -206,25 +310,82 @@ async function refreshNotes() {
 }
 
 function noteOperationKey() {
-  const signature = JSON.stringify([noteKind.value, noteContent.value.trim(), [...noteSources.value].sort()])
+  const signature = JSON.stringify([editingNote.value?.id, noteKind.value, noteContent.value.trim(), [...noteSources.value].sort()])
   if (pendingNote?.signature !== signature) pendingNote = { signature, key: crypto.randomUUID() }
   return pendingNote.key
 }
 
+function startNoteRevision(note: TeachingNote) {
+  editingNote.value = note
+  noteKind.value = note.noteKind
+  noteContent.value = note.content
+  noteSources.value = [...note.sourceFeedbackIds]
+}
+
+function cancelNoteRevision() {
+  editingNote.value = null
+  noteContent.value = ''
+  noteSources.value = []
+  pendingNote = undefined
+}
+
+async function toggleNoteHistory(note: TeachingNote) {
+  if (activeHistory.value === note.issueId) {
+    activeHistory.value = ''
+    return
+  }
+  notesLoading.value = true
+  try {
+    noteHistory.value = await api.get(`/activities/${activityId}/notes/${note.issueId}/versions`)
+    activeHistory.value = note.issueId
+    notesError.value = ''
+  } catch (e) {
+    notesError.value = errorMessage(e)
+  } finally {
+    notesLoading.value = false
+  }
+}
+
 async function addNote() {
-  if (!noteContent.value.trim()) return
+  if (!noteContent.value.trim() || busy.value || closed.value) return
   busy.value = true
   try {
-    await api.post(`/activities/${activityId}/notes`, {
-      kind: noteKind.value,
+    const record = {
       content: noteContent.value.trim(),
       sourceFeedbackIds: [...noteSources.value].sort()
-    }, { idempotencyKey: noteOperationKey() })
-    pendingNote = undefined
-    noteContent.value = ''
-    noteSources.value = []
-    await refreshNotes()
-    toastOk('已记录')
+    }
+    const base = `/activities/${activityId}/notes`
+    const current = editingNote.value
+    const idempotencyKey = noteOperationKey()
+    if (current) {
+      await api.post(`${base}/${current.issueId}/versions`, record, { ifMatch: current.version, idempotencyKey })
+      activeHistory.value = ''
+    } else {
+      await api.post(base, { kind: noteKind.value, ...record }, { idempotencyKey })
+    }
+    cancelNoteRevision()
+    await refreshNotes(1)
+    toastOk(current ? '已保存笔记修订' : '已记录')
+  } catch (e) {
+    toastError(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function closeActivity() {
+  if (!activity.value || closed.value || busy.value || !isTeacher.value) return
+  if (!window.confirm('归档教学活动？学习者仍可查看已提交记录，此活动的作答和管理将转为只读。')) return
+  busy.value = true
+  const revision = activity.value.revision
+  if (pendingClose?.revision !== revision) pendingClose = { revision, key: crypto.randomUUID() }
+  try {
+    activity.value = await api.post<ActivityView>(`/activities/${activityId}/close`, {}, {
+      ifMatch: revision, idempotencyKey: pendingClose.key
+    })
+    pendingClose = undefined
+    cancelNoteRevision()
+    toastOk('活动已归档')
   } catch (e) {
     toastError(errorMessage(e))
   } finally {
@@ -241,14 +402,16 @@ onMounted(loadAll)
   <div v-else-if="activity" class="teaching-view activity-view">
     <PageHeader
       :title="activity.name || '教学活动'"
-      :subtitle="`${activity.documentTitle || ''} · ${documentTypeLabel(activity.documentType)} · ${activity.answerPublished ? `当前标准答案 v${activity.answerVersion}` : '尚未配置标准答案'}`"
+      :subtitle="`${activity.documentTitle || ''} · ${documentTypeLabel(activity.documentType)}${isTeacher ? (activity.answerPublished ? ` · 当前标准答案 v${activity.answerVersion}` : ' · 尚未配置标准答案') : ''}`"
       :breadcrumbs="[{ label: '首页', to: '/' }, { label: '教学活动', to: '/activities' }, { label: activity.name || '活动详情' }]"
     >
       <template #actions>
-        <span class="pill pill-role">当前成员 {{ activity.memberCount }}</span>
-        <span class="pill pill-ok">累计已提交 {{ activity.submittedCount }}</span>
+        <span v-if="isTeacher" class="pill pill-role">当前成员 {{ activity.memberCount }}</span>
+        <span v-if="isTeacher" class="pill pill-ok">累计已提交 {{ activity.submittedCount }}</span>
+        <span v-if="closed" class="note">已归档</span>
+        <button v-else-if="isTeacher" type="button" class="btn btn-ghost sm" :disabled="busy" @click="closeActivity">归档活动</button>
         <router-link v-if="!isTeacher" class="btn btn-primary sm" :to="`/attempt/${activityId}`">
-          {{ attempt?.submitted ? '查看我的答案与反馈' : '进入独立试标' }}
+          {{ closed ? '查看试标记录' : attempt?.submitted ? '查看我的答案与反馈' : '进入独立试标' }}
         </router-link>
         <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="loadAll">刷新</button>
       </template>
@@ -272,7 +435,7 @@ onMounted(loadAll)
         </div>
       </section>
 
-      <section class="card">
+      <section v-if="isTeacher" class="card">
         <div class="card-head">
           <h2>活动成员</h2>
           <span class="spacer"></span>
@@ -280,39 +443,56 @@ onMounted(loadAll)
         </div>
         <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th>学生</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
+            <thead><tr><th>学员</th><th>资格</th><th>状态</th><th v-if="isTeacher">操作</th></tr></thead>
             <tbody>
               <tr v-for="(member, index) in activity.members" :key="`${member.userId}-${index}`">
                 <td><b>{{ member.displayName }}</b></td>
-                <td>{{ member.eligibility === 'STUDENT' ? '学生' : '培训标注员' }}</td>
+                <td>{{ teachingEligibilityLabel(member.eligibility) }}</td>
                 <td>
                   <span :class="member.active ? 'chip chip-ok' : 'chip chip-wait'">
                     {{ member.active ? '有效' : '已移除' }}
                   </span>
                 </td>
                 <td v-if="isTeacher">
-                  <button v-if="member.active" type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="removeMember(member.userId)">移除</button>
+                  <button v-if="member.active && !closed" type="button" class="btn-mini btn-mini-danger" :disabled="busy" @click="removeMember(member.userId)">移除</button>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div v-if="isTeacher" class="member-add mt">
-          <label class="fld">搜索可加入学生<input v-model="memberSearch" aria-label="搜索可加入学生姓名或账号" placeholder="输入姓名或账号" /></label>
+        <div v-if="!closed" class="member-add mt">
+          <label class="fld">搜索可加入学员<input v-model="memberSearch" aria-label="搜索可加入学员姓名" placeholder="输入姓名" /></label>
           <div class="row">
-          <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学生账号">
-            <option value="">选择学生账号…</option>
+          <select v-model="addMemberId" class="btn-mini" style="min-width: 190px" aria-label="选择学员账号">
+            <option value="">选择学员账号…</option>
             <option v-for="user in filteredCandidates" :key="user.id" :value="user.id">
-              {{ user.displayName }}（{{ user.loginName }}）
+              {{ user.displayName }} · {{ teachingEligibilityLabel(user.eligibility) }}
             </option>
           </select>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !selectedCandidateValid" @click="addMember">加入活动</button>
           </div>
         </div>
-        <p class="note mt">移除成员只停止后续访问，历史试标记录永久保留。</p>
+        <p v-if="isTeacher" class="note mt">移除成员不影响历史试标记录。</p>
       </section>
     </div>
+
+    <details v-if="activity.demoFinalSnapshotId" class="card" @toggle="loadExample">
+      <summary>查看本活动的示范版本</summary>
+      <p v-if="exampleLoading" class="note">加载示范版本…</p>
+      <p v-if="exampleError" class="alert alert-error" role="alert">{{ exampleError }}</p>
+      <template v-if="example">
+        <div v-for="segment in activity.segments" :key="segment.key" class="adj-line">
+          <strong>{{ segment.key }}</strong>
+          <span>{{ segment.quote }}</span>
+          <span class="note">
+            {{ teachingLabelText(example.elements.find(element => element.segmentId === segment.segmentId)?.labelCode, labelOptions) }}
+          </span>
+        </div>
+        <p v-for="expression in example.expressions" :key="expression" class="note">{{ expression }}</p>
+        <GraphCanvas :graph="example.graph" />
+      </template>
+    </details>
 
     <!-- 教师管理工作区 -->
     <template v-if="isTeacher">
@@ -326,11 +506,11 @@ onMounted(loadAll)
         <div v-if="!summary" class="empty">加载中…</div>
         <template v-else>
           <p>当前成员 {{ summary.memberCount }} 人，已提交 {{ summary.submittedCount }} 人。累计已提交 {{ summary.historicalSubmittedCount }} 人。</p>
-          <div v-for="group in [{ title: '当前成员', rows: summary.rows }, { title: '已移除成员的历史提交', rows: summary.formerRows ?? [] }]" :key="group.title">
+          <div v-for="group in summaryGroups" :key="group.title">
             <div v-if="group.rows.length" class="table-wrap">
               <table class="tbl">
                 <caption>{{ group.title }}</caption>
-                <thead><tr><th>学生</th><th>提交状态</th><th>比对答案版本</th><th class="num">一致项</th><th class="num">可比项</th><th>分项差异</th></tr></thead>
+                <thead><tr><th>学员</th><th>提交状态</th><th>比对答案版本</th><th class="num">一致项</th><th class="num">可比项</th><th>分项差异</th></tr></thead>
                 <tbody>
                   <tr v-for="row in group.rows" :key="row.learnerId">
                     <td><b>{{ row.displayName }}</b></td>
@@ -348,7 +528,7 @@ onMounted(loadAll)
                           <p>标准：{{ teachingAnswerText(item.expected, item.dimension, labelOptions) }}</p>
                           <p>{{ item.difference }}<span v-if="item.guideRef"> · {{ guideReferenceText(item.guideRef) }}</span></p>
                           <label v-if="item.feedbackId" class="note">
-                            <input v-model="noteSources" type="checkbox" :value="item.feedbackId" :disabled="busy" />
+                            <input v-model="noteSources" type="checkbox" :value="item.feedbackId" :disabled="busy || closed" />
                             关联到教学笔记
                           </label>
                         </section>
@@ -389,10 +569,32 @@ onMounted(loadAll)
             </table>
           </div>
           <details class="answer-technical"><summary>高级详情：已发布题目原始数据</summary><pre>{{ JSON.stringify(answerKey.items, null, 2) }}</pre></details>
-          <p class="note mt-sm">标准答案仅在服务端用于比对，学生在提交试标前不会收到任何期望值。</p>
         </div>
 
-        <div class="mt">
+        <details class="mt" @toggle="($event.currentTarget as HTMLDetailsElement).open && loadAnswerHistory()">
+          <summary>答案版本历史</summary>
+          <p v-if="answerHistoryError" class="alert alert-error" role="alert">{{ answerHistoryError }}</p>
+          <div v-for="version in answerHistory" :key="version.id" class="row mt-sm">
+            <button type="button" class="btn btn-ghost sm" @click="chosenAnswer = chosenAnswer?.id === version.id ? null : version">
+              v{{ version.versionNo }} · {{ version.state === 'PUBLISHED' ? '已发布' : version.state === 'DRAFT' ? '草稿' : '已停用' }}
+            </button>
+            <button v-if="chosenAnswer?.id === version.id && version.state === 'DRAFT' && !closed" type="button"
+                    class="btn btn-ghost sm" :disabled="busy" @click="publishDraftAnswer(version)">发布此草稿</button>
+          </div>
+          <div v-if="answerTotal > 20" class="row mt-sm">
+            <button type="button" class="btn btn-ghost sm" :disabled="answerPage <= 1" @click="loadAnswerHistory(answerPage - 1)">上一页</button>
+            <span class="note">第 {{ answerPage }} 页</span>
+            <button type="button" class="btn btn-ghost sm" :disabled="answerPage * 20 >= answerTotal" @click="loadAnswerHistory(answerPage + 1)">下一页</button>
+          </div>
+          <ul v-if="chosenAnswer">
+            <li v-for="item in chosenAnswer.items" :key="item.id">
+              {{ teachingQuestionTitle(item.dimension, item.itemKey) }} · {{ teachingAnswerText(item.expectedValue, item.dimension, labelOptions) }}
+              <span v-if="item.guideSection" class="note"> · {{ guideReferenceText(item.guideSection) }}</span>
+            </li>
+          </ul>
+        </details>
+
+        <div v-if="!closed" class="mt">
           <h4>按片段配置要素标准标签（生成新版本）</h4>
           <div v-for="segment in activity.segments" :key="segment.key" class="adj-line">
             <b>{{ segment.key }}</b>
@@ -404,7 +606,7 @@ onMounted(loadAll)
           </div>
 
           <h4 class="mt">平面论证关系题</h4>
-          <p class="note">与学生作答能力一致：仅引用固定片段，不配置嵌套关系。支持、反对、匹配保留参数方向；组合、同一不区分顺序。</p>
+          <p class="note">仅引用固定片段（不支持嵌套）；支持、反对、匹配区分方向。</p>
           <div class="relation-question-builder">
             <label class="fld">关系类型<select v-model="relationKind" aria-label="关系题类型" :disabled="busy" @change="changeRelationKind"><option v-for="(name, kind) in teachingRelationNames" :key="kind" :value="kind">{{ kind }} · {{ name }}关系</option></select></label>
             <label v-for="(_, index) in relationArgs" :key="index" class="fld">{{ ['S', 'A', 'M'].includes(relationKind) ? (index === 0 ? '参数 1 · 起点' : '参数 2 · 目标') : `成员 ${index + 1}` }}<select v-model="relationArgs[index]" :aria-label="`关系题参数 ${index + 1}`" :disabled="busy"><option value="">请选择片段</option><option v-for="segment in activity.segments" :key="segment.key" :value="segment.key" :disabled="relationArgs.includes(segment.key) && relationArgs[index] !== segment.key">{{ segment.key }} · {{ segment.quote }}</option></select></label>
@@ -420,40 +622,61 @@ onMounted(loadAll)
           </div>
           <details v-if="questionCount" class="question-preview mt"><summary>发布前预览 · {{ questionCount }} 道可作答题</summary><p class="note">以下是提交后反馈使用的参考答案；学生提交前不会看到标准值。</p><p v-for="(code, key) in expected" :key="key" v-show="code">片段 {{ key }}：{{ teachingLabelText(code, labelOptions) }} · 指南 {{ sectionForLabel(code)?.title ?? '未登记对应章节' }}</p><p v-for="question in relationQuestions" :key="question.key">{{ readableTeachingRelation(question.key) }} · 指南 {{ question.guideSection }}</p></details>
           <details v-if="relationQuestions.length" class="answer-technical"><summary>高级详情：关系规范键</summary><p v-for="question in relationQuestions" :key="question.key" class="mono">{{ question.key }}</p></details>
-          <button type="button" class="btn btn-primary sm" :disabled="busy" @click="publishAnswerKey">
+          <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="saveAnswerKey(false)">保存答案草稿</button>
+          <button type="button" class="btn btn-primary sm" :disabled="busy" @click="saveAnswerKey(true)">
             生成并发布新答案版本
           </button>
           <p class="note mt">
-            已用于比较的答案版本不可原地修改；修改将生成新版本，历史反馈继续绑定原版本。
+            发布将生成新版本，历史反馈仍绑定原版本。
           </p>
         </div>
       </section>
 
       <section class="card">
         <div class="card-head"><h2>疑难题与指南校准建议</h2></div>
-        <div class="row">
-          <select v-model="noteKind" class="btn-mini" aria-label="记录类型">
+        <div v-if="!closed" class="row">
+          <select v-model="noteKind" class="btn-mini" aria-label="记录类型" :disabled="Boolean(editingNote)">
             <option value="DIFFICULT_ITEM">疑难题</option>
             <option value="CALIBRATION_SUGGESTION">指南校准建议</option>
           </select>
           <input v-model="noteContent" class="fld" style="flex: 1; margin: 0" aria-label="教学笔记内容" placeholder="记录教学中的典型分歧与处理建议" />
-          <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">记录</button>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || !noteContent" @click="addNote">{{ editingNote ? '保存修订' : '记录' }}</button>
+          <button v-if="editingNote" type="button" class="btn btn-ghost sm" :disabled="busy" @click="cancelNoteRevision">取消修订</button>
         </div>
         <p v-if="noteSources.length" class="note">已关联 {{ noteSources.length }} 项教学反馈</p>
-        <LoadError :error="notesError" stale :loading="notesLoading" @retry="refreshNotes" />
+        <LoadError :error="notesError" stale :loading="notesLoading" @retry="refreshNotes()" />
         <div v-if="notesLoading" class="note">刷新教学记录…</div>
         <div v-if="notes.length" class="mt">
-          <div v-for="note in notes" :key="note.id" class="adj-line">
-            <span :class="note.note_kind === 'DIFFICULT_ITEM' ? 'pill pill-demo' : 'pill pill-formal'">
-              {{ note.note_kind === 'DIFFICULT_ITEM' ? '疑难题' : '校准建议' }}
-            </span>
-            <span style="flex: 1">{{ note.content }}<span v-if="note.sourceFeedbackIds?.length" class="note">
-                · 关联反馈 {{ note.sourceFeedbackIds.map(id => noteSourceLabels.get(id) ?? id).join('、') }}
-              </span></span>
-            <span class="note">{{ formatDate(note.created_at) }}</span>
+          <div v-for="note in notes" :key="note.id" class="mt">
+            <div class="adj-line">
+              <span :class="note.noteKind === 'DIFFICULT_ITEM' ? 'pill pill-demo' : 'pill pill-formal'">
+                {{ note.noteKind === 'DIFFICULT_ITEM' ? '疑难题' : '校准建议' }}
+              </span>
+              <span style="flex: 1">{{ note.content }}<span v-if="note.sourceFeedbackIds?.length" class="note">
+                  · 关联反馈 {{ note.sourceFeedbackIds.map(id => noteSourceLabels.get(id) ?? '历史分项反馈').join('、') }}
+                </span></span>
+              <span class="note">第 {{ note.version }} 版 · {{ activity.teacherName }} · {{ formatDate(note.revisedAt) }}</span>
+              <button v-if="!closed" type="button" class="btn btn-ghost sm" :disabled="busy || notesLoading" @click="startNoteRevision(note)">修订</button>
+              <button type="button" class="btn btn-ghost sm" :disabled="notesLoading" @click="toggleNoteHistory(note)">
+                {{ activeHistory === note.issueId ? '收起修订历史' : '查看修订历史' }}
+              </button>
+            </div>
+            <div v-if="activeHistory === note.issueId" class="mt-sm">
+              <div v-for="version in noteHistory" :key="version.id" class="adj-line">
+                <span class="note">第 {{ version.version }} 版 · {{ activity.teacherName }} · {{ formatDate(version.revisedAt) }}</span>
+                <span>{{ version.content }}</span>
+                <span v-if="version.sourceFeedbackIds?.length" class="note">
+                  关联反馈 {{ version.sourceFeedbackIds.map(id => noteSourceLabels.get(id) ?? '历史分项反馈').join('、') }}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
-        <p class="note mt">教学笔记仅作为校准参考建议，不会直接修改正式任务引用的指南版本。</p>
+        <div v-if="notePage > 1 || noteTotal > notePageSize" class="row mt-sm">
+          <button type="button" class="btn btn-ghost sm" :disabled="notesLoading || notePage === 1" @click="refreshNotes(notePage - 1)">上一页</button>
+          <span class="note">第 {{ notePage }} 页</span>
+          <button type="button" class="btn btn-ghost sm" :disabled="notesLoading || notePage * notePageSize >= noteTotal" @click="refreshNotes(notePage + 1)">下一页</button>
+        </div>
       </section>
     </template>
 
@@ -463,32 +686,25 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>我的试标状态</h2>
           <span class="spacer"></span>
-          <span v-if="attempt" :class="attempt.submitted ? 'pill pill-ok' : 'pill pill-demo'">
+          <span v-if="attempt" :class="attempt.submitted ? 'chip chip-ok' : 'chip chip-half'">
             {{ attempt.submitted ? '已提交' : '草稿进行中' }}
           </span>
         </div>
         <div v-if="!attempt" class="empty">加载中…</div>
         <template v-else>
-          <dl class="kv">
-            <dt>当前状态</dt>
-            <dd>{{ attempt.submitted ? '已提交（快照已保存）' : '草稿未提交' }}</dd>
-            <template v-if="attempt.submitted">
-              <dt>本次答案版本</dt>
-              <dd>{{ attempt.answerVersion != null ? `v${attempt.answerVersion}` : '提交时无绑定答案版本' }}</dd>
-            </template>
+          <dl v-if="attempt.submitted" class="kv">
+            <dt>本次答案版本</dt>
+            <dd>{{ attempt.answerVersion != null ? `v${attempt.answerVersion}` : '提交时无绑定答案版本' }}</dd>
             <dt>可比项</dt>
-            <dd>{{ attempt.submitted ? attempt.comparable ?? '—' : '—' }}</dd>
+            <dd>{{ attempt.comparable ?? '—' }}</dd>
             <dt>一致项</dt>
-            <dd>{{ attempt.submitted ? attempt.correct ?? '—' : '—' }}</dd>
+            <dd>{{ attempt.correct ?? '—' }}</dd>
           </dl>
           <div class="row mt">
             <router-link class="btn btn-primary sm" :to="`/attempt/${activityId}`">
               {{ attempt.submitted ? '查看我的答案与反馈' : '继续独立试标' }}
             </router-link>
           </div>
-          <p class="note mt">
-            提交前系统不会返回标准答案。未配置题目时仅显示提交状态，不生成虚构分数。
-          </p>
         </template>
       </section>
     </template>

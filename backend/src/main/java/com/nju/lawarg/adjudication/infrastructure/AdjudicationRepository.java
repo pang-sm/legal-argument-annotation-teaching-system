@@ -92,7 +92,8 @@ public class AdjudicationRepository {
                              and comparison_round_id is not distinct from ?::uuid), 0),
                     coalesce(?::uuid, (select s.id from annotation_snapshot s
                         join version_validity v on v.object_id = s.id and v.object_kind = 'ANNOTATION_SNAPSHOT'
-                        where s.task_id = ? and s.source_kind = 'FINAL' and v.state = 'VALID'
+                        where s.task_id = ? and s.owner_id is null and s.source_kind in ('FINAL', 'DEMO')
+                          and v.state = 'VALID'
                         order by v.event_order desc limit 1)),
                     coalesce((select jsonb_agg(jsonb_build_object(
                         'id', r.id, 'objectRef', r.object_ref, 'question', r.question, 'state', r.state,
@@ -171,6 +172,21 @@ public class AdjudicationRepository {
                 """, REVIEW_MAPPER, taskId);
     }
 
+    public com.nju.lawarg.common.PageView<ReviewIssue> reviewPage(UUID taskId, String state, UUID segVersionId,
+                                                               com.nju.lawarg.common.PageRequest page) {
+        String from = """
+                from review_issue r join annotation_task t on t.id = r.task_id
+                where r.task_id = ? and r.state = coalesce(?, r.state)
+                  and (?::uuid is null or r.seg_version_id = ?)
+                """;
+        long total = jdbc.queryForObject("select count(*) " + from, Long.class, taskId, state, segVersionId, segVersionId);
+        List<ReviewIssue> items = jdbc.query(
+                "select r.*, r.seg_version_id is null or r.seg_version_id is distinct from t.active_seg_id as historical "
+                        + from + " order by r.created_at, r.id limit ? offset ?",
+                REVIEW_MAPPER, taskId, state, segVersionId, segVersionId, page.pageSize(), page.offset());
+        return com.nju.lawarg.common.PageView.of(page, items, total);
+    }
+
     public void resolveReview(UUID id, String opinion, String confirmedPerson, String evidence) {
         jdbc.update("""
                 update review_issue set state = 'RESOLVED', opinion = ?, confirmed_person = ?, revision = revision + 1,
@@ -180,11 +196,15 @@ public class AdjudicationRepository {
     }
 
     public int pendingReviews(UUID taskId) {
+        return currentReviewCount(taskId, "PENDING");
+    }
+
+    public int currentReviewCount(UUID taskId, String state) {
         Integer n = jdbc.queryForObject("""
                 select count(*) from review_issue r join annotation_task t on t.id = r.task_id
                     and t.active_seg_id = r.seg_version_id
-                where r.task_id = ? and r.state = 'PENDING'
-                """, Integer.class, taskId);
+                where r.task_id = ? and r.state = ?
+                """, Integer.class, taskId, state);
         return n == null ? 0 : n;
     }
 }

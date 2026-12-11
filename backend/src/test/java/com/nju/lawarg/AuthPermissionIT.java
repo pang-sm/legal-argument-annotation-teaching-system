@@ -4,6 +4,8 @@ import com.nju.lawarg.support.AbstractFlowIT;
 import com.nju.lawarg.support.TestApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
 
 import java.util.List;
 import java.util.Map;
@@ -52,8 +54,8 @@ class AuthPermissionIT extends AbstractFlowIT {
         api().register(login, "申请人", DEMO_PASSWORD);
         TestApi.Session applicant = api().login(login, DEMO_PASSWORD);
 
-        ResponseEntity<Map> applied = api().post(applicant, "/api/v1/role-applications",
-                Map.of("requestedRole", "ANNOTATOR", "reason", "希望参与标注"), Map.class);
+        ResponseEntity<Map> applied = write(applicant, HttpMethod.POST, "/api/v1/role-applications",
+                Map.of("requestedRole", "ANNOTATOR", "reason", "希望参与标注"), null, UUID.randomUUID(), Map.class);
         assertThat(applied.getStatusCode().value()).isEqualTo(201);
         assertThat(applied.getBody().get("state")).isEqualTo("PENDING");
 
@@ -65,17 +67,20 @@ class AuthPermissionIT extends AbstractFlowIT {
         assertThat(pending).isNotEmpty();
         String applicationId = applied.getBody().get("id").toString();
 
-        ResponseEntity<Map> decided = api().post(admin,
-                "/api/v1/admin/role-applications/" + applicationId + "/decision",
-                Map.of("decision", "APPROVE"), Map.class);
+        String decisionPath = "/api/v1/admin/role-applications/" + applicationId + "/decision";
+        UUID decisionKey = UUID.randomUUID();
+        ResponseEntity<Map> decided = write(admin, HttpMethod.POST, decisionPath,
+                Map.of("decision", "APPROVE"), 0L, decisionKey, Map.class);
         assertThat(decided.getStatusCode().value()).isEqualTo(200);
         assertThat(decided.getBody().get("state")).isEqualTo("APPROVED");
 
-        // 已审批的重复决定不再改变结果
-        Map<?, ?> again = api().post(admin,
-                "/api/v1/admin/role-applications/" + applicationId + "/decision",
-                Map.of("decision", "REJECT"), Map.class).getBody();
-        assertThat(again.get("state")).isEqualTo("APPROVED");
+        // 已审批的重复或反向决定不再改变结果。
+        var opposite = write(admin, HttpMethod.POST, decisionPath, Map.of("decision", "REJECT"),
+                1L, UUID.randomUUID(), Map.class);
+        assertThat(opposite.getStatusCode().value()).isEqualTo(409);
+        var again = write(admin, HttpMethod.POST, decisionPath, Map.of("decision", "APPROVE"),
+                0L, decisionKey, Map.class);
+        assertThat(again.getBody()).isEqualTo(decided.getBody());
 
         Map<?, ?> meAfter = api().get(applicant, "/api/v1/auth/me", Map.class).getBody();
         List<?> rolesAfter = (List<?>) meAfter.get("roles");
@@ -88,8 +93,8 @@ class AuthPermissionIT extends AbstractFlowIT {
         String login = uniqueLogin("selfapply");
         api().register(login, "普通用户", DEMO_PASSWORD);
         TestApi.Session session = api().login(login, DEMO_PASSWORD);
-        ResponseEntity<Map> response = api().post(session, "/api/v1/role-applications",
-                Map.of("requestedRole", "TEACHER"), Map.class);
+        ResponseEntity<Map> response = write(session, HttpMethod.POST, "/api/v1/role-applications",
+                Map.of("requestedRole", "TEACHER"), null, UUID.randomUUID(), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(403);
     }
 
@@ -99,27 +104,35 @@ class AuthPermissionIT extends AbstractFlowIT {
         fixtures.user(adminLogin, "ADMIN");
         TestApi.Session admin = api().login(adminLogin, DEMO_PASSWORD);
         String login = uniqueLogin("target");
-        ResponseEntity<Map> created = api().post(admin, "/api/v1/admin/users", Map.of(
+        ResponseEntity<Map> created = write(admin, HttpMethod.POST, "/api/v1/admin/users", Map.of(
                 "loginName", login, "displayName", "目标账号", "password", DEMO_PASSWORD,
-                "roles", List.of("STUDENT")), Map.class);
+                "roles", List.of("STUDENT")), null, UUID.randomUUID(), Map.class);
         assertThat(created.getStatusCode().value()).isEqualTo(201);
         String userId = created.getBody().get("userId").toString();
 
         TestApi.Session target = api().login(login, DEMO_PASSWORD);
         assertThat(api().get(target, "/api/v1/auth/me", Map.class).getStatusCode().value()).isEqualTo(200);
 
-        ResponseEntity<Void> reset = api().post(admin, "/api/v1/admin/users/" + userId + "/password-reset",
-                Map.of("password", "new-password-123"), Void.class);
+        ResponseEntity<Void> reset = write(admin, HttpMethod.POST, "/api/v1/admin/users/" + userId + "/password-reset",
+                Map.of("password", "new-password-123"), 0L, null, Void.class);
         assertThat(reset.getStatusCode().value()).isEqualTo(204);
         // 重置口令立即撤销原会话
         assertThat(api().get(target, "/api/v1/auth/me", Map.class).getStatusCode().value()).isEqualTo(401);
 
-        ResponseEntity<Void> disabled = api().patch(admin, "/api/v1/admin/users/" + userId + "/status",
-                Map.of("status", "DISABLED"), Void.class);
+        ResponseEntity<Map> disabled = write(admin, HttpMethod.PATCH, "/api/v1/admin/users/" + userId + "/status",
+                Map.of("status", "DISABLED"), 1L, UUID.randomUUID(), Map.class);
         assertThat(disabled.getStatusCode().is2xxSuccessful()).isTrue();
         ResponseEntity<Map> loginAttempt = rest.postForEntity("/api/v1/auth/login",
                 Map.of("loginName", login, "password", "new-password-123"), Map.class);
         assertThat(loginAttempt.getStatusCode().value()).isEqualTo(401);
+    }
+
+    private <T> ResponseEntity<T> write(TestApi.Session user, HttpMethod method, String path,
+                                        Object body, Long revision, UUID key, Class<T> responseType) {
+        var headers = api().headers(user, true);
+        if (revision != null) headers.setIfMatch("\"" + revision + "\"");
+        if (key != null) headers.set("Idempotency-Key", key.toString());
+        return rest.exchange(path, method, new HttpEntity<>(body, headers), responseType);
     }
 
     @Test
@@ -133,7 +146,7 @@ class AuthPermissionIT extends AbstractFlowIT {
         TestApi.Session outsider = api().login(outsiderLogin, DEMO_PASSWORD);
 
         assertThat(api().get(outsider, "/api/v1/tasks/" + taskId, Map.class).getStatusCode().value())
-                .isEqualTo(403);
+                .isEqualTo(404);
         assertThat(api().get(outsider, "/api/v1/tasks/" + taskId + "/drafts/me", Map.class)
                 .getStatusCode().value()).isEqualTo(403);
 
@@ -144,6 +157,6 @@ class AuthPermissionIT extends AbstractFlowIT {
         assertThat(api().get(admin, "/api/v1/tasks/" + taskId + "/drafts/me", Map.class)
                 .getStatusCode().value()).isEqualTo(403);
         assertThat(api().get(admin, "/api/v1/tasks/" + taskId, Map.class).getStatusCode().value())
-                .isEqualTo(403);
+                .isEqualTo(404);
     }
 }

@@ -25,8 +25,8 @@ class CurrentRoleReadIT extends AbstractFlowIT {
         assertThat(api().get(session, "/api/v1/tasks/" + id, Map.class).getStatusCode().value()).isEqualTo(200);
         jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code=?",
                 UUID.fromString(session.userId()), role);
-        assertThat(api().get(session, "/api/v1/tasks", List.class).getBody()).isEmpty();
-        assertThat(api().get(session, "/api/v1/tasks/" + id, Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat((List<?>) api().get(session, "/api/v1/tasks", Map.class).getBody().get("items")).isEmpty();
+        assertThat(api().get(session, "/api/v1/tasks/" + id, Map.class).getStatusCode().value()).isEqualTo(404);
         assertThat(jdbc.queryForObject("select count(*) from task_member where task_id=? and user_id=? and ended_at is null",
                 Integer.class, UUID.fromString(id), UUID.fromString(session.userId()))).isEqualTo(1);
     }
@@ -49,7 +49,7 @@ class CurrentRoleReadIT extends AbstractFlowIT {
         var detail = api().get(session, "/api/v1/tasks/" + id, Map.class);
         assertThat(detail.getStatusCode().value()).isEqualTo(200);
         assertThat(detail.getBody().get(capability)).isEqualTo(false);
-        var listed = (Map<?, ?>) api().get(session, "/api/v1/tasks", List.class).getBody().getFirst();
+        var listed = (Map<?, ?>) ((List<?>) api().get(session, "/api/v1/tasks", Map.class).getBody().get("items")).getFirst();
         assertThat(listed.get(capability)).isEqualTo(false);
     }
 
@@ -67,7 +67,8 @@ class CurrentRoleReadIT extends AbstractFlowIT {
         assertThat(api().get(session, "/api/v1/activities/" + id, Map.class).getStatusCode().value()).isEqualTo(200);
         jdbc.update("update role_grant set revoked_at=now() where user_id=? and role_code=?",
                 UUID.fromString(session.userId()), role);
-        assertThat(api().get(session, "/api/v1/activities", List.class).getBody()).isEmpty();
+        var activities = api().get(session, "/api/v1/activities", Map.class).getBody();
+        assertThat((List<?>) activities.get("items")).isEmpty();
         assertThat(api().get(session, "/api/v1/activities/" + id, Map.class).getStatusCode().value()).isEqualTo(404);
     }
 }

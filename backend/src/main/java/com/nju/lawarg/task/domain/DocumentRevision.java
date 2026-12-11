@@ -1,5 +1,7 @@
 package com.nju.lawarg.task.domain;
 
+import com.nju.lawarg.common.port.ScopeReadPort.RedactionEvidence;
+
 import java.time.Instant;
 import java.util.UUID;
 
@@ -12,5 +14,18 @@ public record DocumentRevision(
         String frozenText,
         String textHash,
         String parseNote,
-        Instant createdAt) {
+        Instant createdAt,
+        UUID revisedBy,
+        String redactionScope,
+        String redactionNote) {
+
+    public DocumentRevision(UUID id, UUID documentId, UUID sourceFileId, int revisionNo, String frozenText,
+                            String textHash, String parseNote, Instant createdAt) {
+        this(id, documentId, sourceFileId, revisionNo, frozenText, textHash, parseNote, createdAt, null, null, null);
+    }
+
+    public RedactionEvidence redaction() {
+        return redactionScope == null ? RedactionEvidence.unrecorded()
+                : new RedactionEvidence(true, redactionScope, redactionNote, revisedBy, createdAt);
+    }
 }

@@ -4,9 +4,11 @@ package com.nju.lawarg.annotation.api;
 import com.nju.lawarg.annotation.application.SegmentationService;
 import com.nju.lawarg.annotation.application.SegmentationMigrationAdvisor;
 import com.nju.lawarg.common.ApiException;
-import com.nju.lawarg.common.IdempotencyKey;
 import com.nju.lawarg.annotation.domain.MetricDefinition;
 import com.nju.lawarg.common.IfMatch;
+import com.nju.lawarg.common.OperationReceipts;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,8 +32,7 @@ public class SegmentationController {
     public record SaveProposalRequest(List<SegmentationService.SpanInput> spans) {
     }
 
-    public record SubmitProposalRequest(Long revision, UUID operationId) {
-    }
+    public record ProposalFeedbackRequest(String note) {}
 
     public record MetricRequest(UUID definitionId, List<UUID> proposalIds, BigDecimal value, String evidence) {
     }
@@ -59,27 +60,45 @@ public class SegmentationController {
             @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch,
             @RequestBody SaveProposalRequest request) {
         long revision = IfMatch.draftRevision(ifMatch, ifNoneMatch);
+        if (revision == 0 && ifNoneMatch == null) {
+            throw new ApiException(org.springframework.http.HttpStatus.PRECONDITION_REQUIRED,
+                    "INITIAL_PROPOSAL_PRECONDITION", "首次保存提案须携带 If-None-Match: *");
+        }
         var view = IfMatch.precondition(() -> segmentation.saveProposal(taskId, request.spans(), revision));
         return ResponseEntity.ok().eTag(String.valueOf(view.revision())).body(view);
     }
 
-    @PostMapping("/segmentation-proposals/submit")
-    public Map<String, Object> submit(@PathVariable UUID taskId,
-                                      @RequestBody(required = false) SubmitProposalRequest request,
-                                      @RequestHeader(value = "Idempotency-Key", required = false) String key,
-                                      @RequestHeader(value = "If-Match", required = false) String ifMatch) {
-        Long legacyRevision = request == null ? null : request.revision();
-        UUID legacyOperation = request == null ? null : request.operationId();
-        // Compatibility for clients which already send an explicit body revision.
-        if (ifMatch == null && legacyRevision != null) {
-            return segmentation.submitProposal(taskId, legacyRevision, IdempotencyKey.resolve(key, legacyOperation));
-        }
+    @PostMapping({"/segmentation-proposals/me/submit", "/segmentation-proposals/submit"})
+    public ResponseEntity<SegmentationService.ProposalSubmission> submit(@PathVariable UUID taskId,
+            @RequestBody(required = false) Map<String, Object> body,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
         long revision = IfMatch.require(ifMatch);
-        if (legacyRevision != null && legacyRevision != revision) {
-            throw ApiException.badRequest("If-Match 与请求正文修订号不一致");
-        }
-        UUID operation = IdempotencyKey.resolve(key, legacyOperation);
-        return IfMatch.precondition(() -> segmentation.submitProposal(taskId, revision, operation));
+        UUID operation = OperationReceipts.requireOperation(key);
+        if (body != null && !body.isEmpty()) throw ApiException.badRequest("提交条件应通过请求头传递");
+        var result = IfMatch.precondition(() -> segmentation.submitProposal(taskId, revision, operation));
+        return ResponseEntity.ok().eTag(Long.toString(result.revision())).body(result);
+    }
+
+    @PostMapping("/segmentation-proposals/{proposalId}/feedback")
+    public ResponseEntity<?> returnProposal(@PathVariable UUID taskId, @PathVariable UUID proposalId,
+            @RequestBody ProposalFeedbackRequest body,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        long revision = IfMatch.require(ifMatch);
+        UUID operation = OperationReceipts.requireOperation(key);
+        return ResponseEntity.status(201).body(IfMatch.precondition(
+                () -> segmentation.returnProposal(taskId, proposalId, body.note(), revision, operation)));
+    }
+
+    @PostMapping("/segmentation-proposals/me/revisions")
+    public ResponseEntity<SegmentationService.ProposalView> reviseProposal(@PathVariable UUID taskId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        long revision = IfMatch.require(ifMatch);
+        UUID operation = OperationReceipts.requireOperation(key);
+        var view = IfMatch.precondition(() -> segmentation.reviseOwnProposal(taskId, revision, operation));
+        return ResponseEntity.status(201).eTag(Long.toString(view.revision())).body(view);
     }
 
     @GetMapping("/unified-segments")
@@ -99,8 +118,17 @@ public class SegmentationController {
     }
 
     @GetMapping("/segmentation-proposals")
-    public List<SegmentationService.ProposalSummary> list(@PathVariable UUID taskId) {
-        return segmentation.listProposals(taskId);
+    public PageView<SegmentationService.ProposalSummary> list(@PathVariable UUID taskId,
+            @RequestParam(required = false) UUID ownerId, @RequestParam(required = false) String state,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int pageSize) {
+        return segmentation.listProposals(taskId, ownerId, state, new PageRequest(page, pageSize));
+    }
+
+    @GetMapping("/unified-segmentations")
+    public PageView<SegmentationService.UnifiedHistory> unifiedHistory(@PathVariable UUID taskId,
+            @RequestParam(required = false) UUID versionId,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int pageSize) {
+        return segmentation.unifiedHistory(taskId, versionId, new PageRequest(page, pageSize));
     }
 
     @GetMapping("/metric-definitions")
@@ -126,7 +154,8 @@ public class SegmentationController {
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestHeader(value = "If-Match", required = false) String ifMatch) {
         long revision = IfMatch.require(ifMatch);
-        UUID operation = IdempotencyKey.resolve(key, request.operationId());
+        UUID operation = OperationReceipts.requireOperation(key);
+        if (request.operationId() != null) throw ApiException.badRequest("统一切割操作键须通过请求头传递");
         var result = IfMatch.precondition(() -> segmentation.confirmUnified(taskId, request.proposalIds(),
                 request.spans(), request.metricId(), request.reason(), operation, revision));
         var response = ResponseEntity.ok();

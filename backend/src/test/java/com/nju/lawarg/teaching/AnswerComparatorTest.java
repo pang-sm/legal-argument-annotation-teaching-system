@@ -92,6 +92,25 @@ class AnswerComparatorTest {
     }
 
     @Test
+    void sameSupportReceivesItemFeedbackAccordingToTheConfiguredDirection() {
+        String relationId = "support";
+        var payload = attempt(List.of(), List.of(new TeachingAttemptPayload.RelationAnswer(relationId, "S",
+                List.of(new TeachingAttemptPayload.Arg("S1", null), new TeachingAttemptPayload.Arg("S2", null)))),
+                List.of(relationId));
+        var matching = comparator.compare(payload, List.of(new AnswerComparator.AnswerItemSpec(
+                "question", relationId, "RELATION_DIRECTION", "{\"canonicalKey\":\"S(P:S1,P:S2)\"}", "§5.1.1", true)));
+        var reversed = comparator.compare(payload, List.of(new AnswerComparator.AnswerItemSpec(
+                "question", relationId, "RELATION_DIRECTION", "{\"canonicalKey\":\"S(P:S2,P:S1)\"}", "§5.1.1", true)));
+
+        assertThat(matching.comparable()).isEqualTo(1);
+        assertThat(reversed.comparable()).isEqualTo(1);
+        assertThat(matching.items()).containsExactly(new AnswerComparator.ItemOutcome("question", relationId,
+                "RELATION_DIRECTION", "S(P:S1,P:S2)", "S(P:S1,P:S2)", true, "关系结构一致", "§5.1.1", "ANSWERED"));
+        assertThat(reversed.items()).containsExactly(new AnswerComparator.ItemOutcome("question", relationId,
+                "RELATION_DIRECTION", "S(P:S2,P:S1)", "S(P:S1,P:S2)", false, "关系类型或方向不同", "§5.1.1", "ANSWERED"));
+    }
+
+    @Test
     void noConfiguredItemsProducesNoScore() {
         var outcome = comparator.compare(attempt(List.of(), List.of(), List.of()), List.of());
         assertThat(outcome.hasScore()).isFalse();

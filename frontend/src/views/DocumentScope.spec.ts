@@ -8,7 +8,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), form: vi.fn(), post: vi.fn
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(api.get).mockImplementation(async (path) => path === '/documents/mine' ? { items: [] } : [])
+  vi.mocked(api.get).mockImplementation(async (path) => path === '/guides?state=ACTIVE' ? { items: [] } : path === '/documents/mine' ? { items: [] } : [])
   vi.mocked(api.form).mockResolvedValue({ documentId: 'doc', revisionId: 'rev', title: '测试', frozenText: '甲𠀀，乙。', textLengthCp: 5, candidateStartCp: 0, candidateEndCp: 5, warnings: [], answerPublic: true })
   vi.mocked(api.post).mockResolvedValue({ id: 'scope' })
 })

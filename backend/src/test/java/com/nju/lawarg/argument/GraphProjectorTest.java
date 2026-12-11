@@ -230,6 +230,35 @@ class GraphProjectorTest {
     }
 
     @Test
+    void anUnusualSupportRemainsAStructureToReviewWithoutALegalFinding() throws Exception {
+        var id = UUID.randomUUID().toString();
+        var support = new ArgumentPayload.RelationNodeInput(id, "S", List.of(seg(P2), seg(P3)));
+        var result = validator.validate(new ArgumentPayload("1.0", List.of(), List.of(support), List.of(id)),
+                guide, labels, true, true);
+        assertThat(result.ok()).isTrue();
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.warnings()).singleElement().satisfies(warning -> {
+            assertThat(warning.code()).isEqualTo("UNUSUAL_SUPPORT_DIRECTION");
+            assertThat(warning.objectId()).isEqualTo(id);
+            assertThat(warning.guideSection()).isEqualTo("§5.1.1");
+            assertThat(warning.message()).isEqualTo("个别规范判断支持一般规范/事实判断在理论上少见，请复核");
+        });
+
+        var graph = projector.project(result.normalized(),
+                segment -> segment.equals(P2) ? "P2" : "P3", segment -> segment.equals(P2) ? 2 : 3);
+        assertThat(edge(graph, P2, id).arrow()).isFalse();
+        assertThat(edge(graph, id, P3).arrow()).isTrue();
+        var svg = new com.nju.lawarg.argument.graph.SvgRenderer().render(graph, Map.of());
+        var xml = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(new java.io.ByteArrayInputStream(svg.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(xml.getDocumentElement().getAttribute("aria-label")).isEqualTo("法律论证结构图");
+        var text = xml.getElementsByTagName("text");
+        assertThat(text.getLength()).isEqualTo(2);
+        assertThat(List.of(text.item(0).getTextContent(), text.item(1).getTextContent()))
+                .containsExactlyInAnyOrder("P2", "P3");
+    }
+
+    @Test
     void emptyRelationsProduceEmptyGraph() {
         GraphView graph = projector.project(NormalizedRelations.empty(), id -> "P?", id -> 0);
         assertThat(graph.nodes()).isEmpty();

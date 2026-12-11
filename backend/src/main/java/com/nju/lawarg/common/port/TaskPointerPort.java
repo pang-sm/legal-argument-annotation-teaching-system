@@ -8,4 +8,6 @@ public interface TaskPointerPort {
     void setActiveSegmentation(UUID taskId, UUID unifiedSegVersionId);
 
     void setFinalSnapshot(UUID taskId, UUID finalSnapshotId);
+
+    void setDemoPreparation(UUID taskId, UUID snapshotId, Long preparedRevision);
 }

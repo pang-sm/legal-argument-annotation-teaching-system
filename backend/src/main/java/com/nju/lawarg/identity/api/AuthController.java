@@ -6,7 +6,7 @@ import com.nju.lawarg.identity.application.CurrentSession;
 import com.nju.lawarg.identity.application.CurrentUser;
 import com.nju.lawarg.identity.application.CurrentUserHolder;
 import com.nju.lawarg.identity.application.IdentityService;
-import com.nju.lawarg.identity.domain.UserAccount;
+import com.nju.lawarg.common.OperationReceipts;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -18,12 +18,12 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -56,13 +56,10 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<Map<String, Object>> register(@Valid @RequestBody RegisterRequest request) {
-        UserAccount account = identity.register(request.loginName(), request.displayName(), request.password());
-        return ResponseEntity.status(201).body(Map.of(
-                "userId", account.id().toString(),
-                "loginName", account.loginName(),
-                "displayName", account.displayName(),
-                "roles", List.of()));
+    public ResponseEntity<IdentityService.RegistrationResult> register(@Valid @RequestBody RegisterRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        return ResponseEntity.status(201).body(identity.register(request.loginName(), request.displayName(),
+                request.password(), OperationReceipts.requireOperation(key)));
     }
 
     @PostMapping("/login")

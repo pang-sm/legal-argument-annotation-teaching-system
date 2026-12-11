@@ -40,15 +40,14 @@ public class ExpressionFormatter {
         }
         List<String> parts = new ArrayList<>();
         for (NormalizedRelations.Arg arg : node.args()) {
+            if (node.kind() != RelationKind.I) arg = aliases.project(arg);
             if (arg instanceof NormalizedRelations.SegmentArg segment) {
-                String id = segment.segmentId();
-                parts.add(labelOf.apply(node.kind() == RelationKind.I ? id : aliases.segments().getOrDefault(id, id)));
+                parts.add(labelOf.apply(segment.segmentId()));
             } else if (arg instanceof NormalizedRelations.NodeArg ref) {
-                String representative = node.kind() == RelationKind.I ? null : aliases.relations().get(ref.nodeId());
-                parts.add(representative == null ? format(ref.nodeId(), byId, labelOf, aliases, depth + 1)
-                        : labelOf.apply(representative));
+                parts.add(format(ref.nodeId(), byId, labelOf, aliases, depth + 1));
             }
         }
-        return node.kind().name() + "(" + String.join(", ", parts) + ")";
+        var ordered = node.kind() == RelationKind.J ? new java.util.LinkedHashSet<>(parts) : parts;
+        return node.kind().name() + "(" + String.join(", ", ordered) + ")";
     }
 }

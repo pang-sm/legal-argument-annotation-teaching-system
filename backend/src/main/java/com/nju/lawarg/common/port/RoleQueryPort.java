@@ -12,4 +12,7 @@ public interface RoleQueryPort {
     Set<String> rolesOf(UUID userId);
 
     boolean isActive(UUID userId);
+
+    /** Holds the active account and role stable until the calling write transaction commits. */
+    boolean lockActiveRole(UUID userId, String role);
 }

@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    password: ${LAWARG_DB_PASSWORD}
+
+lawarg:
+  security:
+    csrf-secret: ${LAWARG_CSRF_SECRET}
+    secure-cookies: true
+  seed:
+    enabled: false

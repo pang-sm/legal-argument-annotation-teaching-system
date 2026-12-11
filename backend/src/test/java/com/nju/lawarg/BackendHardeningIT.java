@@ -97,7 +97,7 @@ class BackendHardeningIT extends SupportFlows {
             default -> "/adjudication-draft";
         };
         assertThat(api().get(session, "/api/v1/tasks/" + taskId + route, Map.class)
-                .getStatusCode().value()).isEqualTo(403);
+                .getStatusCode().value()).isEqualTo("CREATOR".equals(role) ? 404 : 403);
     }
 
     @Test
@@ -111,8 +111,8 @@ class BackendHardeningIT extends SupportFlows {
                 "/api/v1/files/" + exported.getBody().get("fileId") + "/download", String.class);
         assertThat(response.getStatusCode().value()).isEqualTo(404);
         var records = api().get(login(flow.world().annotatorBLogin()),
-                "/api/v1/tasks/" + flow.taskId() + "/exports", List.class);
-        assertThat(records.getBody()).isEmpty();
+                "/api/v1/tasks/" + flow.taskId() + "/exports", Map.class);
+        assertThat((List<?>) records.getBody().get("items")).isEmpty();
     }
 
     @ParameterizedTest

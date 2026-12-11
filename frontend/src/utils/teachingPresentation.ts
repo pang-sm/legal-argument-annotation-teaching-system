@@ -1,3 +1,4 @@
+import type { TeachingCandidate, TeachingEligibility } from '@/api/types'
 import type { FeedbackView, GuideSection } from '@/api/types'
 
 type Label = { code: string; definition?: string }
@@ -90,4 +91,22 @@ export function teachingFeedbackStatus(item: Pick<FeedbackView, 'answerStatus' |
 export function teachingQuestionTitle(dimension: string, itemKey: string) {
   if (dimension === 'ELEMENT_LABEL') return `要素类型题 · 片段 ${itemKey}`
   return `${teachingDimension(dimension)}题 · ${readableTeachingRelation(itemKey)}`
+}
+
+export function teachingEligibilityLabel(eligibility: TeachingEligibility) {
+  return eligibility === 'STUDENT' ? '学生' : '培训标注员'
+}
+
+export function teachingCandidates(
+  students: Pick<TeachingCandidate, 'id' | 'displayName'>[],
+  annotators: Pick<TeachingCandidate, 'id' | 'displayName'>[]
+): TeachingCandidate[] {
+  const candidates = new Map<string, TeachingCandidate>()
+  for (const student of students) candidates.set(student.id, { ...student, eligibility: 'STUDENT' })
+  for (const annotator of annotators) {
+    if (!candidates.has(annotator.id)) {
+      candidates.set(annotator.id, { ...annotator, eligibility: 'TRAINED_ANNOTATOR' })
+    }
+  }
+  return [...candidates.values()]
 }

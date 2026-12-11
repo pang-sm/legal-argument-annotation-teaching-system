@@ -8,7 +8,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn() }, errorMessage: (e: Error)
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 beforeEach(() => {
   vi.clearAllMocks(); route.query = {}
-  vi.mocked(api.get).mockImplementation(async path => path === '/tasks/task' ? { name: '历史成果', currentFinalId: null } : path.endsWith('/snapshots') ? [{ snapshotId: 'personal', sourceKind: 'PERSONAL', ownerName: '标注员', valid: true }] : path.endsWith('/exports') ? [{ id: 'export', snapshotId: 'old-final', format: 'JSON', state: 'SUCCESS' }] : { valid: !path.endsWith('/old-final'), result: { provenance: { sourceKind: path.endsWith('/old-final') ? 'FINAL' : 'PERSONAL' } }, graph: null, warnings: [] })
+  vi.mocked(api.get).mockImplementation(async path => path === '/tasks/task' ? { name: '历史成果', currentFinalId: null } : path.endsWith('/snapshots') ? [{ snapshotId: 'personal', sourceKind: 'PERSONAL', ownerName: '标注员', valid: true }] : path.includes('/exports?page=') ? { page: 1, total: 1, items: [{ id: 'export', snapshotId: 'old-final', format: 'JSON', state: 'SUCCESS' }] } : { valid: !path.endsWith('/old-final'), result: { provenance: { sourceKind: path.endsWith('/old-final') ? 'FINAL' : 'PERSONAL' } }, graph: null, warnings: [] })
 })
 it('最终指针已清除时仍可按真实快照引用查阅历史失效成果，导出禁用', async () => {
   route.query.snapshot = 'old-final'
@@ -35,7 +35,7 @@ it('在已归档版本中展示实际的裁定、复核及替代版本', async (
   vi.mocked(api.get).mockImplementation(async path => {
     if (path === '/tasks/task') return { name: '历史成果', currentFinalId: 'new' }
     if (path.endsWith('/snapshots')) return [old, { ...old, snapshotId: 'new', valid: true }]
-    if (path.endsWith('/exports')) return []
+    if (path.includes('/exports?page=')) return { page: 1, total: 0, items: [] }
     return { valid: false, graph: null, warnings: [], result: {
       document: { caseMetadata: { caseNo: '测试案号-归档' } }, documentRevision: { revisionNo: 2 },
       validity: { reasonCode: 'ADJUDICATION_CHANGED', replacementSnapshotId: 'new' },

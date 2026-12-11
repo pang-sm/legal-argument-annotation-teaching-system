@@ -8,12 +8,21 @@ export interface Me {
   csrfToken: string
 }
 
+export interface PageView<T> {
+  items: T[]
+  page: number
+  pageSize: number
+  total: number
+}
+
 export interface GuideVersion {
   id: string
   versionCode: string
   state: string
   sourceHash: string
-  effectiveAt?: string
+  effectiveAt?: string | null
+  sourceName?: string | null
+  revision: number
 }
 
 export interface GuideSection {
@@ -36,11 +45,31 @@ export interface LabelDefinition {
   definition: string
 }
 
+export interface GuideRelationRule {
+  code: string
+  ordered: boolean
+  minimumArguments: number
+  maximumArguments?: number | null
+  definition: string
+}
+
+export interface GuidePreview {
+  originalName: string
+  sourceHash: string
+  suggestedVersion?: string | null
+  text: string
+  truncated: boolean
+  parseNote: string
+  warnings: string[]
+}
+
 export interface RuleSet {
   versionId: string
   versionCode: string
   sections: GuideSection[]
   labels: LabelDefinition[]
+  relationRules?: GuideRelationRule[]
+  revision?: number
 }
 
 export interface MemberView {
@@ -70,6 +99,9 @@ export interface TaskView {
   revision: number
   activeSegId?: string | null
   currentFinalId?: string | null
+  publishedDemoId?: string | null
+  demoPreparedId?: string | null
+  demoPreparedRevision?: number | null
   unifiedConfirmed: boolean
   finalExists: boolean
   annotatorCount: number
@@ -96,7 +128,14 @@ export interface SegmentView {
   propositionText?: string | null
 }
 
+export interface ProposalFeedback {
+  proposalId: string
+  note: string
+  recordedAt: string
+}
+
 export interface ProposalView {
+  feedback?: ProposalFeedback | null
   segVersionId?: string | null
   state: string
   revision: number
@@ -342,7 +381,7 @@ export interface ComparisonRoundWorkspace {
 export interface RelationTarget {
   targetKey: string
   status: string
-  sources: { snapshotId: string; rootNodeId: string }[]
+  sources: { snapshotId: string; rootNodeId: string; originalTargetKey?: string }[]
   decisionId?: string
 }
 
@@ -367,6 +406,7 @@ export interface AdjudicationDraft {
   decisions: DecisionView[]
   submissions: SubmissionColumn[]
   pendingReviews: number
+  resolvedReviews?: number
   validity: string
   taskRevision: number
 }
@@ -401,10 +441,18 @@ export interface TeachingScore {
   comparable: number
 }
 
+export type TeachingEligibility = 'STUDENT' | 'TRAINED_ANNOTATOR'
+
+export interface TeachingCandidate {
+  id: string
+  displayName: string
+  eligibility: TeachingEligibility
+}
+
 export interface ActivityMember {
   userId: string
   displayName: string
-  eligibility: string
+  eligibility: TeachingEligibility
   active: boolean
 }
 
@@ -463,6 +511,10 @@ export interface TrainingRelation {
   args: { segmentKey?: string | null; relationId?: string | null }[]
 }
 
+export interface TeachingAttemptCondition {
+  segVersionId: string
+}
+
 export interface AttemptView {
   activityId: string
   revision: string
@@ -480,6 +532,30 @@ export interface AttemptView {
   comparable?: number | null
   historicalScore?: TeachingScore | null
   standardSegVersionId?: string | null
+  attemptNo?: number
+  history?: TrainingSubmission[]
+}
+
+export interface TrainingSubmission {
+  snapshotId: string
+  attemptNo: number
+  submittedAt: string
+  answerVersion: number | null
+}
+
+export interface TeachingNote {
+  id: string
+  issueId: string
+  version: number
+  previousRevisionId: string | null
+  noteKind: 'DIFFICULT_ITEM' | 'CALIBRATION_SUGGESTION'
+  content: string
+  sourceFeedbackIds: string[]
+  createdBy: string
+  createdAt: string
+  revisedBy: string
+  revisedAt: string
+  current: boolean
 }
 
 export interface FeedbackView {
@@ -603,6 +679,7 @@ export interface AdminUser {
   status: string
   roles: string[]
   createdAt: string
+  revision: number
 }
 
 export interface RoleApplication {
@@ -614,6 +691,9 @@ export interface RoleApplication {
   decidedBy?: string | null
   decidedAt?: string | null
   createdAt: string
+  revision: number
+  applicantName?: string
+  applicantRoles?: string[]
 }
 
 export interface CaseMetadata {

@@ -27,7 +27,7 @@ public class ScopeReadService implements ScopeReadPort {
         var revision = ctx.revision();
         return new ScopeEvidence(view(ctx), revision.id(), revision.revisionNo(), revision.textHash(),
                 ctx.document().sourceUri(), ctx.scope().confirmedAt(), com.nju.lawarg.common.Json.mapper().valueToTree(
-                        documents.metadata(ctx.document().id(), ctx.document().documentType())));
+                        documents.metadata(ctx.document().id(), ctx.document().documentType())), revision.redaction());
     }
 
     private DocumentRepository.ScopeContext context(UUID scopeId) {

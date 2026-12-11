@@ -16,7 +16,7 @@ const task = { id: 'one', kind: 'FORMAL', name: '任务', guideVersionId: 'guide
 const proposal = { revision: 1, state: 'DRAFT', reasonText: '甲，乙。', reasonLengthCp: 4, spans: [{ startCp: 0, endCp: 2 }, { startCp: 2, endCp: 4 }] }
 const draft = { revision: 1, segments: [{ segmentId: 's1', ordinal: 1, quote: '甲，', startCp: 0, endCp: 2 }], elements: [], relationNodes: [], roots: [], expressions: [], warnings: [], validity: 'VALID' }
 const activity = { id: 'one', name: '活动', guideVersionId: 'guide', segments: [{ key: 'S1', quote: '甲' }, { key: 'S2', quote: '乙' }], members: [] }
-const attempt = { revision: '1', submitted: false, elements: [], relationNodes: [], roots: [] }
+const attempt = { standardSegVersionId: 'cut', revision: '1', submitted: false, elements: [], relationNodes: [], roots: [] }
 const wrappers: VueWrapper[] = []
 function button(wrapper: VueWrapper, text: string) { return wrapper.findAll('button').find(b => b.text() === text)! }
 async function render(component: any, path = '/edit/one') {
@@ -82,7 +82,7 @@ describe('未保存编辑离开保护（真实 router）', () => {
     vi.mocked(api.put).mockResolvedValueOnce({ ...attempt, revision: '2' })
     await button(wrapper, '保存草稿').trigger('click')
     await flushPromises()
-    expect(api.put).toHaveBeenLastCalledWith('/activities/one/attempts/me', expect.objectContaining({ expectedRevision: 1 }), 1)
+    expect(api.put).toHaveBeenLastCalledWith('/activities/one/attempts/me', expect.objectContaining({ segVersionId: 'cut' }), 1)
     vi.mocked(window.confirm).mockClear()
     await router.push('/away')
     expect(router.currentRoute.value.path).toBe('/away')
@@ -95,13 +95,14 @@ describe('未保存编辑离开保护（真实 router）', () => {
     vi.mocked(api.get).mockRejectedValueOnce(new Error('状态查询失败'))
     await button(wrapper, '确认提交').trigger('click')
     await flushPromises()
-    const first = vi.mocked(api.post).mock.calls[0][1]
+    const first = vi.mocked(api.post).mock.calls[0]
+    expect(first).toEqual(['/activities/one/attempts/submit', { segVersionId: 'cut' }, { ifMatch: 1, idempotencyKey: expect.any(String) }])
     expect(wrapper.text()).toContain('提交结果待确认')
     expect(button(wrapper, '保存草稿').attributes('disabled')).toBeDefined()
     expect(wrapper.find('select').attributes('disabled')).toBeDefined()
     await button(wrapper, '确认提交').trigger('click')
     await flushPromises()
-    expect(vi.mocked(api.post).mock.calls[1][1]).toEqual(first)
+    expect(vi.mocked(api.post).mock.calls[1]).toEqual(first)
     expect(api.put).not.toHaveBeenCalled()
   })
   it('提交响应丢失后读取到已提交状态会恢复提交结果，不重复创建提交', async () => {
@@ -135,7 +136,8 @@ describe('未保存编辑离开保护（真实 router）', () => {
     vi.mocked(api.get).mockRejectedValue(new Error('状态查询失败'))
     await button(wrapper, '确认提交').trigger('click')
     await flushPromises()
-    const first = vi.mocked(api.post).mock.calls[0][1]
+    const first = vi.mocked(api.post).mock.calls[0]
+    expect(first).toEqual(['/activities/one/attempts/submit', { segVersionId: 'cut' }, { ifMatch: 1, idempotencyKey: expect.any(String) }])
     await button(wrapper, '确认提交').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('提交结果待确认')
@@ -143,7 +145,7 @@ describe('未保存编辑离开保护（真实 router）', () => {
     expect(wrapper.find('select').attributes('disabled')).toBeDefined()
     await button(wrapper, '确认提交').trigger('click')
     await flushPromises()
-    expect(vi.mocked(api.post).mock.calls.map(call => call[1])).toEqual([first, first, first])
+    expect(vi.mocked(api.post).mock.calls).toEqual([first, first, first])
     expect(api.put).not.toHaveBeenCalled()
   })
 })
@@ -167,14 +169,14 @@ describe('教学详情加载失败', () => {
   it('已存在的答案版本加载失败不能误显示为尚未发布', async () => {
     vi.mocked(api.get).mockImplementation(async path => {
       if (path.endsWith('/answer-keys/current')) throw new Error('答案读取失败')
-      return path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER', answerKeyId: 'key' }
+      return path.endsWith('/summary') ? { rows: [] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER', answerKeyId: 'key' }
     })
     const { wrapper } = await render(ActivityView)
     expect(wrapper.find('[role="alert"]').text()).toContain('答案读取失败')
     expect(wrapper.text()).not.toContain('尚未发布')
   })
   it('教师刷新汇总失败保留旧汇总并持久标记上次数据', async () => {
-    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/summary') ? { rows: [{ learnerId: 's', displayName: '学生甲' }] } : path.endsWith('/notes') || path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER' })
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/summary') ? { rows: [{ learnerId: 's', displayName: '学生甲' }] } : path.endsWith('/notes') ? { items: [], page: 1, pageSize: 20, total: 0 } : path.startsWith('/directory') ? [] : path.includes('/guides/') ? { labels: [] } : { ...activity, myRole: 'TEACHER' })
     const { wrapper } = await render(ActivityView)
     vi.mocked(api.get).mockRejectedValueOnce(new Error('汇总读取失败'))
     await button(wrapper, '刷新汇总').trigger('click')
@@ -187,7 +189,7 @@ describe('教学详情加载失败', () => {
 describe('导出记录刷新失败', () => {
   it('导出生成后记录读取失败持久显示重试，保留并标明旧记录', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
-    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/snapshots') ? [{ snapshotId: 'snapshot', sourceKind: 'FINAL', valid: true, contentHash: 'hash' }] : path.includes('/results/') ? { valid: true, result: {}, graph: null, warnings: [] } : path.endsWith('/exports') ? [{ id: 'export', format: 'JSON', state: 'SUCCEEDED', snapshotId: 'snapshot' }] : task)
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/snapshots') ? [{ snapshotId: 'snapshot', sourceKind: 'FINAL', valid: true, contentHash: 'hash' }] : path.includes('/results/') ? { valid: true, result: {}, graph: null, warnings: [] } : path.includes('/exports?page=') ? { page: 1, total: 1, items: [{ id: 'export', format: 'JSON', state: 'SUCCEEDED', snapshotId: 'snapshot' }] } : task)
     vi.mocked(api.post).mockResolvedValue({ fileId: 'file' })
     const { wrapper } = await render(ResultView)
     vi.mocked(api.get).mockRejectedValueOnce(new Error('导出记录刷新失败'))

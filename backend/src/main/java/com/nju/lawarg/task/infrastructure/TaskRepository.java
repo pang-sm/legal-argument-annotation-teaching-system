@@ -1,9 +1,13 @@
 package com.nju.lawarg.task.infrastructure;
 
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.task.domain.AnnotationTask;
 import com.nju.lawarg.task.domain.TaskMember;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -22,6 +26,9 @@ public class TaskRepository {
             rs.getObject("created_by", UUID.class),
             rs.getObject("active_seg_id", UUID.class),
             rs.getObject("current_final_id", UUID.class),
+            rs.getObject("demo_prepared_id", UUID.class),
+            rs.getObject("demo_prepared_revision", Long.class),
+            rs.getObject("published_demo_id", UUID.class),
             rs.getString("demo_state"),
             rs.getLong("revision"),
             rs.getTimestamp("created_at").toInstant(),
@@ -78,16 +85,47 @@ public class TaskRepository {
 
     public void setActiveSegmentation(UUID taskId, UUID activeSegId) {
         jdbc.update("update annotation_task set active_seg_id = ?, current_final_id = null, "
-                        + "demo_state = case when demo_state = 'PUBLISHED' then 'PREPARING' else demo_state end, "
+                        + "demo_prepared_id = null, demo_prepared_revision = null, published_demo_id = null, "
+                        + "demo_state = case when kind = 'DEMO' then 'PREPARING' else demo_state end, "
                         + "revision = revision + 1, updated_at = now() where id = ?", activeSegId, taskId);
     }
 
     public void setFinalSnapshot(UUID taskId, UUID currentFinalId) {
         jdbc.update("update annotation_task set current_final_id = ?, "
-                        + "demo_state = case when current_final_id is not null and current_final_id is distinct from ?::uuid "
-                        + "and demo_state in ('PUBLISHED', 'IN_REVIEW') then 'PREPARING' else demo_state end, "
                         + "revision = revision + 1, updated_at = now() where id = ?",
-                currentFinalId, currentFinalId, taskId);
+                currentFinalId, taskId);
+    }
+
+    public void setDemoPreparation(UUID taskId, UUID snapshotId, Long preparedRevision) {
+        jdbc.update("""
+                update annotation_task set demo_prepared_id = ?, demo_prepared_revision = ?, published_demo_id = null,
+                    demo_state = case
+                      when demo_state = 'PUBLISHED' or (demo_prepared_id is not null and demo_state = 'IN_REVIEW')
+                        then 'PREPARING'
+                      else demo_state
+                    end, revision = revision + 1, updated_at = now()
+                where id = ?
+                """, snapshotId, preparedRevision, taskId);
+    }
+
+    public boolean validDemoPreparation(UUID snapshotId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from annotation_snapshot s where s.id = ? and s.source_kind = 'DEMO'
+                    and s.owner_id is null and coalesce((select v.state from version_validity v
+                    where v.object_kind = 'ANNOTATION_SNAPSHOT' and v.object_id = s.id
+                    order by v.event_order desc limit 1), 'VALID') = 'VALID')
+                """, Boolean.class, snapshotId));
+    }
+
+    public void publishDemo(AnnotationTask task, UUID reviewer, String note) {
+        jdbc.update("""
+                insert into demo_publication(snapshot_id, task_id, seg_version_id, guide_version_id, reviewed_by, review_note)
+                values (?, ?, ?, ?, ?, ?)
+                """, task.demoPreparedId(), task.id(), task.activeSegId(), task.guideVersionId(), reviewer, note);
+        jdbc.update("""
+                update annotation_task set published_demo_id = demo_prepared_id, demo_state = 'PUBLISHED',
+                    revision = revision + 1, updated_at = now() where id = ?
+                """, task.id());
     }
 
     public void setDemoState(UUID taskId, String state) {
@@ -117,8 +155,54 @@ public class TaskRepository {
                 """, TASK_MAPPER, userId, userId);
     }
 
+    public PageView<UUID> pageVisible(UUID userId, boolean creator, boolean annotator, boolean adjudicator,
+                                      boolean teacher, String kind, String stage, PageRequest page) {
+        var sql = new NamedParameterJdbcTemplate(jdbc);
+        var parameters = new MapSqlParameterSource()
+                .addValue("userId", userId).addValue("creator", creator).addValue("annotator", annotator)
+                .addValue("adjudicator", adjudicator).addValue("teacher", teacher)
+                .addValue("kind", kind).addValue("stage", stage)
+                .addValue("size", page.pageSize()).addValue("offset", page.offset());
+        String filtered = """
+                from annotation_task t
+                cross join lateral (
+                    select
+                      exists(select 1 from task_member m where m.task_id=t.id and m.user_id=:userId
+                          and m.ended_at is null and m.member_kind='ANNOTATOR') and :annotator as own_annotation,
+                      exists(select 1 from task_member m where m.task_id=t.id and m.user_id=:userId
+                          and m.ended_at is null and m.member_kind='ADJUDICATOR') and :adjudicator as own_review,
+                      :creator and (t.created_by=:userId or exists(select 1 from task_member m
+                          where m.task_id=t.id and m.user_id=:userId and m.ended_at is null
+                          and m.member_kind='MANAGER')) as own_management
+                ) rights
+                where (rights.own_annotation or rights.own_review or rights.own_management
+                    or (:teacher and t.kind='DEMO' and t.demo_state='PUBLISHED'))
+                  and (cast(:kind as text) is null or t.kind=:kind)
+                  and (cast(:stage as text) is null or :stage = case
+                    when t.kind='DEMO' and t.demo_state='PUBLISHED' then 'COMPLETED'
+                    when t.kind='FORMAL' and t.current_final_id is not null then 'COMPLETED'
+                    when t.active_seg_id is null then 'SEGMENTATION'
+                    when t.demo_state='IN_REVIEW' then 'ADJUDICATION'
+                    when rights.own_annotation and not rights.own_management and not rights.own_review then
+                      case when exists(select 1 from annotation_snapshot s
+                          where s.task_id=t.id and s.seg_version_id=t.active_seg_id and s.owner_id=:userId
+                            and s.source_kind='PERSONAL')
+                          then 'ADJUDICATION' else 'ANNOTATION' end
+                    when (select count(distinct s.owner_id) from annotation_snapshot s
+                          join task_member m on m.task_id=s.task_id and m.user_id=s.owner_id
+                               and m.member_kind='ANNOTATOR' and m.ended_at is null
+                          where s.task_id=t.id and s.seg_version_id=t.active_seg_id and s.source_kind='PERSONAL') >= 2
+                          then 'ADJUDICATION'
+                    else 'ANNOTATION' end)
+                """;
+        long total = sql.queryForObject("select count(*) " + filtered, parameters, Long.class);
+        List<UUID> items = sql.queryForList("select t.id " + filtered
+                + " order by t.created_at desc, t.id desc limit :size offset :offset", parameters, UUID.class);
+        return PageView.of(page, items, total);
+    }
+
     public List<AnnotationTask> publishedDemos() {
-        return jdbc.query("select * from annotation_task where kind = 'DEMO' and demo_state = 'PUBLISHED' "
+        return jdbc.query("select * from annotation_task where kind = 'DEMO' and published_demo_id is not null "
                 + "order by updated_at desc", TASK_MAPPER);
     }
 

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
-import type { AdminUser, RoleApplication } from '@/api/types'
+import type { AdminUser, PageView, RoleApplication } from '@/api/types'
+import { retryKey } from '@/utils/retryKey'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
@@ -18,27 +19,48 @@ const loaded = ref(false)
 const busy = ref(false)
 
 const createForm = ref({ loginName: '', displayName: '', password: '', roles: [] as string[] })
-const resetTarget = ref<string | null>(null)
+const resetTarget = ref<AdminUser | null>(null)
 const resetPassword = ref('')
 const showCreate = ref(false)
 const roleTarget = ref<string | null>(null)
 const roleDraft = ref<string[]>([])
 const roleBaseline = ref<string[]>([])
+const roleRevision = ref(0)
+const userPage = ref(1)
+const applicationPage = ref(1)
+const pageSize = 20
+const userTotal = ref(0)
+const applicationTotal = ref(0)
+const keyword = ref('')
+const roleFilter = ref('')
+const statusFilter = ref('')
+const applicationState = ref('PENDING')
+const requests = { create: retryKey(), roles: retryKey(), status: retryKey(), decision: retryKey() }
 function configureRoles(user: AdminUser) {
   roleTarget.value = user.id
+  roleRevision.value = user.revision
   roleDraft.value = [...user.roles]
   roleBaseline.value = [...user.roles]
 }
 
-const pending = computed(() => applications.value.filter((application) => application.state === 'PENDING'))
+const pendingView = computed(() => applicationState.value === 'PENDING')
 
 async function load() {
   loading.value = true
   try {
-    const loadedUsers = await api.get<AdminUser[]>('/admin/users')
-    const loadedApplications = await api.get<RoleApplication[]>('/admin/role-applications')
-    users.value = loadedUsers
-    applications.value = loadedApplications
+    const params = new URLSearchParams({ page: String(userPage.value), pageSize: String(pageSize) })
+    if (keyword.value.trim()) params.set('keyword', keyword.value.trim())
+    if (roleFilter.value) params.set('role', roleFilter.value)
+    if (statusFilter.value) params.set('status', statusFilter.value)
+    const [loadedUsers, loadedApplications] = await Promise.all([
+      api.get<PageView<AdminUser>>(`/users?${params}`),
+      api.get<PageView<RoleApplication>>(
+        `/role-applications?state=${applicationState.value}&page=${applicationPage.value}&pageSize=${pageSize}`)
+    ])
+    users.value = loadedUsers.items
+    userTotal.value = loadedUsers.total
+    applications.value = loadedApplications.items
+    applicationTotal.value = loadedApplications.total
     loaded.value = true
     error.value = ''
   } catch (e) {
@@ -52,7 +74,9 @@ async function load() {
 async function createUser() {
   busy.value = true
   try {
-    await api.post('/admin/users', createForm.value)
+    const input = createForm.value
+    await api.post('/users', input, { idempotencyKey: requests.create.forRequest(input) })
+    requests.create.clear()
     toastOk('账号已创建')
     createForm.value = { loginName: '', displayName: '', password: '', roles: [] }
     await load()
@@ -66,10 +90,15 @@ async function createUser() {
 async function saveRoles(user: AdminUser) {
   busy.value = true
   try {
-    await api.patch(`/admin/users/${user.id}/roles`, {
+    const input = {
       grant: roleDraft.value.filter(role => !roleBaseline.value.includes(role)),
       revoke: roleBaseline.value.filter(role => !roleDraft.value.includes(role))
+    }
+    const ifMatch = roleRevision.value
+    await api.patch(`/users/${user.id}/roles`, input, {
+      ifMatch, idempotencyKey: requests.roles.forRequest([user.id, ifMatch, input])
     })
+    requests.roles.clear()
     roleTarget.value = null
     toastOk('角色变更已保存，历史记录保留')
     await load()
@@ -80,9 +109,11 @@ async function saveRoles(user: AdminUser) {
 async function toggleStatus(user: AdminUser) {
   busy.value = true
   try {
-    await api.patch(`/admin/users/${user.id}/status`, {
-      status: user.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
+    const input = { status: user.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }
+    await api.patch(`/users/${user.id}/status`, input, {
+      ifMatch: user.revision, idempotencyKey: requests.status.forRequest([user.id, user.revision, input])
     })
+    requests.status.clear()
     toastOk('账号状态已更新')
     await load()
   } catch (e) {
@@ -99,10 +130,12 @@ async function doReset() {
   }
   busy.value = true
   try {
-    await api.post(`/admin/users/${resetTarget.value}/password-reset`, { password: resetPassword.value })
+    await api.post(`/users/${resetTarget.value.id}/password-reset`, { password: resetPassword.value },
+      { ifMatch: resetTarget.value.revision })
     toastOk('口令已重置，原会话已撤销')
     resetTarget.value = null
     resetPassword.value = ''
+    await load()
   } catch (e) {
     toastError(errorMessage(e))
   } finally {
@@ -113,7 +146,12 @@ async function doReset() {
 async function decide(application: RoleApplication, decision: 'APPROVE' | 'REJECT') {
   busy.value = true
   try {
-    await api.post(`/admin/role-applications/${application.id}/decision`, { decision })
+    await api.post(`/role-applications/${application.id}/decision`, { decision }, {
+      ifMatch: application.revision,
+      idempotencyKey: requests.decision.forRequest([application.id, application.revision, decision])
+    })
+    requests.decision.clear()
+    if (applications.value.length === 1 && applicationPage.value > 1) applicationPage.value--
     toastOk(decision === 'APPROVE' ? '已批准' : '已拒绝')
     await load()
   } catch (e) {
@@ -129,7 +167,6 @@ onMounted(load)
 <template>
   <PageHeader
     title="用户与角色"
-    subtitle="维护账号状态与角色授权；撤销角色立即收回对应入口，历史记录保留。"
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '用户与角色' }]"
   >
     <template #actions>
@@ -144,30 +181,45 @@ onMounted(load)
   <template v-else-if="!error || loaded">
     <section class="card">
       <div class="card-head">
-        <h2>待审批角色申请</h2>
+        <h2>{{ pendingView ? '待审批角色申请' : '角色审批历史' }}</h2>
         <span class="spacer"></span>
-        <span v-if="pending.length" class="pill pill-demo">{{ pending.length }} 条待审</span>
+        <label>申请状态
+          <select v-model="applicationState" @change="applicationPage = 1; load()">
+            <option value="PENDING">待审批</option>
+            <option value="APPROVED">已批准</option>
+            <option value="REJECTED">已拒绝</option>
+          </select>
+        </label>
       </div>
-      <p v-if="pending.length === 0" class="pending-empty">没有待审批的申请。</p>
+      <p v-if="applications.length === 0" class="pending-empty">{{ pendingView ? '没有待审批的申请。' : '没有符合条件的审批记录。' }}</p>
       <div v-else class="table-wrap">
         <table class="tbl">
           <thead><tr><th>账号</th><th>申请角色</th><th>理由</th><th>提交时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="application in pending" :key="application.id">
-              <td class="mono">{{ users.find((u) => u.id === application.userId)?.loginName ?? application.userId }}</td>
+            <tr v-for="application in applications" :key="application.id">
+              <td>
+                <b>{{ application.applicantName ?? users.find((u) => u.id === application.userId)?.displayName ?? application.userId }}</b>
+                <p class="note">{{ application.applicantRoles?.map(accountRoleLabel).join(' · ') || '普通用户' }}</p>
+              </td>
               <td><span class="pill pill-role">{{ accountRoleLabel(application.requestedRole) }}</span></td>
               <td class="small">{{ application.reason || '—' }}</td>
               <td class="note">{{ formatDate(application.createdAt) }}</td>
               <td>
-                <div class="row tight">
+                <div v-if="application.state === 'PENDING'" class="row tight">
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="decide(application, 'APPROVE')">批准</button>
                   <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="decide(application, 'REJECT')">拒绝</button>
                 </div>
+                <span v-else class="note">{{ formatDate(application.decidedAt) }}</span>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <nav v-if="applicationTotal > pageSize" class="row tight mt-sm" aria-label="角色申请分页">
+        <button type="button" class="btn-mini" :disabled="applicationPage === 1" @click="applicationPage--; load()">上一页</button>
+        <span class="note">{{ applicationPage }} / {{ Math.ceil(applicationTotal / pageSize) }}</span>
+        <button type="button" class="btn-mini" :disabled="applicationPage * pageSize >= applicationTotal" @click="applicationPage++; load()">下一页</button>
+      </nav>
     </section>
 
     <section v-if="showCreate" class="card">
@@ -189,8 +241,20 @@ onMounted(load)
       <div class="card-head">
         <h2>账号列表</h2>
         <span class="spacer"></span>
-        <span class="note">共 {{ users.length }} 个账号</span>
+        <span class="note">共 {{ userTotal }} 个账号</span>
       </div>
+      <form class="row tight mt-sm account-search" @submit.prevent="userPage = 1; load()">
+        <label>账号或姓名 <input v-model="keyword" type="search" /></label>
+        <label>角色
+          <select v-model="roleFilter"><option value="">全部</option>
+            <option v-for="role in roles" :key="role" :value="role">{{ accountRoleLabel(role) }}</option>
+          </select>
+        </label>
+        <label>账号状态
+          <select v-model="statusFilter"><option value="">全部</option><option value="ACTIVE">启用</option><option value="DISABLED">已停用</option></select>
+        </label>
+        <button class="btn btn-ghost sm" type="submit">查询</button>
+      </form>
       <div class="table-wrap">
         <table class="tbl">
           <thead>
@@ -216,7 +280,7 @@ onMounted(load)
                     <input v-model="roleDraft" type="checkbox" :value="role" :disabled="busy" />
                     {{ accountRoleLabel(role) }}
                   </label>
-                  <p class="note">保存后授予或撤销对应访问权限，历史记录保留。</p>
+                  <p class="note">保存后立即生效，不影响历史记录。</p>
                   <button type="button" class="btn btn-primary" :disabled="busy || loading || !!error" @click="saveRoles(user)">保存角色变更</button>
                   <button type="button" class="btn" :disabled="busy" @click="roleTarget = null">取消配置</button>
                 </fieldset>
@@ -233,9 +297,9 @@ onMounted(load)
                   >
                     {{ user.status === 'ACTIVE' ? '停用' : '启用' }}
                   </button>
-                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user.id">重置口令</button>
+                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user; resetPassword = ''">重置口令</button>
                 </div>
-                <div v-if="resetTarget === user.id" class="row tight mt-sm">
+                <div v-if="resetTarget?.id === user.id" class="row tight mt-sm">
                   <input aria-label="新口令" v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="doReset">确认</button>
                   <button type="button" class="btn-mini" @click="resetTarget = null">取消</button>
@@ -245,6 +309,11 @@ onMounted(load)
           </tbody>
         </table>
       </div>
+      <nav v-if="userTotal > pageSize" class="row tight mt-sm" aria-label="账号列表分页">
+        <button type="button" class="btn-mini" :disabled="userPage === 1" @click="userPage--; load()">上一页</button>
+        <span class="note">{{ userPage }} / {{ Math.ceil(userTotal / pageSize) }}</span>
+        <button type="button" class="btn-mini" :disabled="userPage * pageSize >= userTotal" @click="userPage++; load()">下一页</button>
+      </nav>
     </section>
   </template>
 </template>

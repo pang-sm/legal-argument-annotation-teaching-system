@@ -38,4 +38,9 @@ public class TaskPointerService implements TaskPointerPort, TaskLockPort {
         tasks.find(taskId).orElseThrow(() -> ApiException.notFound("任务不存在"));
         tasks.setFinalSnapshot(taskId, finalSnapshotId);
     }
+
+    @Override
+    public void setDemoPreparation(UUID taskId, UUID snapshotId, Long preparedRevision) {
+        tasks.setDemoPreparation(taskId, snapshotId, preparedRevision);
+    }
 }

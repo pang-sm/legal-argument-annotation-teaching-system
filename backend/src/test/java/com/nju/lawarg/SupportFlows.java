@@ -20,7 +20,11 @@ abstract class SupportFlows extends AbstractFlowIT {
     }
 
     protected Flow prepareFlow(String prefix, String labelA, String labelB) {
-        Flow flow = prepareUnfrozenFlow(prefix, labelA, labelB);
+        return prepareFlow(prefix, worldWithText(prefix, "甲".repeat(60)), labelA, labelB);
+    }
+
+    protected Flow prepareFlow(String prefix, World world, String labelA, String labelB) {
+        Flow flow = prepareUnfrozenFlow(prefix, world, labelA, labelB);
         var result = freeze(login(flow.world().adjudicatorLogin()), flow.taskId(), List.of(flow.snapshotA(), flow.snapshotB()));
         assertThat(result.getStatusCode().value()).as(String.valueOf(result.getBody())).isEqualTo(200);
         return flow;
@@ -28,14 +32,22 @@ abstract class SupportFlows extends AbstractFlowIT {
 
     protected ResponseEntity<Map> freeze(TestApi.Session adjudicator, UUID taskId, List<String> snapshots) {
         var task = api().get(adjudicator, "/api/v1/tasks/" + taskId, Map.class).getBody();
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/comparison-rounds", Map.of(
-                "snapshotIds", snapshots, "expectedTaskRevision", task.get("revision"),
-                "operationId", UUID.randomUUID().toString()), Map.class);
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/comparison-rounds",
+                Map.of("snapshotIds", snapshots), revision(task), Map.class);
+    }
+
+    protected ResponseEntity<Map> reviewGraph(TestApi.Session adjudicator, UUID taskId, UUID segVersionId,
+                                               String reason, long revision) {
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/graph-confirmation",
+                Map.of("reason", reason, "expectedSegVersionId", segVersionId), revision, Map.class);
+    }
+
+    protected Flow prepareUnfrozenFlow(String prefix, String labelA, String labelB) {
+        return prepareUnfrozenFlow(prefix, worldWithText(prefix, "甲".repeat(60)), labelA, labelB);
     }
 
     @SuppressWarnings("unchecked")
-    protected Flow prepareUnfrozenFlow(String prefix, String labelA, String labelB) {
-        World world = worldWithText(prefix, "甲".repeat(60));
+    private Flow prepareUnfrozenFlow(String prefix, World world, String labelA, String labelB) {
         Map<String, Object> task = createFormalTask(world, prefix + " 流程任务");
         UUID taskId = UUID.fromString(task.get("id").toString());
         List<Map<String, Object>> spans = spans(20, 40, 60);
@@ -114,10 +126,13 @@ abstract class SupportFlows extends AbstractFlowIT {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> decide(TestApi.Session adjudicator, UUID taskId, Map<String, Object> body) {
         Map<String, Object> request = new java.util.LinkedHashMap<>(body);
-        if (!request.containsKey("expectedRevision") && !"CONFIRM_GRAPH".equals(request.get("action"))) {
-            request.put("expectedRevision", revision(adjudicationDraft(adjudicator, taskId)));
-        }
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, Map.class);
+        var current = adjudicationDraft(adjudicator, taskId);
+        request.putIfAbsent("expectedSegVersionId", current.get("segVersionId"));
+        long revision = request.remove("expectedRevision") instanceof Number provided
+                ? provided.longValue() : revision(current);
+        Object providedKey = request.remove("operationId");
+        UUID operation = providedKey == null ? UUID.randomUUID() : UUID.fromString(providedKey.toString());
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/decisions", request, revision, operation, Map.class);
     }
 
     @SuppressWarnings("unchecked")
@@ -135,10 +150,9 @@ abstract class SupportFlows extends AbstractFlowIT {
     @SuppressWarnings("unchecked")
     protected ResponseEntity<Map> finalizeTask(TestApi.Session adjudicator, UUID taskId,
                                                long revision, boolean graphConfirmed) {
-        return api().post(adjudicator, "/api/v1/tasks/" + taskId + "/finalizations", Map.of(
-                "draftRevision", revision,
+        return api().postWrite(adjudicator, "/api/v1/tasks/" + taskId + "/finalizations", Map.of(
                 "graphConfirmed", graphConfirmed,
-                "operationId", UUID.randomUUID().toString()), Map.class);
+                "segVersionId", adjudicationDraft(adjudicator, taskId).get("segVersionId")), revision, Map.class);
     }
 
     protected long revision(Map<String, Object> draft) {

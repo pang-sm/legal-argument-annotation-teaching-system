@@ -22,6 +22,7 @@ public interface SnapshotReadPort {
     record ArchiveEntry(String snapshotId, String ownerId, String ownerName, String sourceKind,
                         String submittedAt, String contentHash, boolean valid) {}
 
+    /** elements 按冻结切割的片段序号排列。 */
     record SnapshotView(
             UUID snapshotId,
             UUID taskId,

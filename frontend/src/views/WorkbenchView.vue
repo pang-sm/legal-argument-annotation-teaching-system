@@ -51,6 +51,7 @@ const {
   splitAt,
   resetSpans,
   saveProposal,
+  reviseProposal,
   submitProposal
 } = useSegmentationProposal(taskId, task, busy, refreshTask)
 
@@ -340,6 +341,9 @@ onMounted(loadAll)
         <template v-if="stage === 'segment'">
           <button type="button" class="btn btn-ghost sm" :disabled="!canEditProposal" @click="saveProposal">保存切割</button>
           <button type="button" class="btn btn-primary sm" :disabled="!canEditProposal" @click="submitProposal">提交切割提案</button>
+          <button v-if="proposal?.feedback && proposal.state === 'SUBMITTED'" type="button"
+            class="btn btn-primary sm" :disabled="busy" @click="reviseProposal">创建修订草稿</button>
+          <p v-if="proposal?.feedback" class="alert alert-warn">切割退修意见｜{{ proposal.feedback.note }}</p>
         </template>
         <template v-else>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveDraft">保存草稿</button>

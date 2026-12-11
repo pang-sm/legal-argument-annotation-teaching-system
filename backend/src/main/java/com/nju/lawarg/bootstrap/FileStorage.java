@@ -3,10 +3,11 @@ package com.nju.lawarg.bootstrap;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.port.FileStore;
-import com.nju.lawarg.identity.infrastructure.AccountRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -22,6 +23,7 @@ import java.util.UUID;
  */
 @Component
 public class FileStorage implements FileStore {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(FileStorage.class);
 
     private final JdbcTemplate jdbc;
     private final Path root;
@@ -41,20 +43,44 @@ public class FileStorage implements FileStore {
         UUID id = UUID.randomUUID();
         String key = id.toString();
         Path target = root.resolve("files").resolve(key);
+        Path temp = null;
+        String name = sanitize(originalName);
+        String hash = Hashes.sha256(data);
         try {
-            Path temp = Files.createTempFile(root.resolve("files"), "upload-", ".tmp");
+            temp = Files.createTempFile(root.resolve("files"), "upload-", ".tmp");
             Files.write(temp, data);
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            jdbc.update("""
+                    insert into file_object (id, storage_key, original_name, media_type, sha256, byte_size,
+                                             owner_id, state)
+                    values (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                    """, id, key, name, mediaType, hash, (long) data.length, ownerId);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK) deleteStagedFile(target);
+                    }
+                });
+            }
+            return new StoredFile(id, name, mediaType, hash, data.length, ownerId);
         } catch (IOException e) {
+            deleteStagedFile(target);
             throw new UncheckedIOException("文件写入失败", e);
+        } catch (RuntimeException e) {
+            deleteStagedFile(target);
+            throw e;
+        } finally {
+            if (temp != null) deleteStagedFile(temp);
         }
-        String hash = Hashes.sha256(data);
-        jdbc.update("""
-                insert into file_object (id, storage_key, original_name, media_type, sha256, byte_size,
-                                         owner_id, state)
-                values (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
-                """, id, key, sanitize(originalName), mediaType, hash, (long) data.length, ownerId);
-        return new StoredFile(id, sanitize(originalName), mediaType, hash, data.length, ownerId);
+    }
+
+    private static void deleteStagedFile(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            LOG.warn("无法清理未提交的文件 {}", path.getFileName(), e);
+        }
     }
 
     @Override

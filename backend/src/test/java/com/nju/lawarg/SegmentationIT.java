@@ -93,10 +93,14 @@ class SegmentationIT extends AbstractFlowIT {
         assertThat(proposals).singleElement().satisfies(source -> assertThat(source)
                 .containsEntry("segVersionId", a.get("segVersionId")).containsEntry("ownerId", world.annotatorAId().toString())
                 .containsEntry("revision", 2).containsEntry("boundaryEnds", List.of(3, 6)));
-        assertThat(api().get(reader, path + "/segmentation-proposals", List.class).getBody()).hasSize(1);
+        assertThat((List<?>) api().get(reader, path + "/segmentation-proposals", Map.class)
+                .getBody().get("items")).hasSize(1);
         assertThat(api().get(reader, path + "/segmentation-proposals/me", Map.class).getStatusCode().value()).isEqualTo(403);
-        assertThat(api().get(login(world.annotatorALogin()), path + "/segmentation-proposals", Map.class)
-                .getStatusCode().value()).isEqualTo(403);
+        var personal = api().get(login(world.annotatorALogin()), path + "/segmentation-proposals", Map.class);
+        assertThat(personal.getStatusCode().value()).isEqualTo(200);
+        assertThat((List<?>) personal.getBody().get("items")).hasSize(1);
+        assertThat(((Map<?, ?>) ((List<?>) personal.getBody().get("items")).getFirst()).get("ownerId"))
+                .isEqualTo(world.annotatorAId().toString());
 
         assertThat(submitProposal(world.annotatorBLogin(), id, 1).getStatusCode().value()).isEqualTo(200);
         List<String> sources = List.of(a.get("segVersionId").toString(), b.get("segVersionId").toString());

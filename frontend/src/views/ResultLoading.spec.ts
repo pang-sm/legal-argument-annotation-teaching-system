@@ -11,7 +11,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(api.get).mockImplementation(async (path) => {
     if (path.endsWith('/snapshots')) return [{ snapshotId: 'first', contentHash: 'hash-one', sourceKind: 'FINAL', valid: true }, { snapshotId: 'second', contentHash: 'hash-two', sourceKind: 'PERSONAL', valid: true }]
-    if (path.endsWith('/exports')) return []
+    if (path.includes('/exports?page=')) return { page: 1, total: 0, items: [] }
     if (path.endsWith('/results/first')) return first
     if (path.endsWith('/results/second')) throw new Error('第二版不可访问')
     return { id: 'task' }

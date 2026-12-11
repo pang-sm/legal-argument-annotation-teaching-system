@@ -96,3 +96,33 @@ describe('工作台阶段隔离', () => {
     expect(wrapper.text()).not.toContain('当前草稿基于旧切割版本')
   })
 })
+
+it('图示审查只确认引用、元数、重复和循环引用，并显示保存后的论证结构', async () => {
+  const graph = {
+    width: 280, height: 200, layered: true,
+    nodes: [
+      { id: 's1', kind: 'PROP', label: 'P1', x: 60, y: 100, width: 30, height: 20, segmentIds: ['s1'], relationIds: [] },
+      { id: 'r1', kind: 'REL', relation: 'S', x: 140, y: 100, width: 28, height: 28, segmentIds: [], relationIds: ['r1'] },
+      { id: 's2', kind: 'PROP', label: 'P2', x: 220, y: 100, width: 30, height: 20, segmentIds: ['s2'], relationIds: [] }
+    ],
+    edges: [
+      { from: 's1', to: 'r1', arrow: false, lateral: false, relationIds: ['r1'] },
+      { from: 'r1', to: 's2', arrow: true, lateral: false, relationIds: ['r1'] }
+    ]
+  }
+  vi.mocked(api.get).mockImplementation(async path => structuredClone(
+    path.endsWith('/drafts/me') ? { ...draft, expressions: ['S(P1, P2)'], graph }
+      : path.includes('segmentation-proposals') ? proposal : path.includes('/guides/') ? ruleSet : task))
+  const wrapper = await render()
+  try {
+    await button(wrapper, '④ 图示审查').trigger('click')
+    expect(wrapper.get('.alert-ok').text()).toBe(
+      '结构校验通过（引用、参数数量、重复与循环引用均无结构错误；结构通过不代表法律实质判断结论）。')
+    expect(wrapper.get('.expr-panel').text()).toBe('S(P1, P2)')
+    expect(wrapper.get('.arg-svg').attributes('aria-label')).toBe('法律论证结构图')
+    expect(wrapper.get('.graph-stats').text()).toBe('命题 2 · 关系节点 1 · 连线 2')
+    expect(wrapper.get('.graph-workspace').text()).not.toMatch(/判决(法律上)?正确|证明充分|结论成立/)
+  } finally {
+    wrapper.unmount()
+  }
+})

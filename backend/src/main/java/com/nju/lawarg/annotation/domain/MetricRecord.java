@@ -2,6 +2,7 @@ package com.nju.lawarg.annotation.domain;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,6 +23,9 @@ public record MetricRecord(
         List<Pair> pairs,
         BigDecimal minimumValue,
         Integer pairCount) {
+    public record Structured(MetricRecord record, UUID comparisonRoundId, UUID segVersionId,
+                             LocalDate periodStart, LocalDate periodEnd) {}
+
     public record Pair(UUID leftOwnerId, UUID rightOwnerId, UUID leftProposalId, UUID rightProposalId,
                        int intersection, int union, BigDecimal value) {
     }

@@ -2,6 +2,7 @@ package com.nju.lawarg;
 
 import com.nju.lawarg.support.AbstractFlowIT;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.ResponseEntity;
@@ -16,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class TeachingHardeningIT extends AbstractFlowIT {
-    private record Setup(UUID activity, UUID teacherId, UUID studentId, String teacher, String student) { }
+    private record Setup(UUID activity, UUID segmentation, UUID teacherId, UUID studentId, String teacher, String student) { }
 
     private Setup setup() {
         String teacher = uniqueLogin("hard-teacher"), student = uniqueLogin("hard-student");
@@ -24,9 +25,9 @@ class TeachingHardeningIT extends AbstractFlowIT {
         UUID studentId = fixtures.user(student, "STUDENT");
         UUID guideId = fixtures.guide(teacherId);
         var source = fixtures.document(teacherId, "教学文本", true);
-        UUID activity = legacyActivity("教学权限与并发", teacherId, source.scopeId(), guideId, source.text(),
-                List.of(Map.of("key", "S1", "startCp", 0, "endCp", 4)), List.of(studentId));
-        return new Setup(activity, teacherId, studentId, teacher, student);
+        var demo = publishTeachingDemo(teacherId, source.scopeId(), guideId, source.text(), spans(4));
+        UUID activity = teachingActivity(login(teacher), "教学权限与并发", demo, List.of(studentId));
+        return new Setup(activity, demo.segmentation(), teacherId, studentId, teacher, student);
     }
 
     @Test
@@ -59,15 +60,16 @@ class TeachingHardeningIT extends AbstractFlowIT {
         var learner = login(s.student());
         var teacher = login(s.teacher());
         var payload = Map.of("schemaVersion", "1.0", "elements", List.of(), "relationNodes", List.of(), "roots", List.of());
-        api().put(learner, path + "/attempts/me", Map.of("expectedRevision", 0, "payload", payload), 0L, Map.class);
-        var submitted = api().post(learner, path + "/attempts/submit",
-                Map.of("revision", 1, "operationId", UUID.randomUUID()), Map.class);
+        api().put(learner, path + "/attempts/me", Map.of("segVersionId", s.segmentation(), "payload", payload), 0L, Map.class);
+        var submitted = api().postWrite(learner, path + "/attempts/submit",
+                Map.of("segVersionId", s.segmentation()), 1L, Map.class);
         assertThat(submitted.getStatusCode().value()).isEqualTo(200);
 
-        var key = api().post(teacher, path + "/answer-keys", Map.of("items", List.of(
+        var key = teachingActivityWrite(teacher, path, "/answer-keys", HttpMethod.POST, Map.of("items", List.of(
                 Map.of("itemKey", "S1", "dimension", "ELEMENT_LABEL", "expectedValue", Map.of("labelCode", "SF"),
-                        "guideSection", "§4.2"))), Map.class);
-        api().post(teacher, path + "/answer-keys/" + key.getBody().get("id") + "/publish", Map.of(), Map.class);
+                        "guideSection", "§4.2"))));
+        assertThat(teachingActivityWrite(teacher, path, "/answer-keys/" + key.getBody().get("id") + "/publish",
+                HttpMethod.POST, Map.of()).getStatusCode().value()).isEqualTo(200);
         var result = api().get(learner, path + "/attempts/me", Map.class).getBody();
         assertThat(result).containsEntry("submitted", true);
         assertThat(result.get("answerVersion")).isNull();
@@ -87,7 +89,7 @@ class TeachingHardeningIT extends AbstractFlowIT {
     void concurrentFirstSavesReturnOneSuccessAndOneRevisionConflict() throws Exception {
         Setup s = setup();
         var session = login(s.student());
-        var body = Map.of("expectedRevision", 0, "payload", Map.of("schemaVersion", "1.0",
+        var body = Map.of("segVersionId", s.segmentation(), "payload", Map.of("schemaVersion", "1.0",
                 "elements", List.of(Map.of("segmentKey", "S1", "labelCode", "SF")),
                 "relationNodes", List.of(), "roots", List.of()));
         var ready = new CountDownLatch(2);
@@ -102,7 +104,7 @@ class TeachingHardeningIT extends AbstractFlowIT {
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
             start.countDown();
             assertThat(List.of(calls.get(0).get(30, TimeUnit.SECONDS), calls.get(1).get(30, TimeUnit.SECONDS)))
-                    .containsExactlyInAnyOrder(200, 409);
+                    .containsExactlyInAnyOrder(200, 412);
             assertThat(jdbc.queryForObject("select count(*) from training_attempt where activity_id=?",
                     Integer.class, s.activity())).isEqualTo(1);
         }

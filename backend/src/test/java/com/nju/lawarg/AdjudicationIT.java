@@ -1,5 +1,6 @@
 package com.nju.lawarg;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.nju.lawarg.support.TestApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
@@ -11,6 +12,66 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AdjudicationIT extends SupportFlows {
+
+    @Test
+    void missingDraftReturnsNullMarkerAndInitializationTagBeforeAndAfterConfirmingCut() {
+        var world = world("uninitialized-adjudication");
+        UUID task = UUID.fromString(createFormalTask(world, "待建立裁定草稿").get("id").toString());
+        var adjudicator = login(world.adjudicatorLogin());
+        var uncut = api().get(adjudicator, "/api/v1/tasks/" + task + "/adjudication-draft", JsonNode.class);
+        assertThat(uncut.getStatusCode().value()).isEqualTo(200);
+        assertThat(uncut.getHeaders().getETag()).isEqualTo("\"0\"");
+        assertThat(uncut.getBody().has("draft")).isTrue();
+        assertThat(uncut.getBody().path("draft").isNull()).isTrue();
+        assertThat(uncut.getBody().path("guideVersionId").asText()).isEqualTo(world.guideId().toString());
+        assertThat(api().get(login(world.annotatorALogin()),
+                "/api/v1/tasks/" + task + "/adjudication-draft", Map.class).getStatusCode().value()).isEqualTo(403);
+
+        var flow = prepareUnfrozenFlow("empty-adjudication-on-cut", "SF", "SF");
+        var cut = api().get(login(flow.world().adjudicatorLogin()),
+                "/api/v1/tasks/" + flow.taskId() + "/adjudication-draft", JsonNode.class);
+        assertThat(cut.getStatusCode().value()).isEqualTo(200);
+        assertThat(cut.getHeaders().getETag()).isEqualTo("\"0\"");
+        assertThat(cut.getBody().path("draft").isNull()).isTrue();
+        assertThat(cut.getBody().path("segVersionId").asText()).isEqualTo(flow.segVersionId().toString());
+    }
+
+    @Test
+    void adjudicationWritesRejectLegacyJsonConditionsEvenWithMatchingHeaders() {
+        var flow = prepareFlow("adjudication-header-only", "SF", "SF");
+        var actor = login(flow.world().adjudicatorLogin());
+        String task = "/api/v1/tasks/" + flow.taskId();
+        var draft = adoptElement(actor, flow.taskId(), flow.snapshotA(), flow.segmentIds().getFirst(), "核验旧条件字段");
+        long revision = revision(draft);
+        String decisionId = ((Map<?, ?>) ((List<?>) draft.get("decisions")).getFirst()).get("id").toString();
+        var issue = api().postWrite(actor, task + "/review-issues",
+                Map.of("question", "需复核", "segVersionId", flow.segVersionId()), null, Map.class);
+        assertThat(issue.getStatusCode().value()).isEqualTo(200);
+        String opinion = "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion";
+        UUID key = UUID.randomUUID();
+        var finalization = com.nju.lawarg.common.Json.object();
+        finalization.put("segVersionId", flow.segVersionId().toString());
+        finalization.put("graphConfirmed", true);
+        finalization.putNull("draftRevision");
+
+        assertThat(api().postWrite(actor, task + "/decisions", Map.of(
+                "targetKind", "ELEMENT", "targetKey", flow.segmentIds().getFirst(), "action", "ADOPT",
+                "sourceSnapshotId", flow.snapshotA(), "sourceItemId", flow.segmentIds().getFirst(),
+                "reason", "旧版修订号", "segVersionId", flow.segVersionId(), "expectedRevision", revision),
+                revision, key, Map.class).getStatusCode().value()).isEqualTo(400);
+        assertThat(api().postWrite(actor, "/api/v1/decisions/" + decisionId + "/revoke",
+                Map.of("reason", "旧版幂等键", "operationId", key), revision, key, Map.class)
+                .getStatusCode().value()).isEqualTo(400);
+        assertThat(api().postWrite(actor, task + "/review-issues",
+                Map.of("question", "重复记录", "segVersionId", flow.segVersionId(), "operationId", key),
+                null, key, Map.class).getStatusCode().value()).isEqualTo(400);
+        assertThat(api().postWrite(actor, opinion,
+                Map.of("opinion", "真实复核意见", "confirmedPerson", "复核者", "evidence", "检查记录", "expectedRevision", 0),
+                0L, key, Map.class).getStatusCode().value()).isEqualTo(400);
+        assertThat(api().postWrite(actor, task + "/finalizations", finalization, revision, key, Map.class)
+                .getStatusCode().value()).isEqualTo(400);
+        assertThat(revision(adjudicationDraft(actor, flow.taskId()))).isEqualTo(revision);
+    }
 
     private record Finalized(Flow flow, TestApi.Session adjudicator, String finalSnapshotId, long revision) {
     }
@@ -35,9 +96,8 @@ class AdjudicationIT extends SupportFlows {
         TestApi.Session adjudicator = login(flow.world().adjudicatorLogin());
         Map<String, Object> draft = adoptAll(flow, adjudicator, flow.snapshotA());
         long revision = revision(draft);
-        ResponseEntity<Map> graph = api().post(adjudicator,
-                "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "已核对节点、符号、连线与表达式一致性", "expectedRevision", revision, "expectedSegVersionId", flow.segVersionId()), Map.class);
+        ResponseEntity<Map> graph = reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "已核对节点、符号、连线与表达式一致性", revision);
         assertThat(graph.getStatusCode().value()).isEqualTo(200);
         Map<String, Object> afterGraph = adjudicationDraft(adjudicator, flow.taskId());
         ResponseEntity<Map> finalized = finalizeTask(adjudicator, flow.taskId(), revision(afterGraph), true);
@@ -78,8 +138,8 @@ class AdjudicationIT extends SupportFlows {
         TestApi.Session partialAdjudicator = login(partialFlow.world().adjudicatorLogin());
         adoptElement(partialAdjudicator, partialFlow.taskId(), partialFlow.snapshotA(),
                 partialFlow.segmentIds().get(0), "只采纳一个要素");
-        api().post(partialAdjudicator, "/api/v1/tasks/" + partialFlow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核图示", "expectedRevision", revision(adjudicationDraft(partialAdjudicator, partialFlow.taskId())), "expectedSegVersionId", partialFlow.segVersionId()), Map.class);
+        reviewGraph(partialAdjudicator, partialFlow.taskId(), partialFlow.segVersionId(),
+                "复核图示", revision(adjudicationDraft(partialAdjudicator, partialFlow.taskId())));
         Map<String, Object> partial = adjudicationDraft(partialAdjudicator, partialFlow.taskId());
         ResponseEntity<Map> incomplete = finalizeTask(partialAdjudicator, partialFlow.taskId(),
                 revision(partial), true);
@@ -92,30 +152,33 @@ class AdjudicationIT extends SupportFlows {
         Flow flow = prepareFlow("review", "SF", "SF");
         TestApi.Session adjudicator = login(flow.world().adjudicatorLogin());
         adoptAll(flow, adjudicator, flow.snapshotA());
-        api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核图示", "expectedRevision", revision(adjudicationDraft(adjudicator, flow.taskId())), "expectedSegVersionId", flow.segVersionId()), Map.class);
+        reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
+                "复核图示", revision(adjudicationDraft(adjudicator, flow.taskId())));
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
-        ResponseEntity<Map> issue = api().post(adjudicator,
+        ResponseEntity<Map> issue = api().postWrite(adjudicator,
                 "/api/v1/tasks/" + flow.taskId() + "/review-issues",
                 Map.of("objectRef", Map.of("segmentId", flow.segmentIds().get(0)),
-                        "question", "该片段是否属于争议焦点？"), Map.class);
+                        "question", "该片段是否属于争议焦点？", "segVersionId", flow.segVersionId()), null, Map.class);
         assertThat(issue.getStatusCode().value()).isEqualTo(200);
 
         ResponseEntity<Map> blocked = finalizeTask(adjudicator, flow.taskId(), revision(draft), true);
         assertThat(blocked.getStatusCode().value()).isEqualTo(409);
         assertThat(blocked.getBody().get("code")).isEqualTo("PENDING_REVIEWS");
 
+        String opinionPath = "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion";
+        assertThat(api().post(adjudicator, opinionPath, Map.of(), Map.class).getStatusCode().value()).isEqualTo(428);
+
         // 缺实际意见不得标记为已解决
-        ResponseEntity<Map> missing = api().post(adjudicator,
-                "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion",
-                Map.of("opinion", "", "confirmedPerson", "", "evidence", ""), Map.class);
+        ResponseEntity<Map> missing = api().postWrite(adjudicator,
+                opinionPath,
+                Map.of("opinion", "", "confirmedPerson", "", "evidence", ""), 0L, Map.class);
         assertThat(missing.getStatusCode().value()).isEqualTo(422);
 
-        ResponseEntity<Map> resolved = api().post(adjudicator,
-                "/api/v1/review-issues/" + issue.getBody().get("id") + "/opinion",
+        ResponseEntity<Map> resolved = api().postWrite(adjudicator,
+                opinionPath,
                 Map.of("opinion", "该片段是法院对争议的概括，应标 IS",
                         "confirmedPerson", "由项目负责人线下确认",
-                        "evidence", "指南 §4.1 争议焦点示例"), Map.class);
+                        "evidence", "指南 §4.1 争议焦点示例"), 0L, Map.class);
         assertThat(resolved.getStatusCode().value()).isEqualTo(200);
         assertThat(resolved.getBody().get("state")).isEqualTo("RESOLVED");
     }
@@ -129,9 +192,9 @@ class AdjudicationIT extends SupportFlows {
         assertThat(decisions).hasSize(4);
         String firstDecision = String.valueOf(decisions.get(0).get("id"));
 
-        ResponseEntity<Map> revoked = api().post(adjudicator,
+        ResponseEntity<Map> revoked = api().postWrite(adjudicator,
                 "/api/v1/decisions/" + firstDecision + "/revoke",
-                Map.of("reason", "撤销该要素裁定，待重新核对", "expectedRevision", revision(draft)), Map.class);
+                Map.of("reason", "撤销该要素裁定，待重新核对"), revision(draft), Map.class);
         assertThat(revoked.getStatusCode().value()).isEqualTo(200);
         List<Map<String, Object>> after = (List<Map<String, Object>>) revoked.getBody().get("decisions");
         assertThat(after).hasSizeGreaterThan(decisions.size());
@@ -164,13 +227,13 @@ class AdjudicationIT extends SupportFlows {
     void newDecisionMakesPreviousFinalResultHistorical() {
         Finalized finalized = finalizeAllAdopted("stale-final");
         Flow flow = finalized.flow();
-        api().post(finalized.adjudicator(), "/api/v1/tasks/" + flow.taskId() + "/decisions", Map.of(
+        decide(finalized.adjudicator(), flow.taskId(), Map.of(
                 "targetKind", "ELEMENT",
                 "targetKey", flow.segmentIds().get(0),
                 "action", "RELABEL",
                 "newValue", Map.of("labelCode", "GF"),
                 "reason", "重新认定为一般事实判断",
-                "expectedRevision", revision(adjudicationDraft(finalized.adjudicator(), flow.taskId()))), Map.class);
+                "expectedRevision", revision(adjudicationDraft(finalized.adjudicator(), flow.taskId()))));
 
         ResponseEntity<Map> export = api().post(finalized.adjudicator(),
                 "/api/v1/tasks/" + flow.taskId() + "/exports",

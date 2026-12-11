@@ -36,6 +36,8 @@ public class SegmentationRepository {
             rs.getInt("end_cp"),
             rs.getString("quote_text"));
 
+    public record ProposalFeedback(UUID proposalId, String note, UUID recordedBy, java.time.Instant recordedAt) {}
+
     private final JdbcTemplate jdbc;
 
     public SegmentationRepository(JdbcTemplate jdbc) {
@@ -49,13 +51,24 @@ public class SegmentationRepository {
 
     public Optional<SegmentationVersion> findProposal(UUID taskId, UUID ownerId) {
         return jdbc.query("select * from segmentation_version where task_id = ? and owner_id = ? "
-                        + "and kind = 'PROPOSAL' order by created_at desc limit 1",
+                        + "and kind = 'PROPOSAL' order by revision desc, id desc limit 1",
                 VERSION_MAPPER, taskId, ownerId).stream().findFirst();
     }
 
+    public List<SegmentationVersion> proposalHistory(UUID taskId) {
+        return jdbc.query("""
+                select * from segmentation_version where task_id = ? and kind = 'PROPOSAL'
+                order by created_at desc, id desc
+                """, VERSION_MAPPER, taskId);
+    }
+
     public List<SegmentationVersion> submittedProposals(UUID taskId) {
-        return jdbc.query("select * from segmentation_version where task_id = ? and kind = 'PROPOSAL' "
-                + "and state = 'SUBMITTED' order by created_at, id", VERSION_MAPPER, taskId);
+        return jdbc.query("""
+                select p.* from segmentation_version p where p.task_id = ? and p.kind = 'PROPOSAL'
+                    and p.state = 'SUBMITTED'
+                    and not exists(select 1 from segmentation_proposal_feedback f where f.proposal_id = p.id)
+                order by p.created_at, p.id
+                """, VERSION_MAPPER, taskId);
     }
 
     public UUID insertProposal(UUID taskId, UUID scopeId, UUID ownerId, String contentHash) {
@@ -65,6 +78,36 @@ public class SegmentationRepository {
                                                   content_hash, revision)
                 values (?, ?, 'PROPOSAL', ?, 'DRAFT', ?, ?, 1)
                 """, id, taskId, ownerId, scopeId, contentHash);
+        return id;
+    }
+
+    public Optional<ProposalFeedback> feedback(UUID proposalId) {
+        return jdbc.query("select * from segmentation_proposal_feedback where proposal_id = ?",
+                (rs, row) -> new ProposalFeedback(rs.getObject("proposal_id", UUID.class), rs.getString("note"),
+                        rs.getObject("recorded_by", UUID.class), rs.getTimestamp("recorded_at").toInstant()),
+                proposalId).stream().findFirst();
+    }
+
+    public ProposalFeedback addFeedback(UUID taskId, UUID proposalId, UUID author, String note) {
+        jdbc.update("""
+                insert into segmentation_proposal_feedback(proposal_id, task_id, recorded_by, note)
+                values (?, ?, ?, ?)
+                """, proposalId, taskId, author, note);
+        return feedback(proposalId).orElseThrow();
+    }
+
+    public UUID reviseProposal(SegmentationVersion source) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                insert into segmentation_version (id, task_id, kind, owner_id, state, scope_id, parent_id,
+                                                  content_hash, revision)
+                values (?, ?, 'PROPOSAL', ?, 'DRAFT', ?, ?, ?, ?)
+                """, id, source.taskId(), source.ownerId(), source.scopeId(), source.id(), source.contentHash(),
+                source.revision() + 1);
+        jdbc.update("""
+                insert into segment (id, seg_version_id, ordinal, start_cp, end_cp, quote_text)
+                select gen_random_uuid(), ?, ordinal, start_cp, end_cp, quote_text from segment where seg_version_id = ?
+                """, id, source.id());
         return id;
     }
 

@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from uuid import uuid4
+from xml.etree import ElementTree
 
 
 class Api:
@@ -37,7 +38,10 @@ class Api:
             headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
             data = urllib.parse.urlencode(body).encode() if form else json.dumps(body, ensure_ascii=False).encode()
         if revision is not None:
-            headers['If-Match'] = f'"{revision}"'
+            if method == 'PUT' and str(revision) == '0' and path.endswith(('/segmentation-proposals/me', '/drafts/me', '/attempts/me')):
+                headers['If-None-Match'] = '*'
+            else:
+                headers['If-Match'] = f'"{revision}"'
         if operation is not None:
             headers['Idempotency-Key'] = str(operation)
         req = urllib.request.Request(self.base + '/api/v1' + path, data=data, headers=headers, method=method)
@@ -48,7 +52,7 @@ class Api:
         with response:
             payload = response.read()
             status = response.status
-            response_headers = dict(response.headers.items())
+            response_headers = response.headers
         assert status in expected, (method, path, status, payload.decode(errors='replace')[:1500])
         result = payload if raw else (json.loads(payload) if payload else None)
         return result, response_headers, status
@@ -60,17 +64,26 @@ class Api:
         return self.request('POST', path, {} if body is None else body, **kw)[0]
 
 
-def create_task(actors, guide_id, text, kind, name):
+def create_task(actors, guide_id, text, kind, name, redaction=None):
     creator = actors['creator']
+    original = text if redaction is None else redaction['original']
     document = creator.post('/documents/import', {'documentType': 'ORDINARY', 'title': name,
-        'answerPublic': str(kind == 'DEMO').lower(), 'metadata': '{}', 'text': text}, expected=(201,), form=True)
+        'answerPublic': str(kind == 'DEMO').lower(), 'metadata': '{}', 'text': original}, expected=(201,), form=True, operation=uuid4())
+    if redaction is not None:
+        revisions = f"/documents/{document['documentId']}/revisions"
+        old_id = document['revisionId']
+        document = creator.post(revisions, {'text': text, 'redactionScope': redaction['scope'],
+            'redactionNote': redaction['note']}, expected=(201,), revision=document['revisionNo'], operation=uuid4())
+        assert document['revisionId'] != old_id
+        assert creator.get(f'{revisions}/{old_id}')['redaction']['applied'] is False
     assert document['textLengthCp'] == len(text)
     scope = creator.post(f"/documents/{document['documentId']}/scopes", {
-        'revisionId': document['revisionId'], 'startCp': 0, 'endCp': len(text)}, expected=(201,))
+        'revisionId': document['revisionId'], 'startCp': 0, 'endCp': len(text)}, expected=(201,),
+        revision=document['revisionNo'], operation=uuid4())
     task = creator.post('/tasks', {'name': name, 'scopeId': scope['id'], 'guideVersionId': guide_id,
         'kind': kind, 'annotatorIds': [actors['annotator_a'].user_id] +
             ([actors['annotator_b'].user_id] if kind == 'FORMAL' else []),
-        'adjudicatorId': actors['adjudicator'].user_id}, expected=(201,))
+        'adjudicatorId': actors['adjudicator'].user_id}, expected=(201,), operation=uuid4())
     return task
 
 
@@ -84,15 +97,29 @@ def unify(actors, task, text, count, definition=None):
         actor = actors[name]
         current = actor.get(path + '/segmentation-proposals/me')
         proposal = actor.request('PUT', path + '/segmentation-proposals/me', {'spans': spans}, current['revision'])[0]
-        actor.post(path + '/segmentation-proposals/submit', {'operationId': str(uuid4())},
-                   revision=proposal['revision'])
+        actor.post(path + '/segmentation-proposals/me/submit',
+                   revision=proposal['revision'], operation=uuid4())
         proposal_ids.append(proposal['segVersionId'])
     adj = actors['adjudicator']
+    if task['kind'] == 'FORMAL':
+        author = actors['annotator_a']
+        own = path + '/segmentation-proposals/me'
+        current = author.get(own)
+        adj.post(path + '/segmentation-proposals/' + current['segVersionId'] + '/feedback',
+                 {'note': '合成验收：调整误切边界后重新提交'}, revision=current['revision'],
+                 operation=uuid4(), expected=(201,))
+        returned = author.get(own)
+        assert returned['feedback']['proposalId'] == proposal_ids[0]
+        fresh = author.post(own + '/revisions', revision=returned['revision'], operation=uuid4(), expected=(201,))
+        assert fresh['segVersionId'] != proposal_ids[0]
+        saved = author.request('PUT', own, {'spans': spans}, fresh['revision'])[0]
+        author.post(own + '/submit', revision=saved['revision'], operation=uuid4())
+        proposal_ids[0] = fresh['segVersionId']
     metric = adj.post(path + '/metrics', {'definitionId': definition, 'proposalIds': proposal_ids,
         'evidence': 'Isolated acceptance fixture; not project-owner metric approval'}) if definition else None
     result = adj.post(path + '/unified-segmentations', {'proposalIds': proposal_ids, 'spans': spans,
-        'metricId': metric['id'] if metric else None, 'reason': 'Synthetic acceptance only', 'operationId': str(uuid4())},
-        revision=adj.get(path)['revision'])
+        'metricId': metric['id'] if metric else None, 'reason': 'Synthetic acceptance only'},
+        revision=adj.get(path)['revision'], operation=uuid4())
     draft = actors['annotator_a'].get(path + '/drafts/me')
     assert draft['segVersionId'] == result['unifiedId']
     assert ''.join(s['quote'] for s in draft['segments']) == text
@@ -116,6 +143,12 @@ def draft_payload(draft, relation_count=1, depth=1):
         'relationNodes': nodes, 'roots': roots}
 
 
+def decision(actor, task_path, body):
+    draft = actor.get(task_path + '/adjudication-draft')
+    return actor.post(task_path + '/decisions', {**body, 'segVersionId': draft['segVersionId']},
+                      revision=draft['revision'], operation=uuid4())
+
+
 def finish(actors, task, draft):
     path = f"/tasks/{task['id']}"
     snapshots = []
@@ -125,9 +158,10 @@ def finish(actors, task, draft):
         own = actor.get(path + '/drafts/me')
         payload = draft_payload(own)
         saved = actor.request('PUT', path + '/drafts/me', payload, own['revision'])[0]
-        op = {'draftRevision': saved['revision'], 'segVersionId': saved['segVersionId'], 'operationId': str(uuid4())}
-        submission = actor.post(path + '/submissions', op)
-        assert actor.post(path + '/submissions', op)['snapshotId'] == submission['snapshotId']
+        body = {'segVersionId': saved['segVersionId']}
+        operation = uuid4()
+        submission = actor.post(path + '/submissions', body, revision=saved['revision'], operation=operation)
+        assert actor.post(path + '/submissions', body, revision=saved['revision'], operation=operation) == submission
         snapshots.append(submission['snapshotId'])
         if first_payload is None:
             first_payload = payload
@@ -135,45 +169,89 @@ def finish(actors, task, draft):
     round_binding = {}
     if task['kind'] == 'FORMAL':
         workspace = adj.get(path + '/comparison-rounds')
-        frozen, _, _ = adj.request('POST', path + '/comparison-rounds', {
-            'snapshotIds': snapshots, 'operationId': str(uuid4())
-        }, revision=workspace['taskRevision'])
+        freeze_path = path + '/comparison-rounds'
+        freeze_body = {'snapshotIds': snapshots}
+        task_revision = workspace['taskRevision']
+        freeze_key = uuid4()
+        assert adj.post(freeze_path, {**freeze_body, 'expectedTaskRevision': task_revision,
+                                      'operationId': str(freeze_key)}, expected=(428,))['code'] == 'MISSING_IF_MATCH'
+        frozen, first_headers, _ = adj.request('POST', freeze_path, freeze_body, task_revision, operation=freeze_key)
+        replay, replay_headers, _ = adj.request('POST', freeze_path, freeze_body, task_revision, operation=freeze_key)
+        assert replay == frozen and replay_headers['ETag'] == first_headers['ETag']
+        assert adj.post(freeze_path, freeze_body, revision=task_revision, operation=uuid4(),
+                        expected=(412,))['code'] == 'STALE_REVISION'
+        assert adj.post(freeze_path, {'snapshotIds': snapshots[:1]}, revision=task_revision, operation=freeze_key,
+                        expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
         round_binding = {'expectedComparisonRoundId': frozen['id']}
         comparison = adj.post(path + '/comparisons', {})
         assert len(comparison['submissions']) == 2
         actors['annotator_b'].get(path + '/snapshots/' + snapshots[0], expected=(404,))
     for element in first_payload['elements']:
-        adj.post(path + '/decisions', {'targetKind': 'ELEMENT', 'targetKey': element['segmentId'],
-            'sourceSnapshotId': snapshots[0], 'sourceItemId': element['segmentId'], 'action': 'ADOPT', 'reason': 'Acceptance fixture', **round_binding})
-    adj.post(path + '/decisions', {'targetKind': 'RELATION', 'sourceSnapshotId': snapshots[0],
-        'sourceItemId': first_payload['relationNodes'][0]['id'], 'action': 'ADOPT', 'reason': 'Acceptance fixture', **round_binding})
+        decision(adj, path, {'targetKind': 'ELEMENT', 'targetKey': element['segmentId'],
+            'sourceSnapshotId': snapshots[0], 'sourceItemId': element['segmentId'], 'action': 'ADOPT',
+            'reason': 'Acceptance fixture', **round_binding})
+    decision(adj, path, {'targetKind': 'RELATION', 'sourceSnapshotId': snapshots[0],
+        'sourceItemId': first_payload['relationNodes'][0]['id'], 'action': 'ADOPT',
+        'reason': 'Acceptance fixture', **round_binding})
     reviewed = adj.get(path + '/adjudication-draft')
-    adj.post(path + '/graph-confirmation', {'reason': 'Checked graph against normalized expression',
-        'expectedRevision': reviewed['revision'], 'expectedSegVersionId': reviewed['segVersionId']})
+    if task['kind'] == 'FORMAL':
+        issue = adj.post(path + '/review-issues', {'segVersionId': reviewed['segVersionId'],
+            'objectRef': {'segmentId': first_payload['elements'][0]['segmentId']},
+            'question': '核对合成文书的要素录入'}, operation=uuid4())
+        adj.post('/review-issues/' + issue['id'] + '/opinion', {'opinion': '合成验收样本复核通过',
+            'confirmedPerson': '合成验收复核人', 'evidence': '合成文书与标签对应'},
+            revision=issue['revision'], operation=uuid4())
+        reviewed = adj.get(path + '/adjudication-draft')
+    graph_path = path + '/graph-confirmation'
+    graph_body = {'reason': 'Checked graph against normalized expression',
+                  'expectedSegVersionId': reviewed['segVersionId'], **round_binding}
+    graph_revision = reviewed['revision']
+    graph_key = uuid4()
+    assert adj.post(graph_path, {**graph_body, 'expectedRevision': graph_revision}, operation=graph_key,
+                    expected=(428,))['code'] == 'MISSING_IF_MATCH'
+    confirmed, graph_headers, _ = adj.request('POST', graph_path, graph_body, graph_revision, operation=graph_key)
+    replay, replay_headers, _ = adj.request('POST', graph_path, graph_body, graph_revision, operation=graph_key)
+    assert replay == confirmed and replay_headers['ETag'] == graph_headers['ETag']
+    assert adj.post(graph_path, graph_body, revision=graph_revision, operation=uuid4(),
+                    expected=(412,))['code'] == 'STALE_REVISION'
+    assert adj.post(graph_path, {**graph_body, 'reason': 'Different review'}, revision=graph_revision,
+                    operation=graph_key, expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
     decision_draft = adj.get(path + '/adjudication-draft')
-    finalized = adj.post(path + '/finalizations', {'draftRevision': decision_draft['revision'],
-        'graphConfirmed': True, 'operationId': str(uuid4())})
+    finalized = adj.post(path + '/finalizations', {'segVersionId': decision_draft['segVersionId'],
+        'graphConfirmed': True, **round_binding}, revision=decision_draft['revision'], operation=uuid4())
     sid = finalized['finalSnapshotId']
+    if task['kind'] == 'DEMO':
+        actors['creator'].post(path + '/demo/submit')
+        prepared = adj.get(path)
+        adj.post(path + '/demo-publications', {'segVersionId': prepared['activeSegId'],
+            'graphConfirmed': True, 'reviewNote': 'Synthetic fixture reviewed for acceptance'},
+            revision=prepared['demoPreparedRevision'], operation=uuid4())
+        sid = adj.get(path)['publishedDemoId']
     bundle = adj.get(path + '/results/' + sid)
     assert bundle['valid'] is True and bundle['result']['offsetUnit'] == 'UNICODE_CODE_POINT'
     assert bundle['graph']['nodes'] and '<svg' in bundle['svg']
     exports = []
     for fmt in ('JSON', 'SVG'):
-        export = adj.post(path + '/exports', {'snapshotId': sid, 'format': fmt, 'operationId': str(uuid4())}, expected=(201,))
+        export = adj.post(path + '/exports', {'snapshotId': sid, 'format': fmt}, expected=(201,), operation=uuid4())
         content = adj.get('/files/' + export['fileId'] + '/download', raw=True)
         assert hashlib.sha256(content).hexdigest() == export['contentHash']
         exports.append(export)
-    denied = actors['admin'].get(path, expected=(403,))
-    assert denied['code'] == 'FORBIDDEN' and 'documentTitle' not in denied
+    denied = actors['admin'].get(path, expected=(404,))
+    assert denied['code'] == 'NOT_FOUND' and 'documentTitle' not in denied
     return {'taskId': task['id'], 'snapshotId': sid, 'contentHash': bundle['result']['provenance']['contentHash'],
         'exports': exports, 'sourceSnapshot': snapshots[0],
         'decisionIds': [d['id'] for d in decision_draft['decisions']]}
 
 
-def run_flows(actors):
-    guide = actors['creator'].get('/guides/active')
+def active_guide(actor):
+    guide = actor.get('/guides/active')
     guide_id = guide.get('id') or guide.get('versionId') or guide.get('version', {}).get('id')
     assert guide_id, guide
+    return guide_id
+
+
+def run_flows(actors):
+    guide_id = active_guide(actors['creator'])
     definition = next(item for item in actors['admin'].get('/admin/metric-definitions')
                       if item['versionCode'] == 'BOUNDARY_JACCARD_V1')
     # Confirms only an isolated disposable test database. Seed source remains PROPOSED.
@@ -181,37 +259,74 @@ def run_flows(actors):
         'approvalEvidence': 'Synthetic fixture on a disposable database only',
         'approvedBy': 'Integration test fixture', 'approvedOn': '2020-01-01'})
     text = '本院认为，甲😀𠀀已交付款项。乙应当返还。综上，支持甲的请求。'
-    formal = create_task(actors, guide_id, text, 'FORMAL', 'Codex synthetic formal acceptance')
+    redaction = {'original': text.replace('已交付款项', '位于合成测试地址'),
+        'scope': '合成文书的地址信息', 'note': '人工移除合成测试地址'}
+    formal = create_task(actors, guide_id, text, 'FORMAL', 'Codex synthetic formal acceptance', redaction)
     formal_result = finish(actors, formal, unify(actors, formal, text, 3, definition['id']))
+    for export in formal_result['exports']:
+        content = actors['adjudicator'].get('/files/' + export['fileId'] + '/download', raw=True)
+        assert redaction['original'].encode() not in content
+        if export['format'] == 'JSON':
+            metadata = json.loads(content)['documentRevision']['redaction']
+            assert metadata['applied'] is True and metadata['scope'] == redaction['scope']
+            assert metadata['note'] == redaction['note']
+        else:
+            entries = ElementTree.fromstring(content).findall('./{*}metadata/{*}entry')
+            values = {entry.attrib['key']: entry.text for entry in entries}
+            assert values['redactionApplied'] == 'true' and values['redactionScope'] == redaction['scope']
+            assert values['redactionNote'] == redaction['note']
+    formal_result['redactionEvidence'] = 'Original revision preserved; JSON and SVG scope verified'
     demo = create_task(actors, guide_id, text, 'DEMO', 'Codex synthetic demo acceptance')
     demo_result = finish(actors, demo, unify(actors, demo, text, 3))
-    p = '/tasks/' + demo['id']
-    actors['creator'].post(p + '/demo/submit')
-    actors['adjudicator'].post(p + '/demo/review', {'approve': True, 'note': 'Synthetic fixture reviewed for acceptance'})
     public_demos = actors['student_a'].get('/demo-samples')
     published = next(sample for sample in public_demos if sample['id'] == demo['id'])
     teacher = actors['adjudicator']
     activity = teacher.post('/activities', {'name': 'Codex synthetic teaching acceptance',
-        'demoSnapshotId': published['currentFinalId'],
+        'demoSnapshotId': published['publishedDemoId'],
         'memberIds': [actors['student_a'].user_id, actors['student_b'].user_id]}, expected=(201,), operation=uuid4())
     ap = '/activities/' + activity['id']
-    answer = teacher.post(ap + '/answer-keys', {'items': [
+    answer = teacher.post(ap + '/answer-keys', {'publish': True, 'items': [
         {'itemKey': 'S1', 'dimension': 'ELEMENT_LABEL', 'expectedValue': {'labelCode': 'SF'}, 'enabled': True},
-        {'itemKey': 'S2', 'dimension': 'ELEMENT_LABEL', 'expectedValue': {'labelCode': 'SM'}, 'enabled': True}]}, expected=(201,))
-    teacher.post(ap + '/answer-keys/' + answer['id'] + '/publish')
+        {'itemKey': 'S2', 'dimension': 'ELEMENT_LABEL', 'expectedValue': {'labelCode': 'SM'}, 'enabled': True}]},
+        expected=(201,), revision=activity['revision'], operation=uuid4())
+    assert answer['state'] == 'PUBLISHED'
     learner = actors['student_a']
     learner.get(ap + '/answer-keys/current', expected=(403,))
     current = learner.get(ap + '/attempts/me')
     payload = {'schemaVersion': '1.0', 'elements': [{'segmentKey': f'S{i + 1}', 'labelCode': 'SF'} for i in range(3)], 'relationNodes': [], 'roots': []}
-    saved = learner.request('PUT', ap + '/attempts/me', {'payload': payload, 'expectedRevision': int(current['revision'])})[0]
-    submitted = learner.post(ap + '/attempts/submit', {'revision': int(saved['revision']), 'operationId': str(uuid4())})
+    seg_version_id = activity['standardSegVersionId']
+    own_attempt = ap + '/attempts/me'
+    attempt_body = {'payload': payload, 'segVersionId': seg_version_id}
+    learner.request('PUT', own_attempt, {**attempt_body, 'expectedRevision': 0}, expected=(428,))
+    saved = learner.request('PUT', own_attempt, attempt_body, revision=current['revision'])[0]
+    learner.request('PUT', own_attempt, attempt_body, revision=current['revision'], expected=(412,))
+    submit_path = ap + '/attempts/submit'
+    submit_body = {'segVersionId': seg_version_id}
+    submit_key = uuid4()
+    learner.post(submit_path, {**submit_body, 'revision': saved['revision'], 'operationId': str(submit_key)},
+                 expected=(428,))
+    submitted = learner.post(submit_path, submit_body, revision=saved['revision'], operation=submit_key)
+    assert learner.post(submit_path, submit_body, revision=saved['revision'], operation=submit_key) == submitted
+    assert learner.post(submit_path, submit_body, revision=saved['revision'], operation=uuid4(),
+                        expected=(412,))['code'] == 'STALE_REVISION'
+    assert learner.post(submit_path, submit_body, revision=int(saved['revision']) + 1, operation=submit_key,
+                        expected=(409,))['code'] == 'IDEMPOTENCY_CONFLICT'
     feedback = learner.get('/training-snapshots/' + submitted['snapshotId'] + '/feedback')
     assert sum(f.get('correct') is True for f in feedback) == 1 and len(feedback) == 2
+    submitted_attempt = learner.get(ap + '/attempts/me')
+    restarted = learner.post(ap + '/attempts/me/restart', revision=submitted_attempt['revision'],
+                             operation=uuid4(), expected=(201,))
+    assert restarted['submitted'] is False
+    assert learner.get('/training-snapshots/' + submitted['snapshotId'] + '/feedback') == feedback
+    assert learner.get('/training-snapshots/' + submitted['snapshotId'])['submitted'] is True
     summary = teacher.get(ap + '/summary')
     assert summary['submittedCount'] == 1
     assert next(r for r in summary['rows'] if r['learnerId'] == actors['student_b'].user_id).get('correct') is None
     return {'guideId': guide_id, 'formal': formal_result, 'demo': demo_result, 'activityId': activity['id'],
-        'metricApproval': 'ISOLATED_TEST_FIXTURE_ONLY; project rule remains PROPOSED'}
+        'metricApproval': 'ISOLATED_TEST_FIXTURE_ONLY; project rule remains PROPOSED',
+        'conditionChecks': {'graphConfirmation': '428 / 412 / 409 / original response and ETag',
+                            'comparisonFreeze': '428 / 412 / 409 / original response and ETag',
+                            'teachingAttempt': '428 / 412 / 409 / original submission response'}}
 
 
 def benchmark(actors, guide_id):
@@ -267,6 +382,8 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--recover-state', type=Path)
+    parser.add_argument('--reuse-fixture', type=Path, help='Use a previous result on the same disposable server')
+    parser.add_argument('--screenshots', type=Path, help='Write viewport screenshots when running the browser checks')
     parser.add_argument('--browser-url', help='Also exercise the Vue UI on this isolated server (Python Playwright)')
     parser.add_argument('--isolated-test-approval', action='store_true',
                         help='Permit synthetic formula approval only against a disposable local test server')
@@ -280,11 +397,11 @@ if __name__ == '__main__':
     if args.recover_state:
         result = verify_recovery(actors, json.loads(args.recover_state.read_text(encoding='utf-8')))
     else:
-        result = run_flows(actors)
+        result = json.loads(args.reuse_fixture.read_text(encoding='utf-8')) if args.reuse_fixture else run_flows(actors)
         if args.browser_url:
             from verify_core_browser import verify
-            verify(args.browser_url, actors, result, create_task, finish)
+            verify(args.browser_url, actors, result, create_task, finish, args.screenshots)
         if args.benchmark:
-            result['benchmark'] = benchmark(actors, result['guideId'])
+            result['benchmark'] = benchmark(actors, active_guide(actors['creator']))
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(result, ensure_ascii=False, indent=2))

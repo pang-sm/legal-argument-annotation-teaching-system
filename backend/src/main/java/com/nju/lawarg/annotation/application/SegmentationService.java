@@ -7,13 +7,15 @@ import com.nju.lawarg.annotation.domain.MetricRecord;
 import com.nju.lawarg.annotation.domain.Segment;
 import com.nju.lawarg.annotation.domain.SegmentationVersion;
 import com.nju.lawarg.annotation.infrastructure.MetricRepository;
-import com.nju.lawarg.annotation.infrastructure.ReceiptRepository;
+import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.annotation.infrastructure.SegmentationRepository;
 import com.nju.lawarg.annotation.infrastructure.ValidityRepository;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
+import com.nju.lawarg.common.PageRequest;
+import com.nju.lawarg.common.PageView;
 import com.nju.lawarg.common.port.ScopeReadPort;
 import com.nju.lawarg.common.port.TaskContext;
 import com.nju.lawarg.common.port.TaskContextPort;
@@ -47,7 +49,8 @@ public class SegmentationService {
     }
 
     public record ProposalView(String segVersionId, String state, long revision, List<SpanView> spans,
-                               int reasonLengthCp, String reasonText, List<String> warnings) {
+                               int reasonLengthCp, String reasonText, List<String> warnings,
+                               SegmentationRepository.ProposalFeedback feedback) {
     }
 
     public record ProposalSummary(String segVersionId, String ownerId, String ownerName, String state,
@@ -83,7 +86,7 @@ public class SegmentationService {
     private final SegmentationRepository segmentation;
     private final MetricRepository metrics;
     private final ValidityRepository validity;
-    private final ReceiptRepository receipts;
+    private final OperationReceipts receipts;
     private final com.nju.lawarg.common.port.UserDirectoryPort users;
     private final com.nju.lawarg.common.port.TaskPointerPort taskPointers;
     private final com.nju.lawarg.common.port.TaskLockPort taskLocks;
@@ -92,7 +95,7 @@ public class SegmentationService {
     public SegmentationService(AuthorizationPolicy auth, TaskContextPort taskContext, ScopeReadPort scopes,
                                TaskMemberPort taskMembers,
                                SegmentationRepository segmentation, MetricRepository metrics,
-                               ValidityRepository validity, ReceiptRepository receipts,
+                               ValidityRepository validity, OperationReceipts receipts,
                                com.nju.lawarg.common.port.UserDirectoryPort users,
                                com.nju.lawarg.common.port.TaskPointerPort taskPointers,
                                com.nju.lawarg.common.port.TaskLockPort taskLocks,
@@ -120,14 +123,14 @@ public class SegmentationService {
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId()).orElse(null);
         if (proposal == null) {
             return new ProposalView(null, "NOT_STARTED", 0, List.of(),
-                    CodePoints.length(ctx.reasonText()), ctx.reasonText(), List.of());
+                    CodePoints.length(ctx.reasonText()), ctx.reasonText(), List.of(), null);
         }
         List<Segment> segments = segmentation.segments(proposal.id());
         List<SpanView> spans = segments.stream()
                 .map(s -> new SpanView(s.id().toString(), s.ordinal(), s.startCp(), s.endCp(), s.quoteText()))
                 .toList();
         return new ProposalView(proposal.id().toString(), proposal.state(), proposal.revision(), spans,
-                CodePoints.length(ctx.reasonText()), ctx.reasonText(), List.of());
+                CodePoints.length(ctx.reasonText()), ctx.reasonText(), List.of(), segmentation.feedback(proposal.id()).orElse(null));
     }
 
     @Transactional
@@ -135,6 +138,7 @@ public class SegmentationService {
         auth.requireTaskAnnotator(taskId);
         CurrentUser user = CurrentUserHolder.require();
         taskLocks.lockTask(taskId);
+        auth.requireTaskAnnotator(taskId);
         TaskContext ctx = taskContext.context(taskId);
         String reason = ctx.reasonText();
         int length = CodePoints.length(reason);
@@ -171,25 +175,32 @@ public class SegmentationService {
         SegmentationVersion updated = segmentation.find(versionId)
                 .orElseThrow(() -> ApiException.notFound("切割版本不存在"));
         return new ProposalView(versionId.toString(), updated.state(), updated.revision(), views,
-                length, reason, List.of());
+                length, reason, List.of(), null);
     }
 
+    public record ProposalSubmission(UUID proposalId, String state, long revision) {}
+
     @Transactional
-    public Map<String, Object> submitProposal(UUID taskId, long revision, UUID operationId) {
+    public ProposalSubmission submitProposal(UUID taskId, long revision, UUID operationId) {
         auth.requireTaskAnnotator(taskId);
         CurrentUser user = CurrentUserHolder.require();
         taskLocks.lockTask(taskId);
-        taskContext.context(taskId);
+        auth.requireTaskAnnotator(taskId);
+        var key = new OperationReceipts.Key(user.userId(), "PROPOSAL_SUBMIT", taskId, operationId);
+        String requestHash = OperationReceipts.requestHash(revision);
+        var replay = receipts.replay(key, requestHash, ProposalSubmission.class);
+        if (replay.isPresent()) return replay.get();
+        var previous = receipts.find(user.userId(), "TASK", taskId, operationId);
+        if (!previous.isEmpty()) {
+            var old = previous.getFirst();
+            OperationReceipts.requireMatchingHash(old.requestHash(),
+                    Hashes.sha256("submit-proposal:" + old.resultId() + ":" + revision));
+            return new ProposalSubmission(old.resultId(), "SUBMITTED", revision + 1);
+        }
         SegmentationVersion proposal = segmentation.findProposal(taskId, user.userId())
                 .orElseThrow(() -> ApiException.unprocessable(ErrorCodes.NO_PROPOSAL, "尚未保存切割提案"));
-        String requestHash = Hashes.sha256("submit-proposal:" + proposal.id() + ":" + revision);
-        var existing = receipts.find(user.userId(), "TASK", taskId, operationId);
-        if (!existing.isEmpty()) {
-            if (!existing.get(0).requestHash().equals(requestHash)) {
-                throw ApiException.conflict(ErrorCodes.IDEMPOTENCY_CONFLICT, "同一操作键用于了不同载荷");
-            }
-            return Map.of("proposalId", existing.get(0).resultId().toString(), "state",
-                    segmentation.find(proposal.id()).map(SegmentationVersion::state).orElse("SUBMITTED"));
+        if ("SUBMITTED".equals(proposal.state()) && proposal.revision() == revision) {
+            throw ApiException.conflict(ErrorCodes.PROPOSAL_SUBMITTED, "切割提案已提交");
         }
         if (proposal.revision() != revision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "切割提案已更新，请重新加载", proposal.revision());
@@ -199,15 +210,71 @@ public class SegmentationService {
                 .map(s -> new SpanInput(s.startCp(), s.endCp())).toList(),
                 CodePoints.length(ctx.reasonText()));
         segmentation.markSubmitted(proposal.id());
-        receipts.insert(user.userId(), "TASK", taskId, operationId, requestHash, proposal.id(),
-                "SEGMENTATION_PROPOSAL");
-        return Map.of("proposalId", proposal.id().toString(), "state", "SUBMITTED");
+        var result = new ProposalSubmission(proposal.id(), "SUBMITTED", revision + 1);
+        receipts.save(key, requestHash, proposal.id(), "SEGMENTATION_PROPOSAL", result);
+        return result;
+    }
+
+    @Transactional
+    public SegmentationRepository.ProposalFeedback returnProposal(UUID taskId, UUID proposalId, String note,
+                                                                   long expected, UUID operation) {
+        auth.requireTaskAdjudicator(taskId);
+        var actor = CurrentUserHolder.require();
+        taskLocks.lockTask(taskId);
+        auth.requireTaskAdjudicator(taskId);
+        var ctx = taskContext.context(taskId);
+        if (!"FORMAL".equals(ctx.kind())) {
+            throw ApiException.conflict(ErrorCodes.INVALID_TASK_KIND, "正式提案退修仅适用于正式任务");
+        }
+        if (note == null || note.isBlank() || CodePoints.length(note.strip()) > 2000) {
+            throw ApiException.unprocessable("INVALID_PROPOSAL_FEEDBACK", "请填写明确的切割错误或修改说明");
+        }
+        var source = segmentation.find(proposalId)
+                .filter(item -> item.proposal() && taskId.equals(item.taskId()) && "SUBMITTED".equals(item.state()))
+                .orElseThrow(() -> ApiException.notFound("已提交提案不存在"));
+        var key = new OperationReceipts.Key(actor.userId(), "PROPOSAL_RETURN", proposalId, operation);
+        var hash = OperationReceipts.requestHash(List.of(expected, note.strip()));
+        var replay = receipts.replay(key, hash, SegmentationRepository.ProposalFeedback.class);
+        if (replay.isPresent()) return replay.get();
+        if (source.revision() != expected) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "提案修订号已变化", source.revision());
+        }
+        if (segmentation.feedback(proposalId).isPresent()) {
+            throw ApiException.conflict("PROPOSAL_ALREADY_RETURNED", "该提案已有退修记录");
+        }
+        var feedback = segmentation.addFeedback(taskId, proposalId, actor.userId(), note.strip());
+        receipts.save(key, hash, proposalId, "PROPOSAL_FEEDBACK", feedback);
+        return feedback;
+    }
+
+    @Transactional
+    public ProposalView reviseOwnProposal(UUID taskId, long expected, UUID operation) {
+        auth.requireTaskAnnotator(taskId);
+        var actor = CurrentUserHolder.require();
+        taskLocks.lockTask(taskId);
+        auth.requireTaskAnnotator(taskId);
+        var key = new OperationReceipts.Key(actor.userId(), "PROPOSAL_REVISE", taskId, operation);
+        var hash = OperationReceipts.requestHash(expected);
+        var replay = receipts.replay(key, hash, ProposalView.class);
+        if (replay.isPresent()) return replay.get();
+        var source = segmentation.findProposal(taskId, actor.userId())
+                .orElseThrow(() -> ApiException.notFound("已提交提案不存在"));
+        if (source.revision() != expected) {
+            throw ApiException.stale(ErrorCodes.STALE_REVISION, "提案修订号已变化", source.revision());
+        }
+        if (!"SUBMITTED".equals(source.state()) || segmentation.feedback(source.id()).isEmpty()) {
+            throw ApiException.conflict("PROPOSAL_NOT_RETURNED", "当前提案没有待处理退修");
+        }
+        UUID draftId = segmentation.reviseProposal(source);
+        var view = getOwnProposal(taskId);
+        receipts.save(key, hash, draftId, "SEGMENTATION_PROPOSAL", view);
+        return view;
     }
 
     /** 统一切割的只读片段列表；已发布的 DEMO 示范对所有登录用户开放，用于学习与教学建课。 */
     public List<SpanView> unifiedSegments(UUID taskId) {
         TaskContext ctx = taskContext.context(taskId);
-        boolean publishedDemo = "DEMO".equals(ctx.kind()) && "PUBLISHED".equals(ctx.demoState());
+        boolean publishedDemo = ctx.publishedDemoId() != null;
         if (!publishedDemo) {
             auth.requireTaskRead(taskId);
         } else {
@@ -221,9 +288,44 @@ public class SegmentationService {
                 .toList();
     }
 
-    public List<ProposalSummary> listProposals(UUID taskId) {
-        auth.requireTaskAdjudicator(taskId);
-        return submittedProposalSummaries(taskId);
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageView<ProposalSummary> listProposals(UUID taskId, UUID ownerId, String state, PageRequest page) {
+        var rights = auth.requireTaskRead(taskId);
+        UUID actor = CurrentUserHolder.require().userId();
+        if (state != null && !Set.of("DRAFT", "SUBMITTED").contains(state)) {
+            throw ApiException.unprocessable("INVALID_PROPOSAL_STATE", "未知提案状态");
+        }
+        boolean canReview = rights.canAdjudicate();
+        boolean canManage = rights.creator() || rights.manager();
+        var visible = segmentation.proposalHistory(taskId).stream()
+                .filter(p -> (canReview || canManage) ? "SUBMITTED".equals(p.state()) : actor.equals(p.ownerId()))
+                .filter(p -> ownerId == null || ownerId.equals(p.ownerId()))
+                .filter(p -> state == null || state.equals(p.state())).toList();
+        var items = visible.stream().skip(page.offset()).limit(page.pageSize()).map(p -> {
+            String name = users.find(p.ownerId()).map(value -> value.displayName()).orElse("未知账号");
+            List<Integer> full = segmentation.boundaryEnds(p.id());
+            return new ProposalSummary(p.id().toString(), p.ownerId().toString(), name, p.state(),
+                    p.revision(), full.size(), canReview || actor.equals(p.ownerId()) ? full : List.of());
+        }).toList();
+        return PageView.of(page, items, visible.size());
+    }
+
+    public record UnifiedHistory(UUID id, UUID previousId, Instant confirmedAt, UUID confirmedBy,
+                                 boolean current, List<SpanView> segments) {}
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageView<UnifiedHistory> unifiedHistory(UUID taskId, UUID versionId, PageRequest page) {
+        auth.requireTaskRead(taskId);
+        var active = taskContext.context(taskId).activeSegId();
+        var matching = segmentation.confirmedVersions(taskId).stream()
+                .filter(v -> versionId == null || versionId.equals(v.id())).toList();
+        if (versionId != null && matching.isEmpty()) throw ApiException.notFound("统一切割版本不存在");
+        var items = matching.stream().skip(page.offset()).limit(page.pageSize())
+                .map(v -> new UnifiedHistory(v.id(), v.parentId(), v.createdAt(), v.confirmedBy(),
+                        v.id().equals(active), segmentation.segments(v.id()).stream()
+                        .map(seg -> new SpanView(seg.id().toString(), seg.ordinal(), seg.startCp(), seg.endCp(), seg.quoteText()))
+                        .toList())).toList();
+        return PageView.of(page, items, matching.size());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -376,6 +478,9 @@ public class SegmentationService {
             if (!proposal.proposal() || !"SUBMITTED".equals(proposal.state())
                     || !proposal.taskId().equals(ctx.taskId()) || !proposal.scopeId().equals(ctx.scopeId())) {
                 throw ApiException.conflict(ErrorCodes.STALE_INPUT, "提案未提交或与本任务的理由范围不匹配");
+            }
+            if (segmentation.feedback(id).isPresent()) {
+                throw ApiException.conflict(ErrorCodes.STALE_INPUT, "退修提案不能用于重新计算或确认切割");
             }
             if (!owners.add(proposal.ownerId())) {
                 throw ApiException.unprocessable("DUPLICATE_OWNER_PROPOSAL", "每位标注员只能纳入一份独立提案");

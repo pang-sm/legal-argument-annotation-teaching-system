@@ -54,7 +54,7 @@ class ComparisonRoundIT extends SupportFlows {
         var members = changeTaskMembers(login(flow.world().creatorLogin()), path, Map.of(
                 "annotatorIds", List.of(flow.world().annotatorAId(), flow.world().annotatorBId(), thirdId),
                 "adjudicatorId", flow.world().adjudicatorId()));
-        assertThat(members.getStatusCode().value()).isEqualTo(204);
+        assertThat(members.getStatusCode().value()).isEqualTo(200);
         var saved = saveDraft(thirdLogin, flow.taskId(), flow.segmentIds().stream()
                 .map(id -> Map.<String, Object>of("segmentId", id, "labelCode", "GF")).toList(),
                 List.of(), List.of(), 0L);
@@ -62,7 +62,11 @@ class ComparisonRoundIT extends SupportFlows {
         String third = submitAnnotation(thirdLogin, revision(saved.getBody()), flow);
         var frozen = freeze(adjudicator, flow.taskId(), List.of(flow.snapshotA(), flow.snapshotB(), third));
         assertThat(frozen.getStatusCode().value()).as(String.valueOf(frozen.getBody())).isEqualTo(200);
-        var compare = api().post(adjudicator, path + "/comparisons", Map.of(), Map.class);
+        var staleComparison = api().post(adjudicator, path + "/comparisons",
+                Map.of("segVersionId", UUID.randomUUID()), Map.class);
+        assertThat(staleComparison.getStatusCode().value()).isEqualTo(409);
+        var compare = api().post(adjudicator, path + "/comparisons",
+                Map.of("segVersionId", flow.segVersionId()), Map.class);
         assertThat(compare.getStatusCode().value()).isEqualTo(200);
         assertThat(compare.getBody().get("comparisonRoundId")).isEqualTo(frozen.getBody().get("id"));
         assertThat((List<?>) compare.getBody().get("differences")).hasSize(3);
@@ -100,7 +104,7 @@ class ComparisonRoundIT extends SupportFlows {
             String path = "/api/v1/tasks/" + flow.taskId();
             var membership = changeTaskMembers(login(flow.world().creatorLogin()), path,
                     Map.of("annotatorIds", List.of(nextA, nextB), "adjudicatorId", flow.world().adjudicatorId()));
-            assertThat(membership.getStatusCode().value()).isEqualTo(204);
+            assertThat(membership.getStatusCode().value()).isEqualTo(200);
             var adjudicator = login(flow.world().adjudicatorLogin());
             var attempted = freeze(adjudicator, flow.taskId(), List.of(flow.snapshotA(), flow.snapshotB()));
             assertThat(attempted.getStatusCode().value()).isEqualTo(409);
@@ -135,7 +139,7 @@ class ComparisonRoundIT extends SupportFlows {
         String baseId = finish(adjudicator, flow);
         String path = "/api/v1/tasks/" + flow.taskId();
         var recordedExport = api().post(adjudicator, path + "/exports", Map.of(
-                "snapshotId", baseId, "format", "JSON", "operationId", UUID.randomUUID()), Map.class);
+                "snapshotId", baseId, "format", "JSON"), Map.class);
         assertThat(recordedExport.getStatusCode().value()).isEqualTo(201);
         String oldFile = "/api/v1/files/" + recordedExport.getBody().get("fileId") + "/download";
         assertThat(api().get(adjudicator, oldFile, String.class).getStatusCode().value()).isEqualTo(200);
@@ -242,13 +246,21 @@ class ComparisonRoundIT extends SupportFlows {
         var adjudicator = login(flow.world().adjudicatorLogin());
         var annotator = login(flow.world().annotatorALogin());
         String path = "/api/v1/tasks/" + flow.taskId() + "/review-issues";
-        var created = api().post(adjudicator, path, Map.of(
+        var question = Map.of(
                 "segVersionId", flow.segVersionId(), "objectRef", Map.of("segmentId", flow.segmentIds().getFirst()),
-                "question", "本切割上的争议"), Map.class);
+                "question", "本切割上的争议");
+        var missingKey = api().post(adjudicator, path, question, Map.class);
+        assertThat(missingKey.getStatusCode().value()).isEqualTo(428);
+        assertThat(missingKey.getBody().get("code")).isEqualTo("MISSING_OPERATION_ID");
+        UUID operation = UUID.randomUUID();
+        var created = api().postWrite(adjudicator, path, question, null, operation, Map.class);
+        var replayed = api().postWrite(adjudicator, path, question, null, operation, Map.class);
         assertThat(created.getStatusCode().value()).as(String.valueOf(created.getBody())).isEqualTo(200);
+        assertThat(replayed.getBody()).isEqualTo(created.getBody());
         assertThat(created.getBody()).containsEntry("segVersionId", flow.segVersionId().toString())
                 .containsEntry("historical", false);
         assertThat(api().get(annotator, path, String.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(adjudicator, path + "?state=INVALID", Map.class).getStatusCode().value()).isEqualTo(422);
 
         var proposals = List.of(flow.proposalA(), flow.proposalB());
         var metric = recordMetric(adjudicator, flow.taskId(), flow.definitionId(), proposals);
@@ -256,11 +268,14 @@ class ComparisonRoundIT extends SupportFlows {
         UUID metricId = UUID.fromString(metric.getBody().get("id").toString());
         var replacement = confirmUnified(adjudicator, flow.taskId(), proposals, spans(20, 40, 60), metricId);
         assertThat(replacement.getStatusCode().value()).as(String.valueOf(replacement.getBody())).isEqualTo(200);
-        var opinion = api().post(adjudicator, "/api/v1/review-issues/" + created.getBody().get("id") + "/opinion",
-                Map.of("opinion", "旧切割不能更新", "confirmedPerson", "专家", "evidence", "合成测试"), Map.class);
+        var opinion = api().postWrite(adjudicator, "/api/v1/review-issues/" + created.getBody().get("id") + "/opinion",
+                Map.of("opinion", "旧切割不能更新", "confirmedPerson", "专家", "evidence", "合成测试"), 0L, Map.class);
         assertThat(opinion.getStatusCode().value()).isEqualTo(409);
         assertThat(opinion.getBody().get("code")).isEqualTo("STALE_SEGMENTATION");
-        var old = (Map<?, ?>) api().get(adjudicator, path, List.class).getBody().getFirst();
+        var page = api().get(adjudicator, path + "?state=PENDING&pageSize=1&segVersionId=" + flow.segVersionId(), Map.class);
+        assertThat(page.getStatusCode().value()).isEqualTo(200);
+        assertThat(page.getBody().get("total")).isEqualTo(1);
+        var old = (Map<?, ?>) ((List<?>) page.getBody().get("items")).getFirst();
         assertThat(old.get("historical")).isEqualTo(true);
         assertThat(old.get("state")).isEqualTo("PENDING");
         assertThat(((Number) adjudicationDraft(adjudicator, flow.taskId()).get("pendingReviews")).intValue()).isZero();
@@ -296,8 +311,10 @@ class ComparisonRoundIT extends SupportFlows {
     }
 
     private void withdraw(com.nju.lawarg.support.TestApi.Session adjudicator, Flow flow, String id) {
-        var reply = api().post(adjudicator, "/api/v1/tasks/" + flow.taskId() + "/snapshots/" + id + "/withdrawal",
-                Map.of("reason", "有记录的来源失效"), Map.class);
+        String taskPath = "/api/v1/tasks/" + flow.taskId();
+        long taskRevision = revision(api().get(adjudicator, taskPath, Map.class).getBody());
+        var reply = api().postWrite(adjudicator, taskPath + "/snapshots/" + id + "/withdrawal",
+                Map.of("reason", "有记录的来源失效"), taskRevision, Map.class);
         assertThat(reply.getStatusCode().value()).isEqualTo(204);
     }
 
@@ -315,9 +332,8 @@ class ComparisonRoundIT extends SupportFlows {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> confirmGraph(com.nju.lawarg.support.TestApi.Session actor, Flow flow) {
-        var graph = api().post(actor, "/api/v1/tasks/" + flow.taskId() + "/graph-confirmation",
-                Map.of("reason", "复核论证图", "expectedRevision", revision(adjudicationDraft(actor, flow.taskId())),
-                        "expectedSegVersionId", flow.segVersionId()), Map.class);
+        var graph = reviewGraph(actor, flow.taskId(), flow.segVersionId(),
+                "复核论证图", revision(adjudicationDraft(actor, flow.taskId())));
         assertThat(graph.getStatusCode().value()).as(String.valueOf(graph.getBody())).isEqualTo(200);
         return graph.getBody();
     }

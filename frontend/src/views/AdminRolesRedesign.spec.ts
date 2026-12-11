@@ -7,7 +7,7 @@ vi.mock('@/api/client', () => ({ api: { get: vi.fn(), patch: vi.fn() }, errorMes
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(api.get).mockImplementation(async path => path === '/admin/users' ? [{ id: 'u', displayName: '系统管理员', loginName: 'admin', roles: ['ADMIN'], status: 'ACTIVE' }] : [])
+  vi.mocked(api.get).mockImplementation(async path => path.startsWith('/users?') ? { items: [{ id: 'u', displayName: '系统管理员', loginName: 'admin', roles: ['ADMIN'], status: 'ACTIVE', revision: 1 }], total: 1 } : { items: [], total: 0 })
 })
 
 it('角色选择只修改本地草稿，明确保存时一次提交差集，取消不撤权', async () => {
@@ -26,7 +26,8 @@ it('角色选择只修改本地草稿，明确保存时一次提交差集，取�
   await button('保存角色变更').trigger('click')
   await flushPromises()
   expect(api.patch).toHaveBeenCalledTimes(1)
-  expect(api.patch).toHaveBeenCalledWith('/admin/users/u/roles', { grant: ['STUDENT'], revoke: [] })
+  expect(api.patch).toHaveBeenCalledWith('/users/u/roles', { grant: ['STUDENT'], revoke: [] },
+    { ifMatch: 1, idempotencyKey: expect.any(String) })
   w.unmount()
 })
 
@@ -36,11 +37,12 @@ it('刷新后的并发新增角色不会被旧的配置草稿隐式撤销', asyn
   const button = (text: string) => w.findAll('button').find(b => b.text() === text)!
   await button('配置角色').trigger('click')
   await w.get('input[value="STUDENT"]').setValue(true)
-  vi.mocked(api.get).mockImplementation(async path => path === '/admin/users' ? [{ id: 'u', displayName: '系统管理员', loginName: 'admin', roles: ['ADMIN', 'TEACHER'], status: 'ACTIVE' }] : [])
+  vi.mocked(api.get).mockImplementation(async path => path.startsWith('/users?') ? { items: [{ id: 'u', displayName: '系统管理员', loginName: 'admin', roles: ['ADMIN', 'TEACHER'], status: 'ACTIVE', revision: 2 }], total: 1 } : { items: [], total: 0 })
   await button('刷新').trigger('click')
   await flushPromises()
   await button('保存角色变更').trigger('click')
   await flushPromises()
-  expect(api.patch).toHaveBeenCalledWith('/admin/users/u/roles', { grant: ['STUDENT'], revoke: [] })
+  expect(api.patch).toHaveBeenCalledWith('/users/u/roles', { grant: ['STUDENT'], revoke: [] },
+    { ifMatch: 1, idempotencyKey: expect.any(String) })
   w.unmount()
 })

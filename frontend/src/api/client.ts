@@ -110,12 +110,13 @@ export const api = {
   put: <T>(path: string, body: unknown, ifMatch?: number | string) =>
     request<T>(path, {
       method: 'PUT', body,
-      ...(ifMatch === 0 && (path.endsWith('/segmentation-proposals/me') || path.endsWith('/drafts/me'))
+      ...(ifMatch === 0 && (path.endsWith('/segmentation-proposals/me') || path.endsWith('/drafts/me') || path.endsWith('/attempts/me'))
         ? { ifNoneMatch: true } : { ifMatch })
     }),
   patch: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, 'ifMatch' | 'idempotencyKey'>) =>
     request<T>(path, { method: 'PATCH', body, ...options }),
-  form: <T>(path: string, form: FormData) => request<T>(path, { method: 'POST', body: form }),
+  form: <T>(path: string, form: FormData, options?: Pick<RequestOptions, 'ifMatch' | 'idempotencyKey'>) =>
+    request<T>(path, { method: 'POST', body: form, ...options }),
   raw: (path: string) => request<string>(path, { raw: true })
 }
 

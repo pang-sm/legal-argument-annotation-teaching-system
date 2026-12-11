@@ -22,6 +22,7 @@ public record AdjudicationDraftView(
         List<DecisionView> decisions,
         List<SubmissionColumn> submissions,
         int pendingReviews,
+        int resolvedReviews,
         String validity,
         long taskRevision,
         String comparisonRoundId,
@@ -31,7 +32,7 @@ public record AdjudicationDraftView(
         List<RelationTarget> relationTargets,
         List<BaseFinalRoot> baseFinalRoots) {
 
-    public record RelationSource(String snapshotId, String rootNodeId) {}
+    public record RelationSource(String snapshotId, String rootNodeId, String originalTargetKey) {}
 
     public record RelationTarget(String targetKey, String status, List<RelationSource> sources,
                                  String decisionId) {}

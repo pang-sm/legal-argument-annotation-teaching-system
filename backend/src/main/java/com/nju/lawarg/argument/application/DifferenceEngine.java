@@ -4,7 +4,6 @@ import com.nju.lawarg.common.port.SnapshotReadPort;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -108,10 +107,8 @@ public class DifferenceEngine {
 
     private List<RelationDiff> compareRelations(SnapshotReadPort.SnapshotView a,
                                                 SnapshotReadPort.SnapshotView b) {
-        Map<String, SnapshotReadPort.RelationItem> nodesA = index(a);
-        Map<String, SnapshotReadPort.RelationItem> nodesB = index(b);
-        Map<String, String> keysA = canonicalKeys(nodesA);
-        Map<String, String> keysB = canonicalKeys(nodesB);
+        Map<String, String> keysA = RelationKeys.of(a).comparison();
+        Map<String, String> keysB = RelationKeys.of(b).comparison();
 
         Map<String, String> byKeyA = new LinkedHashMap<>();
         for (var e : keysA.entrySet()) {
@@ -165,45 +162,6 @@ public class DifferenceEngine {
             }
         }
         return diffs;
-    }
-
-    private static Map<String, SnapshotReadPort.RelationItem> index(SnapshotReadPort.SnapshotView s) {
-        Map<String, SnapshotReadPort.RelationItem> map = new LinkedHashMap<>();
-        for (var n : s.relationNodes()) {
-            map.put(n.nodeId(), n);
-        }
-        return map;
-    }
-
-    private static Map<String, String> canonicalKeys(Map<String, SnapshotReadPort.RelationItem> nodes) {
-        Map<String, String> keys = new HashMap<>();
-        for (String id : nodes.keySet()) {
-            keyOf(id, nodes, keys, new HashSet<>());
-        }
-        return keys;
-    }
-
-    private static String keyOf(String id, Map<String, SnapshotReadPort.RelationItem> nodes,
-                                Map<String, String> keys, Set<String> visiting) {
-        if (keys.containsKey(id)) {
-            return keys.get(id);
-        }
-        SnapshotReadPort.RelationItem node = nodes.get(id);
-        if (node == null || !visiting.add(id)) {
-            return "?";
-        }
-        List<String> parts = new ArrayList<>();
-        for (var arg : node.args()) {
-            parts.add(arg.relationRef()
-                    ? keyOf(arg.segmentOrRelationId(), nodes, keys, visiting)
-                    : "P:" + arg.segmentOrRelationId());
-        }
-        List<String> effective = "J".equals(node.kind()) || "I".equals(node.kind())
-                ? new ArrayList<>(new TreeSet<>(parts)) : parts;
-        String key = node.kind() + "(" + String.join(",", effective) + ")";
-        keys.put(id, key);
-        visiting.remove(id);
-        return key;
     }
 
     private static boolean sameKind(String keyA, String keyB) {

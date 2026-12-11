@@ -1,11 +1,13 @@
 package com.nju.lawarg.annotation.api;
 
 import com.nju.lawarg.annotation.domain.MetricDefinition;
+import com.nju.lawarg.annotation.domain.StructuredAgreement;
 import com.nju.lawarg.annotation.infrastructure.MetricRepository;
 import com.nju.lawarg.common.ApiException;
 import com.nju.lawarg.common.AuditLog;
 import com.nju.lawarg.identity.application.AuthorizationPolicy;
 import com.nju.lawarg.identity.application.CurrentUser;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,7 +34,9 @@ public class MetricAdminController {
 
     private final AuditLog audit;
 
-    public record Approval(String approvalEvidence, String approvedBy, LocalDate approvedOn) {}
+    public record Approval(String approvalEvidence, String approvedBy, LocalDate approvedOn,
+                           String periodPolicy, String thresholdPolicy) {}
+    public record Proposal(String versionCode, String algorithmCode) {}
 
     public MetricAdminController(AuthorizationPolicy auth, MetricRepository metrics, AuditLog audit) {
         this.auth = auth;
@@ -46,6 +50,27 @@ public class MetricAdminController {
         return metrics.listDefinitions();
     }
 
+    @PostMapping
+    @Transactional
+    public MetricDefinition propose(@RequestBody Proposal proposal) {
+        CurrentUser admin = auth.requireAdmin();
+        String version = proposal.versionCode() == null ? "" : proposal.versionCode().strip();
+        if (!version.matches("[A-Za-z0-9_-]{1,32}")) {
+            throw ApiException.invalid("INVALID_METRIC_VERSION", "口径版本须为 1 到 32 位字母、数字、下划线或连字符");
+        }
+        var algorithm = StructuredAgreement.parse(proposal.algorithmCode())
+                .orElseThrow(() -> ApiException.invalid("INVALID_METRIC_ALGORITHM", "请选择已实现的结构化计算口径"));
+        var definition = algorithm.propose(version);
+        try {
+            metrics.insertDefinition(definition);
+        } catch (DuplicateKeyException e) {
+            throw ApiException.conflict("METRIC_VERSION_EXISTS", "该口径版本编码已存在");
+        }
+        audit.record(admin.userId(), "METRIC_DEFINITION_PROPOSED", "METRIC_DEFINITION", definition.id(), null,
+                Map.of("versionCode", version, "algorithmCode", algorithm.name()));
+        return metrics.findDefinition(definition.id()).orElseThrow();
+    }
+
     @PostMapping("/{id}/confirm")
     @Transactional
     public MetricDefinition confirm(@PathVariable UUID id, @RequestBody(required = false) Approval approval) {
@@ -56,10 +81,19 @@ public class MetricAdminController {
                 || approval.approvedBy() == null || approval.approvedBy().isBlank() || approval.approvedOn() == null) {
             throw ApiException.unprocessable("MISSING_METRIC_APPROVAL", "须登记领域批准人、批准日期与书面依据");
         }
-        if (!definition.supportsBoundaryAgreement() || "RETIRED".equals(definition.state())) {
-            throw ApiException.conflict("METRIC_NOT_READY", "该指标版本未提供可正式启用的切割计算口径");
+        boolean structured = StructuredAgreement.forDefinition(definition).isPresent();
+        if ("RETIRED".equals(definition.state()) || !definition.supportsBoundaryAgreement() && !structured) {
+            throw ApiException.conflict("METRIC_NOT_READY", "该指标版本未提供可启用的计算口径");
         }
         String evidence = approval.approvalEvidence().strip();
+        if (structured) {
+            if (approval.periodPolicy() == null || approval.periodPolicy().isBlank()
+                    || approval.thresholdPolicy() == null || approval.thresholdPolicy().isBlank()) {
+                throw ApiException.unprocessable("MISSING_METRIC_APPROVAL", "须登记负责人确认的周期和阈值口径");
+            }
+            evidence += "\n周期口径 " + approval.periodPolicy().strip()
+                    + "\n阈值口径 " + approval.thresholdPolicy().strip();
+        }
         String approver = approval.approvedBy().strip();
         boolean registered = metrics.confirmDefinition(id, admin.userId(), evidence, approver, approval.approvedOn());
         MetricDefinition result = metrics.findDefinition(id).orElseThrow();

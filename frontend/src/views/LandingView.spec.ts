@@ -1,49 +1,78 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount, RouterLinkStub } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import LandingView from './LandingView.vue'
 import { router } from '@/router'
 
-const RouterLink = { props: ['to'], template: '<a :href="to"><slot /></a>' }
+enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
 
 function render() {
-  return mount(LandingView, { global: { stubs: { RouterLink } } })
+  return mount(LandingView, { global: { stubs: { RouterLink: RouterLinkStub } } })
 }
 
 describe('系统着陆页', () => {
-  it('公开路由已注册，未登录可访问', () => {
-    const route = router.getRoutes().find((item) => item.path === '/welcome')
-    expect(route?.name).toBe('landing')
-    expect(route?.meta.public).toBe(true)
+  it('公开路由可供访客访问，页头和教学页均指向项目登录页', () => {
+    const route = router.resolve('/welcome')
+    expect(route.name).toBe('landing')
+    expect(route.meta.public).toBe(true)
+    const view = render()
+    expect(view.findAllComponents(RouterLinkStub).map(link => link.props('to'))).toEqual(['/login', '/login'])
   })
 
-  it('呈现标题和三个“进入系统”链接', () => {
-    const wrapper = render()
-    expect(wrapper.find('h1').text()).toContain('把裁判说理拆成可检验的结构')
-
-    const loginLinks = wrapper.findAll('a[href="/login"]')
-    expect(loginLinks.length).toBe(3)
-    expect(loginLinks.map((item) => item.text())).toEqual(['进入系统', '进入系统', '进入系统'])
+  it('按原型展示五屏、插画、法条节选与要旨', () => {
+    const view = render()
+    expect(view.findAll('section').map(el => el.attributes('id'))).toEqual(['cover', 'ink', 'logic', 'judge', 'teach'])
+    expect(view.get('h1').text()).toContain('自有逻辑')
+    expect(view.findAll('figure[role="img"]')).toHaveLength(5)
+    for (const page of view.findAll('section')) {
+      expect(page.findAll('.margin-text > div')).toHaveLength(20)
+      expect(page.get('.margin-text').text()).toContain('节选')
+      expect(page.get('.margin-text').text()).toContain('要旨')
+    }
   })
 
-  it('按顺序给出切割、标注、裁定、成果四步', () => {
-    const wrapper = render()
-    const steps = wrapper.findAll('.l-flow li')
-    expect(steps.map((item) => item.find('h3').text())).toEqual(['切割', '标注', '裁定', '成果'])
+  it('试标、翻页、键盘导航和末页返回同步更新页码', async () => {
+    const view = render()
+    await view.get('.try').trigger('click')
+    expect(view.get('#counter').text()).toBe('02 / 05')
+    await view.get('#ink .action').trigger('click')
+    expect(view.get('#counter').text()).toBe('03 / 05')
+    await view.get('#prev').trigger('click')
+    expect(view.get('#counter').text()).toBe('02 / 05')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }))
+    await nextTick()
+    expect(view.get('#next').attributes('aria-label')).toBe('返回首页')
+    await view.get('#next').trigger('click')
+    expect(view.get('#counter').text()).toBe('01 / 05')
+    await view.findAll('#ticks button')[3].trigger('click')
+    expect(view.get('nav .on').text()).toBe('多人裁定')
   })
 
-  it('包含论证示意图与结构表达式', () => {
-    const wrapper = render()
-    const figure = wrapper.find('.l-figure svg')
-    expect(figure.exists()).toBe(true)
-    expect(figure.attributes('aria-label')).toContain('P1 支持 P2')
-    expect(wrapper.find('.l-code').text()).toContain('S(P1,P2)')
-    expect(wrapper.find('.l-code').text()).toContain('A(P3,P2)')
-  })
-
-  it('首屏不发起任何网络请求', () => {
+  it('各句可独立选择与取消，切换关系示例和裁定说明不提交业务数据', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
-    render()
+    const view = render()
+    const sentences = view.findAll('#sample button')
+    await sentences[0].trigger('click')
+    await sentences[1].trigger('click')
+    await sentences[0].trigger('click')
+    expect(sentences.map(btn => btn.attributes('aria-pressed'))).toEqual(['false', 'true', 'false'])
+    for (const [i, button] of view.findAll('.keys button').entries()) {
+      await button.trigger('click')
+      expect(view.get('.example').text()).toContain(sentences[i].text())
+    }
+    await view.get('#compare').trigger('click')
+    expect(view.get('#difference').text()).toContain('事实还是结论')
+    await view.get('#compare').trigger('click')
+    expect(view.get('#difference').text()).toBe('')
     expect(fetchSpy).not.toHaveBeenCalled()
-    fetchSpy.mockRestore()
+  })
+
+  it('离开页面后移除翻页键监听', () => {
+    const view = render()
+    const press = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }))
+    expect(press()).toBe(false)
+    view.unmount()
+    expect(press()).toBe(true)
   })
 })

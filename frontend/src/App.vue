@@ -10,7 +10,7 @@ import { accountRoleLabel } from '@/utils/presentation'
 const route = useRoute()
 const router = useRouter()
 
-const showShell = computed(() => route.name !== 'login')
+const showShell = computed(() => route.name !== 'login' && route.name !== 'landing')
 const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
 
 interface NavItem {
@@ -167,7 +167,7 @@ async function doLogout() {
 
     <div class="app-stage">
       <router-view v-slot="{ Component }">
-        <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace }">
+        <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace, flush: route.name === 'landing' }">
           <component :is="Component" :key="route.fullPath ?? route.path" />
         </main>
       </router-view>

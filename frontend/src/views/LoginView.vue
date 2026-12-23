@@ -69,6 +69,7 @@ async function submit() {
           <div class="auth-brand-copy">
             <h1 class="auth-title">法律论证标注与教学支持系统</h1>
             <p class="auth-meta">中文裁判文书说理分析 · 指南 v1.2 修订版</p>
+            <router-link class="auth-landing-link" to="/welcome">首次使用？查看系统介绍 →</router-link>
           </div>
         </div>
       </header>

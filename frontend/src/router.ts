@@ -8,6 +8,12 @@ const routes = [
     component: () => import('@/views/LoginView.vue'),
     meta: { public: true, title: '登录' }
   },
+  {
+    path: '/welcome',
+    name: 'landing',
+    component: () => import('@/views/LandingView.vue'),
+    meta: { public: true, title: '系统介绍' }
+  },
   { path: '/', name: 'home', component: () => import('@/views/HomeView.vue'), meta: { title: '首页' } },
   {
     path: '/guide',

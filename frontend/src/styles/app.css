@@ -2936,3 +2936,28 @@ textarea.fld:focus {
     transition: none !important;
   }
 }
+
+/* =========================================================================
+ * 着陆页（/welcome）
+ * 该页自带完整视觉与布局，脱离常规内容栏的全宽限制与内边距。
+ * ========================================================================= */
+.main.flush {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 登录页上的系统介绍入口 */
+.auth-landing-link {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--accent);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.14s ease;
+}
+
+.auth-landing-link:hover,
+.auth-landing-link:focus-visible {
+  border-bottom-color: var(--accent);
+}

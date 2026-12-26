@@ -143,6 +143,7 @@ async function submit() {
           <p v-else-if="signup">注册后可在首页申请学生或标注员角色，经管理员审批生效。</p>
         </div>
       </form>
+      <router-link class="auth-landing-link" to="/welcome">首次使用？查看系统介绍 →</router-link>
 
       <details v-if="showDemoAccounts" class="demo-accounts">
         <summary>本地课程演示账号</summary>

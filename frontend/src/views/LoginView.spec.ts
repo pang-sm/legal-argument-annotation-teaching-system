@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import LoginView from './LoginView.vue'
 import { login, register } from '@/stores/session'
 import { toastError } from '@/stores/toast'
@@ -15,7 +15,7 @@ vi.mock('@/api/client', () => ({ errorMessage: (e: Error) => e.message }))
 
 let page: VueWrapper
 function render() {
-  page = mount(LoginView)
+  page = mount(LoginView, { global: { stubs: { RouterLink: RouterLinkStub } } })
   return page
 }
 
@@ -28,6 +28,13 @@ afterEach(() => {
 })
 
 describe('登录与注册', () => {
+  it('登录和注册页均保留系统介绍入口', async () => {
+    const view = render()
+    expect(view.getComponent(RouterLinkStub).props('to')).toBe('/welcome')
+    await view.get('.mode-switch').trigger('click')
+    expect(view.getComponent(RouterLinkStub).props('to')).toBe('/welcome')
+  })
+
   it('背景文字靠近时暂停并避开指针，进入表单后恢复漂浮', async () => {
     vi.useFakeTimers()
     // jsdom 没有排版引擎，给第一条文字和表单设置互不重叠的边界。

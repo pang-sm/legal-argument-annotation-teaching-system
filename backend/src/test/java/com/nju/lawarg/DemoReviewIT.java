@@ -100,6 +100,11 @@ class DemoReviewIT extends SupportFlows {
                 Map.of("approve", true, "note", "自审"), Map.class);
         assertThat(forbidden.getStatusCode().value()).isEqualTo(403);
 
+        var blankRejection = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
+                Map.of("approve", false, "note", "\u00a0\u202f"), Map.class);
+        assertThat(blankRejection.getStatusCode().value()).isEqualTo(422);
+        assertThat(blankRejection.getBody()).containsEntry("code", "MISSING_REASON");
+
         var rejected = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/demo/review",
                 Map.of("approve", false, "note", "人工退回复核"), Map.class);
         assertThat(rejected.getStatusCode().value()).isEqualTo(200);
@@ -124,6 +129,11 @@ class DemoReviewIT extends SupportFlows {
         incomplete.put("graphConfirmed", false);
         assertThat(rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(incomplete, headers),
                 Map.class).getStatusCode().value()).isEqualTo(422);
+        var blankReview = new java.util.HashMap<String, Object>(publicationBody);
+        blankReview.put("reviewNote", "\u00a0\u202f");
+        var missingNote = rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(blankReview, headers), Map.class);
+        assertThat(missingNote.getStatusCode().value()).isEqualTo(422);
+        assertThat(missingNote.getBody()).containsEntry("code", "MISSING_REASON");
         var approved = rest.exchange(publicationPath, HttpMethod.POST, new HttpEntity<>(publicationBody, headers), Map.class);
         assertThat(approved.getStatusCode().value()).isEqualTo(200);
         assertThat(approved.getBody()).containsEntry("demoState", "PUBLISHED")

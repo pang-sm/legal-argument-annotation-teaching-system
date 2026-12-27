@@ -191,6 +191,7 @@ describe('裁定工作台交互与历史留痕', () => {
       { snapshotIds: members.map(m => m.snapshotId) }, expect.objectContaining({ ifMatch: 3, idempotencyKey: expect.any(String) }))
     expect(wrapper.get('tr.row-diff').text()).toContain('SM')
     const adopt = wrapper.findAll('tr.row-diff button').find(b => b.text().includes('采纳 标注员 C'))!
+    await wrapper.get('#adj-reason-input').setValue('第三份快照符合原文')
     await adopt.trigger('click')
     await flushPromises()
     expect(api.post).toHaveBeenCalledWith('/tasks/task-adj/decisions', expect.objectContaining({ sourceSnapshotId: 'snap-c' }),

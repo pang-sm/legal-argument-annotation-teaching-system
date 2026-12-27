@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
@@ -20,7 +21,7 @@ const pageSize = 20
 const total = ref(0)
 let requestNumber = 0
 
-async function load(targetPage = page.value) {
+async function load(targetPage = page.value, saved = '') {
   const request = ++requestNumber
   const query = new URLSearchParams({ page: String(targetPage), pageSize: String(pageSize) })
   if (filter.value !== 'ALL') query.set('kind', filter.value)
@@ -34,10 +35,10 @@ async function load(targetPage = page.value) {
     total.value = result.total
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
     if (request !== requestNumber) return
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     if (request === requestNumber) loading.value = false
   }
@@ -82,6 +83,7 @@ async function editMembers(task: TaskView) {
 }
 
 async function saveMembers() {
+  if (busy.value) return
   const edit = memberEdit.value
   if (!edit || !edit.adjudicatorId) return
   const payload = { annotatorIds: edit.annotatorIds, adjudicatorId: edit.adjudicatorId }
@@ -96,10 +98,9 @@ async function saveMembers() {
     })
     memberEdit.value = null
     membershipOperation = undefined
-    toastOk('任务成员已更新')
-    await load()
+    await load(page.value, '任务成员已更新')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -107,19 +108,20 @@ async function saveMembers() {
 let pendingPublication: { signature: string; key: string } | undefined
 
 async function submitDemo(task: TaskView) {
+  if (busy.value) return
   busy.value = true
   try {
     await api.post(`/tasks/${task.id}/demo/submit`, {})
-    toastOk('已提交指定审核人审核')
-    await load()
+    await load(page.value, '已提交指定审核人审核')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function reviewDemo(task: TaskView, approve: boolean) {
+  if (busy.value) return
   if (approve && (task.demoPreparedRevision == null || !task.activeSegId)) {
     toastWarn('请先在裁定工作台核对并确认待审核示范稿。')
     return
@@ -142,10 +144,9 @@ async function reviewDemo(task: TaskView, approve: boolean) {
     } else {
       await api.post(`/tasks/${task.id}/demo/review`, { approve, note: note.trim() })
     }
-    toastOk(approve ? '示范任务已发布，可在 DEMO 示范学习中查看' : '已退回修改')
-    await load()
+    await load(page.value, approve ? '示范任务已发布，可在 DEMO 示范学习中查看' : '已退回修改')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }

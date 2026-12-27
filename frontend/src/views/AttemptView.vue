@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportReadError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { isWriteUncertain } from '@/utils/writeOutcome'
@@ -84,9 +85,7 @@ async function refreshPage(saved = '') {
     submitUncertain.value = false
     submitError.value = ''
   } catch (e) {
-    error.value = saved ? saved + '，但刷新失败，请重试加载。' + errorMessage(e) : errorMessage(e)
-    if (saved) toastWarn(error.value)
-    else toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }

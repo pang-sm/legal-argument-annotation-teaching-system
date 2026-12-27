@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, RuleSet, SummaryView, TeachingCandidate, TeachingNote } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
@@ -145,9 +145,7 @@ async function refreshPage(saved = '') {
       attempt.value = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
     }
   } catch (e) {
-    error.value = saved ? saved + '，但刷新失败，请重试加载。' + errorMessage(e) : errorMessage(e)
-    if (saved) toastWarn(error.value)
-    else toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
@@ -192,8 +190,7 @@ async function addMember() {
     await refreshPage('成员已加入')
     if (!error.value) toastOk('成员已加入')
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -211,8 +208,7 @@ async function removeMember(userId: string) {
     await refreshPage('成员已移除，历史记录保留')
     if (!error.value) toastOk('成员已移除，历史记录保留')
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -263,8 +259,7 @@ async function saveAnswerKey(publish: boolean) {
     await refreshPage(saved)
     if (!error.value) toastOk(saved)
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -299,8 +294,7 @@ async function publishDraftAnswer(key: AnswerKeyView) {
     if (answerHistoryError.value) toastWarn(saved + '，但历史记录刷新失败')
     else toastOk(saved)
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -382,8 +376,7 @@ async function addNote() {
     if (notesError.value) toastWarn('笔记已保存，但刷新失败，请重试加载')
     else toastOk(current ? '已保存笔记修订' : '已记录')
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -403,8 +396,7 @@ async function closeActivity() {
     cancelNoteRevision()
     toastOk('活动已归档')
   } catch (e) {
-    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
-    else toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }

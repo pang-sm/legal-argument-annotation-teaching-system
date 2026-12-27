@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
@@ -119,6 +120,7 @@ function toggleCandidate(id: string) {
 let pendingCreation: { signature: string; key: string } | undefined
 
 async function createActivity() {
+  if (busy.value) return
   if (!form.value.demoTaskId || plan.value.length === 0) {
     toastWarn('请选择已发布的 DEMO 示范作为教学素材')
     return
@@ -139,10 +141,14 @@ async function createActivity() {
     if (pendingCreation?.signature !== signature) pendingCreation = { signature, key: crypto.randomUUID() }
     const activity = await api.post<ActivityView>('/activities', body, { idempotencyKey: pendingCreation.key })
     pendingCreation = undefined
-    toastOk('教学活动已创建')
-    await router.push(`/activities/${activity.id}`)
+    try {
+      if (await router.push(`/activities/${activity.id}`)) toastWarn('教学活动已创建，请在活动列表中查看')
+      else toastOk('教学活动已创建')
+    } catch {
+      toastWarn('教学活动已创建，但页面跳转失败，请在活动列表中查看')
+    }
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }

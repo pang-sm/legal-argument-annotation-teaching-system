@@ -32,6 +32,44 @@ beforeEach(() => {
 })
 
 describe('工作台阶段隔离', () => {
+  it('首次切割尚未保存或草稿要素未标全时，按钮与业务函数均阻断提交', async () => {
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(path.endsWith('/drafts/me')
+      ? draft : path.includes('segmentation-proposals') ? { ...proposal, revision: 0, state: 'NOT_STARTED', spans: [] }
+        : path.includes('/guides/') ? ruleSet : task))
+    const wrapper = await render()
+    try {
+      expect(button(wrapper, '提交切割提案').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.wb-save-status').text()).toContain('尚未保存')
+      await button(wrapper, '② 要素类型').trigger('click')
+      expect(button(wrapper, '提交独立结果').attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain('未标注')
+      button(wrapper, '提交独立结果').element.dispatchEvent(new MouseEvent('click'))
+      expect(api.post).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('切割保存超时不显示保存失败，明确拒绝后保留修改并允许更正', async () => {
+    const wrapper = await render()
+    try {
+      await button(wrapper, '恢复为整段').trigger('click')
+      vi.mocked(api.put).mockRejectedValueOnce(new DOMException('超时', 'TimeoutError'))
+        .mockRejectedValueOnce(Object.assign(new Error('边界错误'), { status: 422 }))
+      await button(wrapper, '保存切割').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.proposal-save-error').text()).toContain('保存结果待确认')
+      expect(wrapper.text()).not.toContain('保存失败')
+      await button(wrapper, '立即重试保存切割').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.proposal-save-error').text()).toContain('边界错误')
+      expect(wrapper.findAll('.wb-mid .seg-item')).toHaveLength(1)
+      expect(button(wrapper, '保存切割').attributes('disabled')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('指南中的 SM-C 可以用于正式要素标注', async () => {
     const wrapper = await render()
     await button(wrapper, '② 要素类型').trigger('click')
@@ -47,6 +85,8 @@ describe('工作台阶段隔离', () => {
     await flushPromises()
     await button(wrapper, '② 要素类型').trigger('click')
     await button(wrapper, '提交独立结果').trigger('click')
+    expect(button(wrapper, '提交独立结果').attributes('disabled')).toBeDefined()
+    button(wrapper, '提交独立结果').element.dispatchEvent(new MouseEvent('click'))
     expect(toastWarn).toHaveBeenCalledWith('请先保存草稿')
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.find('.tag-btn.on').text()).toContain('SF')
@@ -60,6 +100,8 @@ describe('工作台阶段隔离', () => {
     await flushPromises()
     await button(wrapper, '① 文本切割').trigger('click')
     await button(wrapper, '提交切割提案').trigger('click')
+    expect(button(wrapper, '提交切割提案').attributes('disabled')).toBeDefined()
+    button(wrapper, '提交切割提案').element.dispatchEvent(new MouseEvent('click'))
     expect(toastWarn).toHaveBeenCalledWith('请先保存切割提案')
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.findAll('.wb-mid .seg-item')).toHaveLength(1)

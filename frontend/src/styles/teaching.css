@@ -202,6 +202,29 @@
   margin-right: 6px;
 }
 
+.teaching-view .feedback-locate-btn {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 14px;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.teaching-view .feedback-locate-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.teaching-view .feedback-err-kind {
+  color: var(--err);
+  font-weight: 500;
+}
+
 .teaching-view .feedback-comparison {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

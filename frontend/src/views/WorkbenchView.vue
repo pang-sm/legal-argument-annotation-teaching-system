@@ -6,6 +6,7 @@ import type { RuleSet, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LoadError from '@/components/LoadError.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk } from '@/stores/toast'
 import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
 import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
@@ -133,6 +134,84 @@ const filteredSegments = computed(() => {
 const selectedSegmentIndex = computed(() =>
   segments.value.findIndex((seg) => seg.segmentId === selectedSegmentId.value)
 )
+
+const warningSegmentIds = computed(() => {
+  const set = new Set<string>()
+  for (const w of draft.value?.warnings ?? []) {
+    if (w.objectId) set.add(w.objectId)
+  }
+  return set
+})
+
+const unlabeledSegmentCount = computed(() =>
+  Math.max(0, segments.value.length - labeledCount.value)
+)
+
+const activeDefinitionGuideLink = computed(() => {
+  const key = activeDefinitionLabel.value?.sectionKey
+  if (!key || !task.value?.guideVersionId) return null
+  return `/guide?version=${task.value.guideVersionId}#guide-${key}`
+})
+
+const builderPreviewText = computed(() => {
+  if (builderMembers.value.length === 0) return ''
+  const sep = orderedKind.value ? ' → ' : ' ⊕ '
+  if (orderedKind.value) {
+    const first = builderMembers.value[0] ? memberExpression(builderMembers.value[0]) : '待选槽位 1'
+    const second = builderMembers.value[1] ? memberExpression(builderMembers.value[1]) : '待选槽位 2'
+    return `${builderKind.value}：${first}${sep}${second}`
+  }
+  return `${builderKind.value}：${builderMembers.value.map(memberExpression).join(sep)}`
+})
+
+const builderRemainingHint = computed(() => {
+  if (builderMembers.value.length === 0) return ''
+  if (orderedKind.value) {
+    if (builderMembers.value.length < 2) return `未完成关系：还需选择第 ${builderMembers.value.length + 1} 个参数后才能添加`
+    if (builderMembers.value.length > 2) return '有向关系仅接受 2 个参数，请先移除多余参数'
+    return relationBlock.value || '参数已齐备，可点击下方按钮添加关系'
+  }
+  if (relationBlock.value) return '未完成关系：' + relationBlock.value
+  return '已满足最少成员数，可直接添加或继续追加成员'
+})
+
+function jumpToNextUnlabeled() {
+  if (!segments.value.length) return
+  const start = Math.max(0, selectedSegmentIndex.value + 1)
+  for (let offset = 0; offset < segments.value.length; offset++) {
+    const seg = segments.value[(start + offset) % segments.value.length]
+    const labeled = Boolean(elements.value.find((e) => e.segmentId === seg.segmentId)?.labelCode)
+    if (!labeled) {
+      focusSegment(seg.segmentId)
+      return
+    }
+  }
+}
+
+function focusSegment(segmentId: string) {
+  selectSegment(segmentId)
+  const el = document.getElementById(`wb-seg-${segmentId}`)
+  el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+}
+
+function relationSegmentIds(relation: { args: { segmentId?: string | null; relationId?: string | null }[] }): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const visit = (args: { segmentId?: string | null; relationId?: string | null }[], depth = 0) => {
+    if (depth > 20) return
+    for (const arg of args) {
+      if (arg.segmentId && !seen.has(arg.segmentId)) {
+        seen.add(arg.segmentId)
+        out.push(arg.segmentId)
+      } else if (arg.relationId) {
+        const child = relations.value.find((r) => r.id === arg.relationId)
+        if (child) visit(child.args, depth + 1)
+      }
+    }
+  }
+  visit(relation.args)
+  return out
+}
 
 const allLabels = computed(() => [...propositionLabels.value, ...nonPropositionLabels.value])
 const labelGroups = computed(() => groupLabelsByGuide(allLabels.value))
@@ -348,6 +427,19 @@ onMounted(loadAll)
             <strong>{{ task.name }}</strong>
             <p>{{ task.kind === 'DEMO' ? 'DEMO 示范任务' : '正式任务' }} · {{ docTypeLabel }} · {{ roleLabel(task.myRole) }}</p>
             <p><template v-if="proposal">切割修订 {{ proposal.revision }}</template><template v-if="draft"> · 草稿修订 {{ draft.revision }}</template></p>
+            <div class="mt-sm">
+              <TaskWorkflowProgress
+                :task="task"
+                compact
+                :show-summary="true"
+                :hide-action-link="true"
+                :extra="{
+                  staleSegmentation: draft?.staleSegmentation,
+                  hasProposalFeedback: Boolean(proposal?.feedback),
+                  draftSubmitted: draft?.submitted
+                }"
+              />
+            </div>
           </div>
         </details>
         <span class="pill wb-save-status" :class="saveStatus.cls" role="status">{{ saveStatus.text }}</span>
@@ -470,14 +562,20 @@ onMounted(loadAll)
                 <button
                   type="button"
                   v-for="segment in filteredSegments"
+                  :id="`wb-seg-${segment.segmentId}`"
                   :key="segment.segmentId"
                   class="seg-item"
-                  :class="{ on: segment.segmentId === selectedSegmentId }"
+                  :class="{
+                    on: segment.segmentId === selectedSegmentId,
+                    'seg-unlabeled': !elements.find((e) => e.segmentId === segment.segmentId)?.labelCode,
+                    'seg-has-warning': warningSegmentIds.has(segment.segmentId)
+                  }"
                   @click="selectSegment(segment.segmentId)"
                 >
                   <div class="si-head">
                     <b>P{{ segment.ordinal }}</b>
                     <LabelBadge :code="elements.find((e) => e.segmentId === segment.segmentId)?.labelCode" />
+                    <span v-if="warningSegmentIds.has(segment.segmentId)" class="pill pill-err wb-warn-tag">有提示</span>
                   </div>
                   <p>{{ segment.quote }}</p>
                 </button>
@@ -603,6 +701,7 @@ onMounted(loadAll)
                   <span class="spacer"></span>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex <= 0" @click="stepSegment(-1)">上一片段</button>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex >= segments.length - 1" @click="stepSegment(1)">下一片段</button>
+                  <button v-if="unlabeledSegmentCount > 0" type="button" class="btn-mini" @click="jumpToNextUnlabeled">下一未标（{{ unlabeledSegmentCount }}）</button>
                   <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini btn-mini-danger" @click="clearLabel">清除标注</button>
                 </div>
                 <p class="selected-evidence">{{ selectedSegment.quote }}</p>
@@ -659,6 +758,7 @@ onMounted(loadAll)
                     <LabelBadge :code="activeDefinitionLabel.code" />
                     <b>{{ extractLabelName(activeDefinitionLabel) }}</b>
                     <span v-if="activeDefinitionSection" class="note">{{ activeDefinitionSection }}</span>
+                    <router-link v-if="activeDefinitionGuideLink" class="mini-link" :to="activeDefinitionGuideLink">查阅指南章节 ↗</router-link>
                     <span class="spacer"></span>
                     <span v-if="isPreviewingOtherLabel" class="pill pill-demo">正在预览释义 · 回车或点击应用</span>
                     <span v-else class="pill pill-formal">当前已选</span>
@@ -763,6 +863,10 @@ onMounted(loadAll)
                   <button v-if="member" type="button" class="btn-mini btn-mini-danger" :disabled="!canEdit" :aria-label="`移除参数 ${index + 1}`" @click="removeMember(index)">移除</button>
                 </div>
                 <button v-if="orderedKind" type="button" class="btn btn-ghost sm" :disabled="!canEdit || builderMembers.length !== 2" @click="swapMembers">调换参数方向</button>
+                <div v-if="builderPreviewText" class="builder-preview" :class="{ 'is-ready': !relationBlock }" role="status">
+                  <code class="mono">{{ builderPreviewText }}</code>
+                  <span>{{ builderRemainingHint }}</span>
+                </div>
                 <p v-if="!orderedKind && builderMembers.length === 0" class="note">选择至少两个不同成员。组合与同一关系没有方向，可继续增加成员。</p>
               </div>
 
@@ -799,6 +903,18 @@ onMounted(loadAll)
                   <button type="button" class="btn-mini btn-mini-danger" :disabled="!canEdit" @click.stop="removeRelation(relation.id)">删除</button>
                 </div>
                 <button type="button" class="relation-select" :aria-pressed="highlightRelation === relation.id" @click.stop="highlightRelation = highlightRelation === relation.id ? null : relation.id">{{ relationExpression(relation) }}</button>
+                <div v-if="relationSegmentIds(relation).length" class="row tight rel-seg-jumps">
+                  <button
+                    v-for="segId in relationSegmentIds(relation)"
+                    :key="segId"
+                    type="button"
+                    class="btn-mini rel-seg-btn"
+                    :class="{ on: selectedSegmentId === segId }"
+                    @click.stop="focusSegment(segId)"
+                  >
+                    定位 P{{ segments.find((s) => s.segmentId === segId)?.ordinal ?? '?' }}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -869,7 +985,7 @@ onMounted(loadAll)
             :graph="draft?.graph"
             :highlight="highlightRelation"
             :selected-segment-id="selectedSegmentId"
-            @select-segment="selectSegment"
+            @select-segment="focusSegment"
             @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
           />
 

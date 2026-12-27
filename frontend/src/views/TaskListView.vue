@@ -5,9 +5,10 @@ import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { chipClass, demoStateLabel, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
+import { demoStateLabel, roleLabel, taskKindLabel } from '@/utils/task'
 
 const tasks = ref<TaskView[]>([])
 const loading = ref(true)
@@ -197,8 +198,8 @@ onMounted(() => load())
         示范任务
       </button>
     </div>
-    <label class="fld">
-      任务阶段
+    <label class="fld task-stage-filter">
+      <span>任务阶段</span>
       <select v-model="stage" @change="resetPage">
         <option value="">全部阶段</option>
         <option value="SEGMENTATION">文本切割</option>
@@ -230,13 +231,12 @@ onMounted(() => load())
         </router-link>
       </div>
 
+      <div class="task-workflow-wrap">
+        <TaskWorkflowProgress :task="task" :show-summary="true" :hide-action-link="true" />
+      </div>
+
       <div class="task-entry-meta">
-        <div class="task-stages">
-          <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-            {{ stage.label }}
-          </span>
-          <span class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}</span>
-        </div>
+        <span class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }} · 本人身份：{{ roleLabel(task.myRole) }}</span>
 
         <div class="row tight task-secondary-actions">
           <button v-if="task.myRole === 'MANAGER'" type="button" class="btn-mini" :disabled="busy || loading || !!error"
@@ -314,7 +314,30 @@ onMounted(() => load())
 
 <style scoped>
 .task-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
   margin-bottom: 18px;
+}
+
+.task-stage-filter {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.task-stage-filter select {
+  width: auto;
+  min-width: 168px;
+}
+
+.task-workflow-wrap {
+  margin-top: 12px;
 }
 
 .task-ledger {
@@ -378,17 +401,9 @@ onMounted(() => load())
   margin-top: 12px;
 }
 
-.task-stages {
-  display: flex;
-  align-items: center;
-  gap: 4px 6px;
-  flex-wrap: wrap;
-}
-
 .task-sub-count {
   font-size: 14px;
   color: var(--ink-3);
-  margin-left: 6px;
   font-variant-numeric: tabular-nums;
 }
 

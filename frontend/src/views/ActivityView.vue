@@ -7,6 +7,7 @@ import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, Rul
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TeachingSummaryHotspots from '@/components/TeachingSummaryHotspots.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { teachingCandidates, teachingEligibilityLabel, canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
@@ -515,6 +516,11 @@ onMounted(loadAll)
         <div v-if="!summary" class="empty">加载中…</div>
         <template v-else>
           <p>当前成员 {{ summary.memberCount }} 人，已提交 {{ summary.submittedCount }} 人。累计已提交 {{ summary.historicalSubmittedCount }} 人。</p>
+          <TeachingSummaryHotspots
+            :summary="summary"
+            :guide-version-id="activity.guideVersionId"
+            :guide-ref-label="guideReferenceText"
+          />
           <div v-for="group in summaryGroups" :key="group.title">
             <div v-if="group.rows.length" class="table-wrap">
               <table class="tbl">

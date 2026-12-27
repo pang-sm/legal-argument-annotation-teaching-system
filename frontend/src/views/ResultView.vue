@@ -10,6 +10,7 @@ import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { documentTypeLabel } from '@/utils/presentation'
 import { formatDate, taskKindLabel } from '@/utils/task'
@@ -273,6 +274,10 @@ onMounted(loadAll)
       </template>
     </PageHeader>
 
+    <section class="card result-workflow-card">
+      <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
+    </section>
+
     <div class="grid-2">
       <section class="card">
         <div class="card-head">
@@ -434,13 +439,20 @@ onMounted(loadAll)
           <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
             <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>
             <p v-if="result.provenance.historyCaptured === false" class="note">本版只留存已绑定决定，可追溯范围以现有记录为准。</p>
-            <div v-for="decision in result.provenance.decisions" :key="decision.id" class="mt">
-              <b>{{ decisionActions[decision.action] ?? decision.action }}</b> · {{ decision.reason }}
-              <span v-if="decision.appliedToFinal" class="pill">已用于本版</span>
-              <p>决定 <code>{{ decision.id }}</code> · {{ formatDate(decision.createdAt) }}</p>
-              <p v-if="decision.sourceSnapshotId">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
-              <p v-if="decision.previousDecisionId">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
-            </div>
+            <ol class="provenance-timeline mt-sm">
+              <li v-for="decision in result.provenance.decisions" :key="decision.id" class="provenance-step">
+                <div class="row tight">
+                  <span class="pill pill-formal">{{ decisionActions[decision.action] ?? decision.action }}</span>
+                  <span v-if="decision.appliedToFinal" class="pill pill-ok">已用于本版</span>
+                  <span class="spacer"></span>
+                  <span class="note">{{ formatDate(decision.createdAt) }}</span>
+                </div>
+                <p class="mt-sm">{{ decision.reason }}</p>
+                <p class="note">决定 <code>{{ decision.id }}</code></p>
+                <p v-if="decision.sourceSnapshotId" class="note">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
+                <p v-if="decision.previousDecisionId" class="note">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
+              </li>
+            </ol>
           </details>
           <details v-if="result.provenance && 'reviews' in result.provenance" class="ref-box technical-details mt">
             <summary>最终确认时的专家复核</summary>
@@ -544,6 +556,25 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.result-workflow-card {
+  padding: 14px 20px;
+  margin-bottom: 18px;
+}
+.provenance-timeline {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.provenance-step {
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+}
 .inline-pos {
   display: inline-block;
   margin-left: 10px;

@@ -6,6 +6,7 @@ import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptC
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TeachingFeedbackSummary, { type FeedbackFilter } from '@/components/TeachingFeedbackSummary.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
@@ -36,6 +37,9 @@ const saveError = ref('')
 const history = ref<AttemptView['history']>([])
 const viewingHistory = ref(false)
 const historyError = ref('')
+const feedbackFilter = ref<FeedbackFilter>('all')
+const highlightedSegmentKey = ref<string | null>(null)
+const snapshotDetailsOpen = ref(false)
 let pendingRestart: { revision: string; key: string } | undefined
 
 useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && relationMembers.value.length > 0) || submitUncertain.value))
@@ -58,6 +62,36 @@ const feedbackWithSections = computed(() => feedback.value.map(item => ({
   ...item,
   section: teachingGuideSection(item.guideRef, ruleSet.value?.sections ?? [])
 })))
+
+function isFeedbackOmitted(item: FeedbackView): boolean {
+  if (item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED') return false
+  if (item.answerStatus === 'NOT_ANSWERED') return true
+  const raw = (item.actual ?? '').trim()
+  return item.correct === false && (!raw || raw === '（未标注）' || raw === '（未填）')
+}
+
+const visibleFeedback = computed(() => {
+  const list = feedbackWithSections.value
+  if (feedbackFilter.value === 'all') return list
+  if (feedbackFilter.value === 'wrong') {
+    return list.filter((item) => item.correct === false && item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED')
+  }
+  if (feedbackFilter.value === 'omitted') {
+    return list.filter((item) => isFeedbackOmitted(item))
+  }
+  if (feedbackFilter.value === 'element') {
+    return list.filter((item) => item.dimension === 'ELEMENT_LABEL')
+  }
+  return list.filter((item) => item.dimension !== 'ELEMENT_LABEL')
+})
+
+function locateSegmentInSnapshot(segmentKey: string) {
+  highlightedSegmentKey.value = segmentKey
+  snapshotDetailsOpen.value = true
+  window.setTimeout(() => {
+    document.getElementById(`attempt-seg-${segmentKey}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  }, 50)
+}
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
 async function loadAll() {
@@ -354,15 +388,33 @@ onMounted(loadAll)
           原版留存成绩 {{ attempt.historicalScore.correct }} / {{ attempt.historicalScore.comparable }}（含旧版不可作答题）。
         </template>
       </p>
+      <TeachingFeedbackSummary
+        v-if="feedback.length > 0"
+        :items="feedback"
+        :filter="feedbackFilter"
+        @update:filter="feedbackFilter = $event"
+      />
       <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，仅记录提交状态。</div>
-      <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
+      <div v-else-if="visibleFeedback.length === 0" class="empty">当前筛选条件下没有对应题目。</div>
+      <article v-for="(item, index) in visibleFeedback" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
         <div class="feedback-item-head">
           <h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3>
           <span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span>
         </div>
-        <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
+        <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote">
+          <b>{{ segment.key }}</b> {{ segment.quote }}
+          <button type="button" class="feedback-locate-btn" @click="locateSegmentInSnapshot(segment.key)">定位原文</button>
+        </blockquote>
         <div v-if="item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED'" class="feedback-comparison">
-          <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
+          <div>
+            <span class="note">
+              我的答案
+              <span v-if="item.correct === false" class="feedback-err-kind">
+                （{{ isFeedbackOmitted(item) ? '漏标 / 未作答' : '误标' }}）
+              </span>
+            </span>
+            <strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong>
+          </div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
           <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南' }}</router-link></div>
         </div>
@@ -370,7 +422,7 @@ onMounted(loadAll)
       </article>
     </section>
 
-    <component :is="submitted ? 'details' : 'div'" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'">
+    <component :is="submitted ? 'details' : 'div'" :open="submitted && snapshotDetailsOpen ? true : undefined" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'" @toggle="submitted && (snapshotDetailsOpen = ($event.target as HTMLDetailsElement).open)">
       <summary v-if="submitted">查看本次作答快照（只读）</summary>
     <section class="card">
       <div class="card-head">
@@ -381,9 +433,10 @@ onMounted(loadAll)
       <div class="text-frame">
         <span
           v-for="segment in activity.segments"
+          :id="`attempt-seg-${segment.key}`"
           :key="segment.key"
           class="tseg"
-          :class="{ on: relationMembers.includes(segment.key) }"
+          :class="{ on: relationMembers.includes(segment.key) || highlightedSegmentKey === segment.key }"
         >
           <i>{{ segment.key }}</i>{{ segment.quote }}
         </span>

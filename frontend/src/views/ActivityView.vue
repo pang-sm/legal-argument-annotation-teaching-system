@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AnswerKeyView, AttemptView, GraphView, PageView, RuleSet, SummaryView, TeachingCandidate, TeachingNote } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
@@ -111,7 +112,11 @@ function addRelationQuestion() {
 }
 function changeRelationKind() { relationArgs.value = ['', ''] }
 
-async function loadAll() {
+function loadAll() {
+  return refreshPage()
+}
+
+async function refreshPage(saved = '') {
   loading.value = true
   error.value = ''
   summaryError.value = ''
@@ -140,8 +145,9 @@ async function loadAll() {
       attempt.value = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
     }
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = saved ? saved + '，但刷新失败，请重试加载。' + errorMessage(e) : errorMessage(e)
+    if (saved) toastWarn(error.value)
+    else toastError(error.value)
   } finally {
     loading.value = false
   }
@@ -183,10 +189,11 @@ async function addMember() {
       { ifMatch: revision, idempotencyKey: memberOperation.forRequest([revision, body]) })
     memberOperation.clear()
     addMemberId.value = ''
-    await loadAll()
-    toastOk('成员已加入')
+    await refreshPage('成员已加入')
+    if (!error.value) toastOk('成员已加入')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -201,10 +208,11 @@ async function removeMember(userId: string) {
     await api.patch(`/activities/${activityId}/members`, body,
       { ifMatch: revision, idempotencyKey: memberOperation.forRequest([revision, body]) })
     memberOperation.clear()
-    await loadAll()
-    toastOk('成员已移除，历史记录保留')
+    await refreshPage('成员已移除，历史记录保留')
+    if (!error.value) toastOk('成员已移除，历史记录保留')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -251,10 +259,12 @@ async function saveAnswerKey(publish: boolean) {
     const key = await api.post<AnswerKeyView>(`/activities/${activityId}/answer-keys`, body,
       { ifMatch: revision, idempotencyKey: answerOperation.forRequest([revision, body]) })
     answerOperation.clear()
-    toastOk(`标准答案版本 v${key.versionNo} ${publish ? '已发布' : '已保存草稿'}`)
-    await loadAll()
+    const saved = `标准答案版本 v${key.versionNo} ${publish ? '已发布' : '已保存草稿'}`
+    await refreshPage(saved)
+    if (!error.value) toastOk(saved)
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -282,11 +292,15 @@ async function publishDraftAnswer(key: AnswerKeyView) {
       { ifMatch: revision, idempotencyKey: answerOperation.forRequest([revision, key.id]) })
     answerOperation.clear()
     chosenAnswer.value = null
-    await loadAll()
+    const saved = `标准答案版本 v${key.versionNo} 已发布`
+    await refreshPage(saved)
+    if (error.value) return
     await loadAnswerHistory()
-    toastOk(`标准答案版本 v${key.versionNo} 已发布`)
+    if (answerHistoryError.value) toastWarn(saved + '，但历史记录刷新失败')
+    else toastOk(saved)
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -363,11 +377,13 @@ async function addNote() {
     } else {
       await api.post(base, { kind: noteKind.value, ...record }, { idempotencyKey })
     }
-    cancelNoteRevision()
+    if (noteOperationKey() === idempotencyKey) cancelNoteRevision()
     await refreshNotes(1)
-    toastOk(current ? '已保存笔记修订' : '已记录')
+    if (notesError.value) toastWarn('笔记已保存，但刷新失败，请重试加载')
+    else toastOk(current ? '已保存笔记修订' : '已记录')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -387,7 +403,8 @@ async function closeActivity() {
     cancelNoteRevision()
     toastOk('活动已归档')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('写入结果待确认，请核对后再重试。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }

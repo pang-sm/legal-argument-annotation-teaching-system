@@ -47,6 +47,25 @@ interface RequestOptions {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const sessionCheck = path === '/auth/logout' || path === '/auth/me'
+  const write = options.method && options.method !== 'GET' && !(options.body instanceof FormData)
+  if (!sessionCheck && !write) return sendRequest<T>(path, options)
+
+  // 中止本地等待不能撤销服务器的写入。计时覆盖响应正文，调用方核实后再决定是否重试。
+  const controller = new AbortController()
+  const timeout = new DOMException('请求超时，请核实操作结果后再重试', 'TimeoutError')
+  const timer = setTimeout(() => controller.abort(timeout), sessionCheck ? 12_000 : 60_000)
+  try {
+    return await sendRequest<T>(path, options, controller.signal)
+  } catch (error) {
+    // 部分浏览器在读正文期间中止时只返回 AbortError。
+    throw controller.signal.aborted ? timeout : error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function sendRequest<T>(path: string, options: RequestOptions, signal?: AbortSignal): Promise<T> {
   const method = options.method ?? 'GET'
   const headers: Record<string, string> = {}
   if (options.body !== undefined && !(options.body instanceof FormData)) {
@@ -66,6 +85,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     method,
     headers,
     credentials: 'include',
+    signal,
     ...(method === 'GET' ? { cache: 'no-store' } : {}),
     body:
       options.body === undefined
@@ -121,6 +141,7 @@ export const api = {
 }
 
 export function errorMessage(error: unknown): string {
+  if (error instanceof DOMException && error.name === 'TimeoutError') return error.message
   if (error instanceof ApiError) {
     let message = nonBlank(error.message) ?? FAILURE_MESSAGE
     if (error.code === 'STALE_REVISION') {

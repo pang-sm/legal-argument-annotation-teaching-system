@@ -98,3 +98,42 @@ describe('错误信息始终可见且提供恢复动作', () => {
       expect.objectContaining({ method: 'GET', credentials: 'include', cache: 'no-store' }))
   })
 })
+
+describe('写请求超时', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it.each(['/auth/logout', '/auth/me', '/tasks/one/drafts/me'])('%s 等待响应时可中止，不自动重复操作', async path => {
+    vi.useFakeTimers()
+    const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = path === '/auth/me' ? api.get(path) : api.post(path)
+    const signal = fetch.mock.calls[0][1].signal
+    expect(signal).toBeDefined()
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+    await vi.advanceTimersByTimeAsync(path.startsWith('/auth') ? 15_000 : 60_000)
+    expect(signal?.aborted).toBe(true)
+    await rejected
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('收到响应头后读取正文卡住仍会超时，明确提示先核实写入结果', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          init.signal?.addEventListener('abort', () => controller.error(init.signal!.reason))
+        }
+      })
+      return new Response(stream, { headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const pending = api.put('/tasks/one/drafts/me', {}, 3).catch(errorMessage)
+    expect(fetch.mock.calls[0][1].signal).toBeDefined()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true)
+    expect(await pending).toContain('超时')
+    expect(await pending).toContain('核实')
+  })
+})

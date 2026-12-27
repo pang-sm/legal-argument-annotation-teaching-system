@@ -155,6 +155,7 @@ class MigrationUpgradeIT {
         }
         flyway(schema, "19").migrate();
         flyway(schema, "20").migrate();
+        flyway(schema, "21").migrate();
         try (var connection = DriverManager.getConnection(TestDatabase.url(), "postgres", "")) {
             connection.setSchema(schema);
             try (var sql = connection.createStatement()) {

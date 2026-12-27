@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { reportReadError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import { session } from '@/stores/session'
 import type { ExportResult, GraphView, ResultBundle, TaskView } from '@/api/types'
@@ -112,7 +114,11 @@ function exprOf(node: any, depth = 0): string {
   return `${node.kind}(${parts.join(', ')})`
 }
 
-async function loadAll() {
+function loadAll() {
+  return refreshPage()
+}
+
+async function refreshPage(saved = '') {
   loading.value = true
   error.value = ''
   try {
@@ -128,8 +134,7 @@ async function loadAll() {
     }
     await refreshExports()
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
@@ -170,7 +175,7 @@ async function choose(snapshotId: string) {
   }
 }
 
-async function refreshExports(page = 1) {
+async function refreshExports(page = 1, saved = '') {
   exportsLoading.value = true
   try {
     const records = await api.get<{ items: ExportRecordView[]; page: number; total: number }>(
@@ -180,8 +185,9 @@ async function refreshExports(page = 1) {
     exportTotal.value = records.total
     exportsError.value = ''
   } catch (e) {
-    exportsError.value = errorMessage(e)
-    toastError(exportsError.value)
+    exportsError.value = saved ? saved + '，但记录刷新失败。' + errorMessage(e) : errorMessage(e)
+    if (saved) toastWarn(exportsError.value)
+    else toastError(exportsError.value)
   } finally {
     exportsLoading.value = false
   }
@@ -198,11 +204,12 @@ async function exportAs(format: 'JSON' | 'SVG') {
       snapshotId: selected.value, format
     }, { idempotencyKey: pendingExport.key })
     pendingExport = undefined
-    toastOk(`${format} 已生成`)
     window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
-    await refreshExports()
+    await refreshExports(1, `${format} 已生成`)
+    if (!exportsError.value) toastOk(`${format} 已生成`)
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('导出结果待确认，请核对导出记录。' + errorMessage(e))
+    else toastError(errorMessage(e))
     await refreshExports()
   } finally {
     busy.value = false
@@ -224,11 +231,15 @@ async function withdrawOwnSnapshot() {
     await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason },
       { ifMatch: revision, idempotencyKey: pendingWithdrawal.key })
     pendingWithdrawal = undefined
-    withdrawalReason.value = ''
-    await loadAll()
-    toastOk('已撤回独立提交，历史快照仍可追溯')
+    if (withdrawalReason.value.trim() === reason) withdrawalReason.value = ''
+    bundle.value = null
+    await refreshPage('已撤回独立提交')
+    if (!error.value) toastOk('已撤回独立提交，历史快照仍可追溯')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) {
+      bundle.value = null
+      error.value = '撤回结果待确认，请重新加载核对。' + errorMessage(e)
+    } else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }

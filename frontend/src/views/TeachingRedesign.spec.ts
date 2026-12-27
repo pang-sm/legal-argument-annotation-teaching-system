@@ -129,7 +129,7 @@ describe('教学视觉重构的信息边界', () => {
     expect(api.get).not.toHaveBeenCalledWith(expect.stringContaining('feedback'))
   })
   it.each([
-    { status: undefined, message: '网络连接中断', prefix: '草稿保存失败' },
+    { status: undefined, message: '网络连接中断', prefix: '草稿保存结果待确认' },
     { status: 409, message: '修订已变化', prefix: '版本冲突' }
   ])('$prefix 持久提示并保留本地内容，重试沿用原修订且成功后清除提示', async ({ status, message, prefix }) => {
     const w = await render(AttemptView)

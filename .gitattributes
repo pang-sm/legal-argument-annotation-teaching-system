@@ -1,0 +1,2 @@
+# Preserve existing Java line endings and check whitespace before CRLF.
+backend/**/*.java whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

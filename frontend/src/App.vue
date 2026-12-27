@@ -6,9 +6,11 @@ import BrandMark from '@/components/BrandMark.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { toastError } from '@/stores/toast'
 import { accountRoleLabel } from '@/utils/presentation'
+import { useLogoutGuard } from '@/composables/useUnsavedChanges'
 
 const route = useRoute()
 const router = useRouter()
+const { loggingOut, confirmLogout } = useLogoutGuard()
 
 const showShell = computed(() => route.name !== 'login' && route.name !== 'landing')
 const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
@@ -101,17 +103,21 @@ function currentTaskId(): string | null {
 }
 
 async function doLogout() {
+  if (loggingOut.value || !confirmLogout()) return
+  loggingOut.value = true
   try {
     await logout()
-    await router.push('/login')
+    if (await router.replace('/login')) toastError('会话已结束，请刷新页面返回登录')
   } catch {
-    toastError('退出失败，请重试')
+    toastError(session.error || (session.user ? '退出失败，当前会话仍有效，请重试' : '会话已结束，请刷新页面返回登录'))
+  } finally {
+    loggingOut.value = false
   }
 }
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'shell-rail': showShell && !isWideWorkspace, 'shell-workspace': showShell && isWideWorkspace, 'shell-auth': !showShell }">
+  <div class="app-shell" :inert="loggingOut" :class="{ 'shell-rail': showShell && !isWideWorkspace, 'shell-workspace': showShell && isWideWorkspace, 'shell-auth': !showShell }">
     <a v-if="showShell" class="skip-link" href="#main-content">跳至主要内容</a>
 
     <!-- 标准页：收敛左侧栏（桌面端）+ 顶栏（中小屏）；工作台页：全宽精简顶栏 -->
@@ -156,11 +162,12 @@ async function doLogout() {
         </nav>
 
         <div class="chrome-footer">
+          <span v-if="session.error" role="alert">{{ session.error }}</span>
           <div v-if="session.user" class="account-meta">
             <span v-if="showUserChip" class="account-name">{{ session.user.displayName }}</span>
             <span class="account-role" title="当前服务端授予的角色">{{ roleSummary }}</span>
           </div>
-          <button type="button" class="chrome-logout" @click="doLogout">退出登录</button>
+          <button type="button" class="chrome-logout" :disabled="loggingOut" @click="doLogout">退出登录</button>
         </div>
       </header>
     </template>

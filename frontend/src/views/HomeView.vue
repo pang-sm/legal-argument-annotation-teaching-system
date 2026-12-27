@@ -1,13 +1,14 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
-import { api, errorMessage } from '@/api/client'
+import { api } from '@/api/client'
 import type { PageView, RoleApplication, TaskView } from '@/api/types'
 import { retryKey } from '@/utils/retryKey'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
-import { toastError, toastOk } from '@/stores/toast'
+import { toastOk } from '@/stores/toast'
 import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
 
 const tasks = ref<TaskView[]>([])
@@ -68,7 +69,7 @@ function taskEntryLink(task: TaskView): string {
   return `/tasks/${task.id}/result`
 }
 
-async function load() {
+async function load(saved = '') {
   loading.value = true
   try {
     const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')
@@ -78,25 +79,25 @@ async function load() {
     applications.value = loadedApplications
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
 async function submitApplication() {
+  if (applying.value) return
   applying.value = true
   try {
     const input = { requestedRole: applyRole.value, reason: applyReason.value }
     await api.post('/role-applications', input, { idempotencyKey: applicationRequest.forRequest(input) })
     applicationRequest.clear()
-    toastOk('申请已提交，等待管理员审批')
     applyReason.value = ''
-    await load()
+    await load('申请已提交，等待管理员审批')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     applying.value = false
   }

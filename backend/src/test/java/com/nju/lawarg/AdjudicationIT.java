@@ -73,6 +73,39 @@ class AdjudicationIT extends SupportFlows {
         assertThat(revision(adjudicationDraft(actor, flow.taskId()))).isEqualTo(revision);
     }
 
+    @Test
+    void elementAdoptionCannotSilentlyReplaceTheRequestedSourceItem() {
+        var flow = prepareFlow("element-source", "SF", "SM");
+        var actor = login(flow.world().adjudicatorLogin());
+        var before = adjudicationDraft(actor, flow.taskId());
+        var response = decide(actor, flow.taskId(), Map.of(
+                "targetKind", "ELEMENT", "action", "ADOPT", "targetKey", flow.segmentIds().get(0),
+                "sourceSnapshotId", flow.snapshotA(), "sourceItemId", flow.segmentIds().get(1),
+                "reason", "核对第二个片段的标注"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(422);
+        assertThat(response.getBody().get("code")).isEqualTo("ELEMENT_TARGET_MISMATCH");
+        var after = adjudicationDraft(actor, flow.taskId());
+        assertThat(revision(after)).isEqualTo(revision(before));
+        assertThat((List<?>) after.get("decisions")).isEmpty();
+    }
+
+    @Test
+    void nonBreakingSpacesCannotBeUsedAsAnExclusionReason() {
+        var flow = prepareFlow("blank-reason", "SF", "SM");
+        var actor = login(flow.world().adjudicatorLogin());
+        var before = adjudicationDraft(actor, flow.taskId());
+        var target = (Map<?, ?>) ((List<?>) before.get("relationTargets")).getFirst();
+        var response = decide(actor, flow.taskId(), Map.of(
+                "targetKind", "RELATION", "action", "EXCLUDE", "targetKey", target.get("targetKey"),
+                "sourceSnapshotId", flow.snapshotA(), "sourceItemId", flow.relationNodeA(),
+                "reason", " \t\u00a0\u202f\u3000"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(422);
+        assertThat(response.getBody().get("code")).isEqualTo("MISSING_REASON");
+        assertThat(revision(adjudicationDraft(actor, flow.taskId()))).isEqualTo(revision(before));
+    }
+
     private record Finalized(Flow flow, TestApi.Session adjudicator, String finalSnapshotId, long revision) {
     }
 
@@ -155,6 +188,11 @@ class AdjudicationIT extends SupportFlows {
         reviewGraph(adjudicator, flow.taskId(), flow.segVersionId(),
                 "复核图示", revision(adjudicationDraft(adjudicator, flow.taskId())));
         Map<String, Object> draft = adjudicationDraft(adjudicator, flow.taskId());
+        var blankQuestion = api().postWrite(adjudicator,
+                "/api/v1/tasks/" + flow.taskId() + "/review-issues",
+                Map.of("question", "\u00a0\u202f", "segVersionId", flow.segVersionId()), null, Map.class);
+        assertThat(blankQuestion.getStatusCode().value()).isEqualTo(422);
+        assertThat(blankQuestion.getBody()).containsEntry("code", "MISSING_QUESTION");
         ResponseEntity<Map> issue = api().postWrite(adjudicator,
                 "/api/v1/tasks/" + flow.taskId() + "/review-issues",
                 Map.of("objectRef", Map.of("segmentId", flow.segmentIds().get(0)),
@@ -173,6 +211,17 @@ class AdjudicationIT extends SupportFlows {
                 opinionPath,
                 Map.of("opinion", "", "confirmedPerson", "", "evidence", ""), 0L, Map.class);
         assertThat(missing.getStatusCode().value()).isEqualTo(422);
+
+        for (var field : List.of("opinion", "confirmedPerson", "evidence")) {
+            var fields = new java.util.HashMap<>(Map.of(
+                    "opinion", "保留原标注", "confirmedPerson", "合成复核人", "evidence", "复核记录"));
+            fields.put(field, "\u00a0\u202f");
+            var empty = api().postWrite(adjudicator, opinionPath, fields, 0L, Map.class);
+            assertThat(empty.getStatusCode().value()).as(field).isEqualTo(422);
+            assertThat(empty.getBody().get("code")).isEqualTo("REVIEW_INCOMPLETE");
+        }
+        assertThat(finalizeTask(adjudicator, flow.taskId(), revision(draft), true).getBody())
+                .containsEntry("code", "PENDING_REVIEWS");
 
         ResponseEntity<Map> resolved = api().postWrite(adjudicator,
                 opinionPath,

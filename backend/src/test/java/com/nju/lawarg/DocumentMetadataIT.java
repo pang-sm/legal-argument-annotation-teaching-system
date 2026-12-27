@@ -18,7 +18,9 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class DocumentMetadataIT extends SupportFlows {
-    private static final String TEXT = "甲".repeat(60);
+    // 两个相同的 20 码点片段位于不同位置，正文和理由内均含 UTF-16 代理对。
+    private static final String REPEATED = "𠀀🙂" + "甲".repeat(18);
+    private static final String TEXT = "序🙂" + REPEATED.repeat(2) + "乙".repeat(20) + "尾注";
 
     static Stream<Arguments> documentMetadata() {
         return Stream.of(
@@ -75,7 +77,7 @@ class DocumentMetadataIT extends SupportFlows {
         assertThat(detail.at("/revision/frozenText").asText()).isEqualTo(TEXT);
 
         var scope = api().post(creator, documentPath + "/scopes",
-                Map.of("revisionId", imported.getBody().get("revisionId"), "startCp", 0, "endCp", TEXT.length()), Map.class);
+                Map.of("revisionId", imported.getBody().get("revisionId"), "startCp", 2, "endCp", 62), Map.class);
         assertThat(scope.getStatusCode().value()).as(String.valueOf(scope.getBody())).isEqualTo(201);
         World world = withScope(users, UUID.fromString(scope.getBody().get("id").toString()));
         var flow = prepareFlow(prefix, world, "SF", "SF");
@@ -106,6 +108,23 @@ class DocumentMetadataIT extends SupportFlows {
         assertThat(artifact.at("/document/documentType").asText()).isEqualTo(documentType);
         assertThat(artifact.at("/document/sourceUri").asText()).isEqualTo(sourceUri);
         assertMetadata(artifact.at("/document/caseMetadata"), metadata);
+        assertThat(artifact.path("offsetUnit").asText()).isEqualTo("UNICODE_CODE_POINT");
+        assertThat(artifact.at("/documentRevision/textLengthCp").asInt()).isEqualTo(64);
+        assertThat(artifact.at("/reasonScope/startCp").asInt()).isEqualTo(2);
+        assertThat(artifact.at("/reasonScope/endCp").asInt()).isEqualTo(62);
+        var segments = artifact.at("/segmentation/segments");
+        assertThat(segments.size()).isEqualTo(3);
+        for (int i = 0; i < 3; i++) {
+            var segment = segments.get(i);
+            assertThat(segment.path("segmentId").asText()).isEqualTo(flow.segmentIds().get(i));
+            assertThat(segment.path("startCp").asInt()).isEqualTo(2 + 20 * i);
+            assertThat(segment.path("endCp").asInt()).isEqualTo(22 + 20 * i);
+            assertThat(segment.path("quote").asText()).isEqualTo(i < 2 ? REPEATED : "乙".repeat(20));
+        }
+        assertThat(artifact.at("/relationNodes/0/kind").asText()).isEqualTo("S");
+        assertThat(artifact.at("/relationNodes/0/args/0/segmentId").asText()).isEqualTo(flow.segmentIds().get(0));
+        assertThat(artifact.at("/relationNodes/0/args/1/segmentId").asText()).isEqualTo(flow.segmentIds().get(1));
+        assertThat(artifact.at("/expressions/0").asText()).isEqualTo("S(P1, P2)");
     }
 
     private static void assertMetadata(JsonNode actual, Map<String, String> expected) {

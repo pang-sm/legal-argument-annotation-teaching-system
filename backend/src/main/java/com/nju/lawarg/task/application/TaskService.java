@@ -5,6 +5,7 @@ import com.nju.lawarg.common.ErrorCodes;
 import com.nju.lawarg.common.Hashes;
 
 import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.port.UserDirectoryPort;
 import com.nju.lawarg.guide.application.GuideService;
 import com.nju.lawarg.identity.application.AuthorizationPolicy;
@@ -259,7 +260,7 @@ public class TaskService {
             throw new ApiException(org.springframework.http.HttpStatus.PRECONDITION_REQUIRED,
                     ErrorCodes.MISSING_IF_MATCH, "请使用示范发布接口提交待审核版本");
         }
-        if (note == null || note.isBlank()) {
+        if (CodePoints.isBlank(note)) {
             throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "请输入退回审核理由");
         }
         tasks.setDemoState(taskId, "REJECTED");
@@ -291,7 +292,7 @@ public class TaskService {
     }
 
     private DemoPublication publishPreparedDemo(AnnotationTask task, UUID reviewer, String note, UUID operationId) {
-        if (note == null || note.isBlank()) {
+        if (CodePoints.isBlank(note)) {
             throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "请输入示范审核说明");
         }
         tasks.publishDemo(task, reviewer, note.trim());

@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { MetricDefinition } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import StatusBanner from '@/components/StatusBanner.vue'
-import { toastError, toastOk } from '@/stores/toast'
+import { toastOk } from '@/stores/toast'
 
 const definitions = ref<MetricDefinition[]>([])
 const loading = ref(true)
@@ -49,44 +50,44 @@ function showApproval(definition: MetricDefinition) {
   activeDefinition.value = definition
 }
 
-async function load() {
+async function load(saved = '') {
   loading.value = true
   try {
     definitions.value = await api.get<MetricDefinition[]>('/admin/metric-definitions')
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
 async function registerApproval() {
+  if (busy.value) return
   if (!activeDefinition.value || loading.value || error.value) return
   busy.value = true
   try {
     await api.post(`/admin/metric-definitions/${activeDefinition.value.id}/confirm`, approval.value)
-    toastOk('已登记书面批准依据')
     activeDefinition.value = null
-    await load()
+    await load('已登记书面批准依据')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function registerProposal() {
+  if (busy.value) return
   busy.value = true
   try {
     await api.post('/admin/metric-definitions', proposal.value)
     proposal.value = { versionCode: '', algorithmCode: '' }
-    toastOk('已登记候选口径')
-    await load()
+    await load('已登记候选口径')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -115,7 +116,7 @@ onMounted(load)
 
     :breadcrumbs="[{ label: '首页', to: '/' }, { label: '系统管理' }, { label: '一致性口径' }]"
   >
-    <template #actions><button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button></template>
+    <template #actions><button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load()">刷新</button></template>
   </PageHeader>
 
   <StatusBanner kind="info" title="正式统一确认门槛">

@@ -638,7 +638,7 @@ public class SegmentationService {
     // ------------------------------------------------------------ 校验
 
     public static List<SpanInput> validateCoverage(List<SpanInput> spans, int length) {
-        if (spans == null || spans.isEmpty()) {
+        if (spans == null || spans.isEmpty() || spans.stream().anyMatch(Objects::isNull)) {
             throw ApiException.unprocessable(ErrorCodes.SEGMENTATION_INCOMPLETE, "切割片段不能为空");
         }
         List<SpanInput> sorted = new ArrayList<>(spans);

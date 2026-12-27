@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { reportReadError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptCondition } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
@@ -60,7 +62,11 @@ const feedbackWithSections = computed(() => feedback.value.map(item => ({
 })))
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
-async function loadAll() {
+function loadAll() {
+  return refreshPage()
+}
+
+async function refreshPage(saved = '') {
   loading.value = true
   feedback.value = []
   error.value = ''
@@ -79,8 +85,7 @@ async function loadAll() {
     submitUncertain.value = false
     submitError.value = ''
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
@@ -112,10 +117,10 @@ async function restart() {
       ifMatch: revision, idempotencyKey: pendingRestart.key
     })
     pendingRestart = undefined
-    await loadAll()
-    toastOk('已创建新一轮试标')
+    await refreshPage('已创建新一轮试标')
+    if (!error.value) toastOk('已创建新一轮试标')
   } catch (e) {
-    historyError.value = errorMessage(e)
+    historyError.value = (isWriteUncertain(e) ? '重新试标结果待确认，请核对后重试。' : '') + errorMessage(e)
   } finally {
     busy.value = false
   }
@@ -229,7 +234,8 @@ async function save() {
   } catch (e) {
     const message = errorMessage(e)
     const status = (e as { status?: number } | null)?.status
-    saveError.value = status === 409 || status === 412 ? `版本冲突：${message}` : `草稿保存失败：${message}`
+    saveError.value = status === 409 || status === 412 ? `版本冲突：${message}`
+      : isWriteUncertain(e) ? `草稿保存结果待确认：${message}` : `草稿保存失败：${message}`
     toastError(saveError.value)
   } finally {
     busy.value = false
@@ -238,6 +244,7 @@ async function save() {
 
 async function submit() {
   if (!attempt.value || !editable.value || busy.value) return
+  if (relationMembers.value.length) return toastWarn('请先添加关系或取消所选参数')
   if (dirty.value) {
     toastWarn('请先保存草稿')
     return
@@ -251,15 +258,18 @@ async function submit() {
     await api.post(`/activities/${activityId}/attempts/submit`, attemptCondition(), {
       ifMatch: pendingSubmit.value.revision, idempotencyKey: pendingSubmit.value.key
     })
-    toastOk('试标已提交')
-    await loadAll()
+    pendingSubmit.value = null
+    submitUncertain.value = false
+    await refreshPage('试标已提交')
+    if (!error.value) toastOk('试标已提交')
   } catch (e) {
     submitError.value = errorMessage(e)
-    toastError(submitError.value)
     const status = (e as { status?: number } | null)?.status
     const rejected = Boolean(status && status >= 400 && status < 500 && status !== 408 && status !== 429)
     // 本次请求被明确拒绝，也不能证明更早失联的请求没有提交。
     submitUncertain.value = previouslyUncertain || !rejected
+    if (submitUncertain.value) toastWarn('提交结果待确认，正在核对试标记录')
+    else toastError(submitError.value)
     try {
       const current = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
       if (current.submitted) {
@@ -270,7 +280,7 @@ async function submit() {
           try {
             feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${current.snapshotId}/feedback`)
           } catch (feedbackError) {
-            error.value = errorMessage(feedbackError)
+            error.value = '试标已提交，但反馈刷新失败。' + errorMessage(feedbackError)
           }
         }
       } else if (Number(current.revision) !== pendingSubmit.value?.revision) {
@@ -326,7 +336,8 @@ onMounted(loadAll)
         <span v-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
         <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
-        <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
+        <span v-if="relationMembers.length" class="note">有尚未添加的关系，请先添加或取消所选参数。</span>
+        <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length > 0" @click="submit">确认提交</button>
     </div>
 
     <div v-if="saveError && !submitted" class="alert alert-error" role="alert">

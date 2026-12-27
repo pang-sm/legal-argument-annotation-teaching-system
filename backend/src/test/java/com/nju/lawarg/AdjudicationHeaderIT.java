@@ -116,6 +116,10 @@ class AdjudicationHeaderIT extends SupportFlows {
         long revision = revision(api().get(adjudicator, base, Map.class).getBody());
         UUID operation = UUID.randomUUID();
         var body = Map.of("reason", "撤回来源");
+        var blank = api().postWrite(adjudicator, path, Map.of("reason", "\u00a0\u202f"),
+                revision, operation, Map.class);
+        assertThat(blank.getStatusCode().value()).isEqualTo(400);
+        assertThat(blank.getBody()).containsEntry("code", "MISSING_REASON");
 
         assertThat(api().post(adjudicator, path, body, Map.class).getStatusCode().value()).isEqualTo(428);
         assertMissingOperation(adjudicator, path, body, revision);

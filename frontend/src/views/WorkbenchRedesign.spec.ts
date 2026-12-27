@@ -10,7 +10,7 @@ const definition = '个别规范判断：针对本案特定当事人的权利义
 const task = { name: '真实接口任务', guideVersionId: 'guide', unifiedConfirmed: true, canAnnotate: true }
 const segments = [1, 2, 3].map(i => ({ segmentId: `s${i}`, ordinal: i, quote: `证据${i}。`, startCp: i - 1, endCp: i }))
 const child = { id: 'shared', kind: 'J', args: [{ segmentId: 's1' }, { segmentId: 's2' }] }
-const draft = { revision: 3, segments, elements: segments.map(s => ({ segmentId: s.segmentId, labelCode: 'SM' })), relationNodes: [child], roots: ['shared'], expressions: ['J(P1, P2)'], graph: null, warnings: [], validity: 'VALID' }
+const draft = { revision: 3, segVersionId: 'seg', guideVersionId: 'guide', segments, elements: segments.map(s => ({ segmentId: s.segmentId, labelCode: 'SM' })), relationNodes: [child], roots: ['shared'], expressions: ['J(P1, P2)'], graph: null, warnings: [], validity: 'VALID' }
 function button(w: VueWrapper, text: string) {
   const b = w.findAll('button').find(b => b.text() === text)
   if (!b) throw new Error(`缺少按钮 ${text}`)
@@ -28,6 +28,135 @@ beforeEach(() => {
 })
 
 describe('工作台阶段工作区', () => {
+  it('仅选参数即保护未完成关系，保存其余草稿和跨阶段查看都不允许遗漏提交', async () => {
+    vi.mocked(api.put).mockImplementation(async (_, body, revision) => ({
+      ...structuredClone(draft), ...(body as object), revision: Number(revision) + 1
+    }))
+    const w = await render()
+    try {
+      await button(w, '③ 关系标注').trigger('click')
+      await w.get('select[aria-label="添加子关系参数"]').setValue('shared')
+      await w.get('select[aria-label="添加命题片段参数"]').setValue('s3')
+      await button(w, '提交独立结果').trigger('click')
+      button(w, '提交独立结果').element.dispatchEvent(new MouseEvent('click'))
+      expect(api.post).not.toHaveBeenCalled()
+      expect(button(w, '提交独立结果').attributes('disabled')).toBeDefined()
+      expect(w.get('.wb-save-status').text()).toContain('尚未添加')
+      await button(w, '保存草稿').trigger('click')
+      await flushPromises()
+      expect(api.put).toHaveBeenCalledWith('/tasks/work/drafts/me', expect.objectContaining({
+        segVersionId: 'seg', guideVersionId: 'guide', relationNodes: [child], roots: ['shared']
+      }), 3)
+      await button(w, '④ 图示审查').trigger('click')
+      expect(w.text()).toContain('尚未添加')
+      expect(button(w, '提交独立结果').attributes('disabled')).toBeDefined()
+      const leaving = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(leaving)
+      expect(leaving.defaultPrevented).toBe(true)
+      await button(w, '③ 关系标注').trigger('click')
+      expect(w.get('.member-row').text()).toContain('J(P1, P2)')
+      await button(w, '添加 S 关系').trigger('click')
+      expect(w.get('.wb-save-status').text()).toContain('未保存修改')
+      expect(button(w, '提交独立结果').attributes('disabled')).toBeDefined()
+      await button(w, '保存草稿').trigger('click')
+      await flushPromises()
+      expect(api.put).toHaveBeenLastCalledWith('/tasks/work/drafts/me', expect.objectContaining({
+        relationNodes: [child, expect.objectContaining({ kind: 'S', args: [{ relationId: 'shared' }, { segmentId: 's3' }] })]
+      }), 4)
+      expect(button(w, '提交独立结果').attributes('disabled')).toBeUndefined()
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it.each([
+    ['② 要素类型', '提交独立结果', '独立结果', '保存草稿'],
+    ['① 文本切割', '提交切割提案', '切割提案', '保存切割']
+  ])('%s 提交成功后刷新失败只允许重新读取，同一版本不会再次提交', async (stage, submit, name, save) => {
+    const w = await render()
+    try {
+      await button(w, stage).trigger('click')
+      vi.mocked(api.post).mockResolvedValueOnce({ state: 'SUBMITTED', revision: 2 })
+      vi.mocked(api.get).mockRejectedValueOnce(new Error('读取中断'))
+      await button(w, submit).trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain(name + '已提交')
+      expect(w.text()).toContain('刷新失败')
+      expect(button(w, submit).attributes('disabled')).toBeDefined()
+      expect(button(w, save).attributes('disabled')).toBeDefined()
+      const reads = vi.mocked(api.get).mock.calls.length
+      await button(w, '重新加载' + name).trigger('click')
+      await flushPromises()
+      expect(vi.mocked(api.get).mock.calls.length).toBeGreaterThan(reads)
+      expect(w.text()).not.toContain('刷新失败')
+      await button(w, submit).trigger('click')
+      expect(api.post).toHaveBeenCalledTimes(1)
+      expect(api.put).not.toHaveBeenCalled()
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('独立提交结果不确定时冻结编辑并原键重试，刷新任务失败只重读，另存新修订后才允许再提交', async () => {
+    const w = await render()
+    try {
+      await button(w, '② 要素类型').trigger('click')
+      vi.mocked(api.post).mockRejectedValueOnce(new DOMException('超时', 'TimeoutError')).mockResolvedValueOnce({})
+      await button(w, '提交独立结果').trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('提交结果待确认')
+      expect(button(w, '保存草稿').attributes('disabled')).toBeDefined()
+      expect(w.get('.tag-btn').attributes('disabled')).toBeDefined()
+      vi.mocked(api.get).mockResolvedValueOnce({ ...draft, submitted: true }).mockRejectedValueOnce(new Error('任务刷新中断'))
+      await button(w, '提交独立结果').trigger('click')
+      await flushPromises()
+      const first = vi.mocked(api.post).mock.calls[0]
+      expect(first).toEqual(['/tasks/work/submissions', { segVersionId: 'seg' }, { ifMatch: 3, idempotencyKey: expect.any(String) }])
+      expect(vi.mocked(api.post).mock.calls).toEqual([first, first])
+      expect(w.text()).toContain('刷新失败')
+      await button(w, '重新加载独立结果').trigger('click')
+      await flushPromises()
+      expect(button(w, '提交独立结果').attributes('disabled')).toBeDefined()
+      await w.get('textarea').setValue('另存命题')
+      vi.mocked(api.put).mockResolvedValueOnce({ ...draft, revision: 4, submitted: true })
+      await button(w, '保存草稿').trigger('click')
+      await flushPromises()
+      await button(w, '提交独立结果').trigger('click')
+      await flushPromises()
+      expect(vi.mocked(api.post).mock.calls[2][2]).toMatchObject({ ifMatch: 4, idempotencyKey: expect.not.stringMatching(first[2]!.idempotencyKey!) })
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('切割提交连点只写一次，首次超时后重试遭拒仍保留原键与提案版本', async () => {
+    const w = await render()
+    try {
+      let timeout!: (reason: Error) => void
+      vi.mocked(api.post).mockImplementationOnce(() => new Promise((_, reject) => { timeout = reject }))
+        .mockRejectedValueOnce(Object.assign(new Error('会话过期'), { status: 403 }))
+        .mockResolvedValueOnce({ state: 'SUBMITTED', revision: 2 })
+      const submit = button(w, '提交切割提案')
+      await submit.trigger('click')
+      submit.element.dispatchEvent(new MouseEvent('click'))
+      expect(api.post).toHaveBeenCalledTimes(1)
+      timeout(new DOMException('超时', 'TimeoutError'))
+      await flushPromises()
+      await submit.trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('提交结果待确认')
+      expect(button(w, '恢复为整段').attributes('disabled')).toBeDefined()
+      await submit.trigger('click')
+      await flushPromises()
+      const first = vi.mocked(api.post).mock.calls[0]
+      expect(first).toEqual(['/tasks/work/segmentation-proposals/me/submit', {}, { ifMatch: 1, idempotencyKey: expect.any(String) }])
+      expect(vi.mocked(api.post).mock.calls).toEqual([first, first, first])
+      expect(w.text()).not.toContain('提交结果待确认')
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('根子树选择来自当前真实根关系，并传给权威图的高亮与聚焦', async () => {
     const w = await render()
     await button(w, '④ 图示审查').trigger('click')

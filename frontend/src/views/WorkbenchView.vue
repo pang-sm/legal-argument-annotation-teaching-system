@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
@@ -33,6 +33,12 @@ const busy = ref(false)
 const error = ref('')
 
 const {
+  submission: proposalSubmission,
+  submissionBlock: proposalSubmissionBlock,
+  canSubmitProposal,
+  canReviseProposal,
+  revisionUncertain,
+  saveUncertain: proposalSaveUncertain,
   saveError: proposalSaveError,
   saveConflict: proposalSaveConflict,
   proposal,
@@ -56,6 +62,11 @@ const {
 } = useSegmentationProposal(taskId, task, busy, refreshTask)
 
 const {
+  submission: draftSubmission,
+  submissionBlock: draftSubmissionBlock,
+  canSubmitAnnotation,
+  hasPendingRelation,
+  saveUncertain: draftSaveUncertain,
   saveError: draftSaveError,
   saveConflict: draftSaveConflict,
   draft,
@@ -74,7 +85,7 @@ const {
   selectedLabel,
   currentKindDef,
   builderHint,
-  memberRequirement,
+  relationBlock,
   labelHelp,
   validityBanner,
   canEdit,
@@ -89,13 +100,19 @@ const {
   removeRelation,
   toggleRoot,
   relationExpression,
+  draftPayload,
   saveDraft,
   submitAnnotation,
   restartDraft,
   selectSegment
 } = useAnnotationDraft(taskId, task, ruleSet, busy, refreshTask)
 
-useUnsavedChanges(computed(() => proposalDirty.value || draftDirty.value || builderMembers.value.length > 0))
+const submissions = reactive([
+  { name: '切割提案', ...proposalSubmission },
+  { name: '独立结果', ...draftSubmission }
+])
+useUnsavedChanges(computed(() => proposalDirty.value || draftDirty.value || hasPendingRelation.value ||
+  revisionUncertain.value || submissions.some(item => item.pending)))
 
 const stageEnabled = computed(() => ({
   element: Boolean(task.value?.unifiedConfirmed),
@@ -225,14 +242,20 @@ const docTypeLabel = computed(() => {
 })
 
 const saveStatus = computed(() => {
+  if (proposalSaveUncertain.value || draftSaveUncertain.value) return { cls: 'pill-demo', text: '保存结果待确认 · 本地修改已保留' }
   if (proposalSaveError.value || draftSaveError.value) return { cls: 'pill-err', text: '保存失败 · 本地修改已保留' }
   if (stage.value === 'segment') {
+    if (proposalSubmission.uncertain.value) return { cls: 'pill-demo', text: '切割提案提交结果待确认' }
     if (proposalDirty.value) return { cls: 'pill-demo', text: '切割提案有未保存修改' }
-    if (proposal.value?.state === 'SUBMITTED') return { cls: 'pill-ok', text: '切割提案已提交' }
+    if (!proposal.value?.revision) return { cls: 'pill-demo', text: '切割提案尚未保存' }
+    if (proposalSubmission.submitted.value || proposal.value.state === 'SUBMITTED') return { cls: 'pill-ok', text: '切割提案已提交' }
     return { cls: 'pill-off', text: '切割提案已同步' }
   }
+  if (draftSubmission.uncertain.value) return { cls: 'pill-demo', text: '独立结果提交结果待确认' }
+  if (hasPendingRelation.value) return { cls: 'pill-demo', text: draftDirty.value ? '草稿有未保存修改 · 关系尚未添加' : '关系尚未添加' }
   if (draftDirty.value) return { cls: 'pill-demo', text: '标注草稿有未保存修改' }
-  if (draft.value?.submitted) return { cls: 'pill-ok', text: '已提交独立结果（草稿已同步）' }
+  if (!draft.value?.revision) return { cls: 'pill-demo', text: '标注草稿尚未保存' }
+  if (draftSubmission.submitted.value) return { cls: 'pill-ok', text: '本修订已提交独立结果' }
   return { cls: 'pill-off', text: '标注草稿已同步' }
 })
 
@@ -269,7 +292,8 @@ function relationSymbol(kind: string): string {
 async function copyLocalBackup(kind: 'proposal' | 'draft') {
   const payload = kind === 'proposal'
     ? { spans: spans.value }
-    : { elements: elements.value, relationNodes: relations.value, roots: roots.value }
+    : { ...draftPayload(),
+        ...(hasPendingRelation.value ? { pendingRelation: { kind: builderKind.value, members: builderMembers.value } } : {}) }
   try {
     await navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
     toastOk('已复制本地备份')
@@ -340,22 +364,35 @@ onMounted(loadAll)
         <div class="wb-actions" aria-label="当前阶段保存与提交">
         <template v-if="stage === 'segment'">
           <button type="button" class="btn btn-ghost sm" :disabled="!canEditProposal" @click="saveProposal">保存切割</button>
-          <button type="button" class="btn btn-primary sm" :disabled="!canEditProposal" @click="submitProposal">提交切割提案</button>
+          <button type="button" class="btn btn-primary sm" :disabled="!canSubmitProposal" :title="proposalSubmissionBlock" @click="submitProposal">提交切割提案</button>
           <button v-if="proposal?.feedback && proposal.state === 'SUBMITTED'" type="button"
-            class="btn btn-primary sm" :disabled="busy" @click="reviseProposal">创建修订草稿</button>
+            class="btn btn-primary sm" :disabled="!canReviseProposal" @click="reviseProposal">创建修订草稿</button>
           <p v-if="proposal?.feedback" class="alert alert-warn">切割退修意见｜{{ proposal.feedback.note }}</p>
         </template>
         <template v-else>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveDraft">保存草稿</button>
-          <button type="button" class="btn btn-primary sm" :disabled="busy || !canEdit" @click="submitAnnotation">提交独立结果</button>
+          <button type="button" class="btn btn-primary sm" :disabled="!canSubmitAnnotation" :title="draftSubmissionBlock" @click="submitAnnotation">提交独立结果</button>
         </template>
         </div>
       </div>
     </section>
 
+    <template v-for="item in submissions" :key="item.name">
+      <div v-if="item.refreshError" class="alert alert-warn" role="alert">
+        {{ item.name }}已提交，刷新失败。{{ item.refreshError }}
+        <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="item.retryRefresh">重新加载{{ item.name }}</button>
+      </div>
+      <p v-else-if="item.uncertain" class="alert alert-warn" role="alert">
+        {{ item.name }}提交结果待确认，请使用原提交按钮重试，系统会复用同一操作键。
+      </p>
+    </template>
+    <p v-if="revisionUncertain" class="alert alert-warn" role="alert">修订草稿创建结果待确认，请再次点击“创建修订草稿”核对结果。</p>
+    <p v-if="hasPendingRelation || (stage !== 'segment' && draftSubmissionBlock && canEdit && !draftDirty && !draftSaveError)"
+      class="alert alert-warn" role="status">{{ draftSubmissionBlock }}</p>
+
     <!-- 保存失败持续显示，保留当前本地版本与原修订条件，重试不静默刷新。 -->
     <div v-if="proposalSaveError" class="alert alert-error proposal-save-error" role="alert">
-      <p><b>切割保存失败：</b>{{ proposalSaveError }}</p>
+      <p><b>切割{{ proposalSaveUncertain ? '保存结果待确认' : '保存失败' }}：</b>{{ proposalSaveError }}</p>
       <p v-if="proposalSaveConflict">服务端已有更新版本，当前切割提案基于旧版本。本地修改已保留，请先复制备份并核对版本。</p>
       <p v-else>本地切割边界已保留，可以重试保存。</p>
       <div class="row mt-sm">
@@ -364,7 +401,7 @@ onMounted(loadAll)
       </div>
     </div>
     <div v-if="draftSaveError" class="alert alert-error draft-save-error" role="alert">
-      <p><b>草稿保存失败：</b>{{ draftSaveError }}</p>
+      <p><b>草稿{{ draftSaveUncertain ? '保存结果待确认' : '保存失败' }}：</b>{{ draftSaveError }}</p>
       <p v-if="draftSaveConflict">服务端已有更新版本，当前草稿基于旧版本。本地修改已保留，请先复制备份并核对版本。</p>
       <p v-else>本地要素与关系已保留，可以重试保存。</p>
       <div class="row mt-sm">
@@ -378,7 +415,7 @@ onMounted(loadAll)
       <div class="alert-row">
         <div class="alert-content">{{ validityBanner }}</div>
         <div v-if="draft?.staleSegmentation && task.canAnnotate" class="alert-actions">
-          <button type="button" class="btn btn-warn sm" :disabled="busy" @click="restartDraft">基于当前切割建立空白草稿</button>
+          <button type="button" class="btn btn-warn sm" :disabled="busy || !!draftSubmission.refreshError.value" @click="restartDraft">基于当前切割建立空白草稿</button>
         </div>
       </div>
     </div>
@@ -386,7 +423,7 @@ onMounted(loadAll)
       待裁定者确认统一切割后，开放要素、关系与图示阶段。
     </div>
     <div v-if="draft && draft.submitted" class="alert alert-ok">
-      独立结果已提交；可继续修订并再次提交，历史快照保留。
+      已有独立提交记录。可继续修订并再次提交，历史快照保留。
     </div>
 
     <!-- 窄屏面板切换器（仅 < 920px 显示） -->
@@ -671,6 +708,7 @@ onMounted(loadAll)
                   :key="kind"
                   type="button"
                   class="kind-btn"
+                  :disabled="!canEdit"
                   :aria-pressed="builderKind === kind"
                   :class="[`kind-${kind}`, { on: builderKind === kind }]"
                   @click="builderKind = kind"
@@ -729,7 +767,7 @@ onMounted(loadAll)
               </div>
 
               <div class="row">
-                <button type="button" class="btn btn-primary sm" :disabled="!canEdit || builderMembers.length < memberRequirement || (orderedKind && builderMembers.length !== 2)" @click="addRelation">
+                <button type="button" class="btn btn-primary sm" :disabled="!canEdit || !!relationBlock" :title="relationBlock" @click="addRelation">
                   添加 {{ builderKind }} 关系
                 </button>
                 <span class="note">共 {{ relations.length }} 个关系节点 · 根关系 {{ roots.length }} 个</span>
@@ -781,7 +819,7 @@ onMounted(loadAll)
                 {{ warning.message }}
               </div>
             </div>
-            <div v-else-if="draftDirty" class="alert alert-info">
+            <div v-else-if="draftDirty || hasPendingRelation" class="alert alert-info">
               当前修改尚未保存，表达式、图示与校验结果仍对应上次保存的草稿。
             </div>
             <div v-else class="alert alert-ok">

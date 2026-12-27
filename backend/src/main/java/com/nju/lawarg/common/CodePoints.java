@@ -12,6 +12,12 @@ public final class CodePoints {
     private CodePoints() {
     }
 
+    /** 必填文字不能只含换行、Unicode 空格（包括不换行空格）或 BOM。保留有内容的原文。 */
+    public static boolean isBlank(String text) {
+        return text == null || text.codePoints().allMatch(cp ->
+                Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0xfeff);
+    }
+
     public static int length(String text) {
         return text.codePointCount(0, text.length());
     }

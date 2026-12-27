@@ -8,7 +8,8 @@ import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
 import { toastError, toastOk } from '@/stores/toast'
-import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
+import { demoStateLabel, formatDate, roleLabel, taskKindLabel } from '@/utils/task'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 
 const tasks = ref<TaskView[]>([])
 const applications = ref<RoleApplication[]>([])
@@ -48,13 +49,25 @@ const todo = computed(() => {
       items.push({ label: `${task.name}：编制并提交个人切割提案`, to: `/tasks/${task.id}/workbench`, tag: '待切割', kind })
     } else if (mine === 'ANNOTATOR' && !task.finalExists) {
       items.push({ label: `${task.name}：完成要素与关系标注并提交`, to: `/tasks/${task.id}/workbench`, tag: '待标注', kind })
+    } else if (mine === 'ADJUDICATOR' && task.kind === 'DEMO' && task.demoState === 'IN_REVIEW') {
+      items.push({ label: `${task.name}：审核示范稿并发布至 DEMO 学习`, to: '/tasks', tag: '待发布', kind })
     } else if (mine === 'ADJUDICATOR' && !task.unifiedConfirmed) {
       items.push({ label: `${task.name}：核对切割提案并确认统一切割`, to: `/tasks/${task.id}/adjudication`, tag: '待统一', kind })
     } else if (mine === 'ADJUDICATOR' && !task.finalExists) {
+      const waitCount = task.kind === 'FORMAL' && task.submittedCount < Math.max(2, task.annotatorCount)
       items.push({
-        label: `${task.name}：比较提交、裁定并最终确认`,
+        label: waitCount
+          ? `${task.name}：等待独立提交（${task.submittedCount}/${task.annotatorCount}），可查看切割与进度`
+          : `${task.name}：比较提交、裁定并最终确认`,
         to: `/tasks/${task.id}/adjudication`,
-        tag: task.pendingReviews > 0 ? `待复核 ${task.pendingReviews}` : '待裁定',
+        tag: task.pendingReviews > 0 ? `待复核 ${task.pendingReviews}` : waitCount ? '待提交' : '待裁定',
+        kind
+      })
+    } else if (mine === 'MANAGER' && task.kind === 'DEMO' && task.demoPreparedId && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')) {
+      items.push({
+        label: `${task.name}：示范稿已确认，前往任务列表提交发布审核`,
+        to: '/tasks',
+        tag: task.demoState === 'REJECTED' ? '已退回' : '待提审',
         kind
       })
     }
@@ -159,10 +172,8 @@ onMounted(load)
             <span class="note">{{ roleLabel(task.myRole) }}</span>
           </div>
           <div class="task-row-bottom">
-            <div class="stage-inline">
-              <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-                {{ stage.label }}
-              </span>
+            <div class="task-row-workflow">
+              <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
             </div>
             <router-link class="btn-mini" :to="taskEntryLink(task)">进入任务</router-link>
           </div>
@@ -332,18 +343,16 @@ onMounted(load)
 
 .task-row-bottom {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 12px 16px;
   flex-wrap: wrap;
   margin-top: 10px;
 }
 
-.stage-inline {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+.task-row-workflow {
+  flex: 1 1 480px;
+  min-width: 0;
 }
 
 .home-quick-strip {

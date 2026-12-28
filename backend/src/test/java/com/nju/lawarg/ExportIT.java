@@ -63,7 +63,14 @@ class ExportIT extends SupportFlows {
                 .contains(finalized.flow().segmentIds().get(1));
         assertThat(svg).contains("P1").contains("P2");
         Map<?, ?> relation = (Map<?, ?>) ((List<?>) result.get("relationNodes")).get(0);
-        assertThat(svg).contains(String.valueOf(relation.get("id")));
+        String support = String.valueOf(relation.get("id"));
+        assertThat(svg).contains(support, "marker-end=\"url(#arrow)\"");
+        var graph = com.nju.lawarg.common.Json.mapper().valueToTree(body.get("graph"));
+        assertThat(graph.path("edges")).anySatisfy(edge -> {
+            assertThat(edge.path("from").asText()).isEqualTo(support);
+            assertThat(edge.path("to").asText()).isEqualTo(finalized.flow().segmentIds().get(1));
+            assertThat(edge.path("arrow").asBoolean()).isTrue();
+        });
     }
 
     @Test

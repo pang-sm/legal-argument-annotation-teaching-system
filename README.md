@@ -55,7 +55,7 @@
 │     │  └─ bootstrap/              配置、会话过滤器、文件存储、种子数据
 │     ├─ main/resources/
 │     │  ├─ application.yml
-│     │  ├─ db/migration/V1～V19
+│     │  ├─ db/migration/V1～V21
 │     │  └─ seed/                   指南与示例文书
 │     └─ test/java/                 单元测试 + 集成/API 测试
 ├─ frontend/                        Vue 3 前端
@@ -141,7 +141,7 @@ npm run dev
 
 ### 3.4 演示账号
 
-种子数据默认开启（`LAWARG_SEED_DEMO=true`），口令均为 `demo1234`：
+种子数据默认开启（`LAWARG_SEED_DEMO=true`），首次创建时使用 `LAWARG_SEED_PASSWORD`（本地示例默认值为 `demo1234`，修改环境变量不会重设已创建账号）：
 
 | 账号 | 显示名 | 角色 | 用途 |
 | --- | --- | --- | --- |
@@ -156,13 +156,13 @@ npm run dev
 
 > Docker 演示默认绑定回环地址。正式部署使用全新的配置与数据库，设置 `LAWARG_PROFILE=production`、专用数据库口令和至少 32 字符的随机 CSRF 密钥，并使用 HTTPS 入口。该配置关闭演示初始化并使用 Secure Cookie；已有管理员和业务数据以授权迁移方式建立。
 
-### 3.5 一分钟走通主流程
+### 3.5 课程演示主流程
 
-1. `admin` 登录 →「一致性口径」确认 `BOUNDARY_JACCARD_V1`（项目负责人确认口径的入口）。
+1. 在隔离演示库中，由 `admin` 在「一致性口径」核对 `BOUNDARY_JACCARD_V1` 并登记测试依据。正式使用须先获得项目负责人批准，候选口径不可直接用于统一切割。
 2. `annotator_a` 与 `annotator_b` 分别进入「我的任务 → T-FORMAL → 标注工作台」，保存并提交各自切割提案。
 3. `adjudicator` 进入「裁定工作台 → 统一切割」：登记一致性（严格大于 80%）→ 确认统一版本。
 4. 两位标注员完成要素、关系标注并提交独立结果。
-5. `adjudicator` 逐项采纳/重标 → 确认图示 → 最终确认。
+5. `adjudicator` 选择两份有效来源并冻结比较轮 → 比较差异 → 填写每次理由并裁定要素、关系 → 如有争议，登记专家复核意见 → 确认图示 → 最终确认。
 6. 「成果与导出」查看 JSON/SVG 并下载。
 7. DEMO：单人准备 → 指定审核人裁定并最终确认 → 创建者「提交审核」→ 审核人「审核通过并发布」→「DEMO 示范」可学习。
 8. 教学：`adjudicator`（教师）在「教学活动」基于已发布示范建课、配置标准答案；`student_a` 独立试标；教师查看汇总（未提交显示 `—`）。
@@ -200,8 +200,8 @@ npm run dev
 - **切割覆盖校验**：片段必须连续、不重叠、完整覆盖理由文本；偏移使用 Unicode 码点。
 - **一致率严格大于 80%**：正好 0.80 拒绝；口径必须已在 `metric_definition` 中确认，且指标记录绑定本次实际提案。
 - **快照不可变**：提交快照正文只追加；切割更换时旧草稿与提交保留并标记历史失效。
-- **任务行锁**：所有结构写操作先 `SELECT … FOR UPDATE` 锁 task 行；If-Match 修订号冲突返回 409 与 `latestRevision`。
-- **幂等提交**：`operationId` + 请求哈希落库；同键同载荷返回原结果，同键不同载荷 409。
+- **任务行锁**：所有结构写操作先 `SELECT … FOR UPDATE` 锁 task 行；受保护操作缺少版本条件返回 428，`If-Match` 版本过期返回 412。
+- **幂等提交**：`Idempotency-Key` 请求头携带操作 UUID，服务端保存请求哈希；同键同载荷返回原结果，同键不同载荷 409。
 - **关系结构**：S/A/M 有序二元、J/I 无序集合、嵌套、共享子结构、循环引用阻断；规范键区分方向但不区分 J/I 成员顺序。
 - **图示与导出同源**：`GraphProjector` 一次投影，页面与 SVG 使用同一坐标与节点；§6.3 特例（M(J)、S(M)、J(M)）按指南实现。
 - **裁定留痕**：采纳只引用真实提交；撤销追加记录；新增裁定使原最终结果退出有效状态；待复核未处理不能最终确认。
@@ -213,6 +213,8 @@ npm run dev
 ---
 
 ## 6. 测试
+
+[最终整合验收记录](docs/final-integration-acceptance.md)包含浏览器复跑顺序、测试范围和交付限制。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1

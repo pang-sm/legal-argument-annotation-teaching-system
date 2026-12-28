@@ -3,6 +3,8 @@ import { api, errorMessage } from '@/api/client'
 import type { ProposalView, TaskView } from '@/api/types'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { punctuationPositions, sliceCp } from '@/utils/codepoints'
+import { isWriteUncertain } from '@/utils/writeOutcome'
+import { useWorkbenchSubmission } from './useWorkbenchSubmission'
 
 type PendingProposalWrite = { revision: number; key: string }
 
@@ -15,10 +17,20 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
   const proposalDirty = ref(false)
   const saveError = ref('')
   const saveConflict = ref(false)
-  let submission: PendingProposalWrite | undefined
+  const saveUncertain = ref(false)
+  const revisionUncertain = ref(false)
+  const submission = useWorkbenchSubmission(busy, proposal, '切割提案已提交，等待指定裁定者确认统一切割', async () => {
+    await loadProposal()
+    await onSubmitted()
+  })
   let revisionWrite: PendingProposalWrite | undefined
   const reasonText = computed(() => proposal.value?.reasonText ?? '')
-  const canEditProposal = computed(() => Boolean(task.value?.canAnnotate) && !busy.value && proposal.value?.state !== 'SUBMITTED')
+  const canWrite = computed(() => Boolean(task.value?.canAnnotate && proposal.value) && !busy.value && !submission.refreshError.value)
+  const canReviseProposal = computed(() => canWrite.value && proposal.value?.state === 'SUBMITTED' && !!proposal.value.feedback)
+  const openProposal = computed(() => canWrite.value && proposal.value?.state !== 'SUBMITTED' && !submission.submitted.value)
+  const canEditProposal = computed(() => openProposal.value && !submission.uncertain.value)
+  const submissionBlock = computed(() => proposalDirty.value || !proposal.value?.revision || saveError.value ? '请先保存切割提案' : '')
+  const canSubmitProposal = computed(() => openProposal.value && !submissionBlock.value)
 
   async function loadProposal() {
     const data = await api.get<ProposalView & { revision: number }>(
@@ -124,47 +136,35 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
       )
       saveError.value = ''
       saveConflict.value = false
+      saveUncertain.value = false
       proposal.value = result
       toastOk(`切割提案已保存（修订号 ${result.revision}）`)
       proposalDirty.value = JSON.stringify(spans.value) !== sentSpans
     } catch (e) {
       saveError.value = errorMessage(e)
       saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && (e.status === 409 || e.status === 412))
-      toastError(saveError.value)
+      saveUncertain.value = isWriteUncertain(e)
+      if (saveUncertain.value) toastWarn('切割保存结果待确认。' + saveError.value)
+      else toastError(saveError.value)
     } finally {
       busy.value = false
     }
   }
 
   async function submitProposal() {
-    if (!proposal.value || !canEditProposal.value) return
-    if (proposalDirty.value) {
-      toastWarn('请先保存切割提案')
+    if (!proposal.value || !canSubmitProposal.value) {
+      if (submissionBlock.value && !busy.value) toastWarn(submissionBlock.value)
       return
     }
-    busy.value = true
-    try {
-      if (submission?.revision !== proposal.value.revision) {
-        submission = { revision: proposal.value.revision, key: crypto.randomUUID() }
-      }
-      await api.post(`/tasks/${taskId}/segmentation-proposals/me/submit`, {}, {
-        ifMatch: submission.revision, idempotencyKey: submission.key
-      })
-      submission = undefined
-      toastOk('切割提案已提交，等待指定裁定者确认统一切割')
-      await loadProposal()
-      await onSubmitted()
-    } catch (e) {
-      toastError(errorMessage(e))
-    } finally {
-      busy.value = false
-    }
+    const revision = proposal.value.revision
+    await submission.submit(idempotencyKey => api.post(`/tasks/${taskId}/segmentation-proposals/me/submit`, {}, {
+      ifMatch: revision, idempotencyKey
+    }))
   }
-
 
   async function reviseProposal() {
     const current = proposal.value
-    if (!current?.feedback || busy.value) return
+    if (!current || !canReviseProposal.value) return
     busy.value = true
     try {
       if (revisionWrite?.revision !== current.revision) {
@@ -174,17 +174,21 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
         ifMatch: revisionWrite.revision, idempotencyKey: revisionWrite.key
       })
       revisionWrite = undefined
+      revisionUncertain.value = false
       proposal.value = created
       spans.value = created.spans.map(({ startCp, endCp }) => ({ startCp, endCp }))
       selectedSpanIndex.value = 0
       toastOk('修订草稿已建立，可以调整原切割')
     } catch (e) {
-      toastError(errorMessage(e))
+      revisionUncertain.value ||= isWriteUncertain(e)
+      if (revisionUncertain.value) toastWarn('修订草稿创建结果待确认，请使用原按钮重试。' + errorMessage(e))
+      else toastError(errorMessage(e))
     } finally {
       busy.value = false
     }
   }
 
-  return { reviseProposal, saveError, saveConflict, proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
+  return { submission, submissionBlock, canSubmitProposal, canReviseProposal, saveUncertain, revisionUncertain,
+    reviseProposal, saveError, saveConflict, proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
     loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
 }

@@ -182,17 +182,21 @@ public class TaskRepository {
                     when t.kind='DEMO' and t.demo_state='PUBLISHED' then 'COMPLETED'
                     when t.kind='FORMAL' and t.current_final_id is not null then 'COMPLETED'
                     when t.active_seg_id is null then 'SEGMENTATION'
-                    when t.demo_state='IN_REVIEW' then 'ADJUDICATION'
-                    when rights.own_annotation and not rights.own_management and not rights.own_review then
-                      case when exists(select 1 from annotation_snapshot s
-                          where s.task_id=t.id and s.seg_version_id=t.active_seg_id and s.owner_id=:userId
-                            and s.source_kind='PERSONAL')
-                          then 'ADJUDICATION' else 'ANNOTATION' end
+                    when t.demo_state='IN_REVIEW' or t.demo_prepared_id is not null then 'ADJUDICATION'
+                    when exists(select 1 from comparison_round r where r.task_id=t.id
+                          and r.state='FROZEN' and r.seg_version_id=t.active_seg_id
+                          and r.guide_version_id=t.guide_version_id) then 'ADJUDICATION'
                     when (select count(distinct s.owner_id) from annotation_snapshot s
                           join task_member m on m.task_id=s.task_id and m.user_id=s.owner_id
                                and m.member_kind='ANNOTATOR' and m.ended_at is null
-                          where s.task_id=t.id and s.seg_version_id=t.active_seg_id and s.source_kind='PERSONAL') >= 2
-                          then 'ADJUDICATION'
+                          where s.task_id=t.id and s.seg_version_id=t.active_seg_id
+                            and s.source_kind in ('PERSONAL', 'DEMO')
+                            and (rights.own_management or rights.own_review or s.owner_id=:userId)
+                            and coalesce((select v.state from version_validity v
+                                where v.object_kind='ANNOTATION_SNAPSHOT' and v.object_id=s.id
+                                order by v.event_order desc limit 1), 'VALID') = 'VALID')
+                        >= case when t.kind='DEMO' or not (rights.own_management or rights.own_review)
+                                then 1 else 2 end then 'ADJUDICATION'
                     else 'ANNOTATION' end)
                 """;
         long total = sql.queryForObject("select count(*) " + filtered, parameters, Long.class);

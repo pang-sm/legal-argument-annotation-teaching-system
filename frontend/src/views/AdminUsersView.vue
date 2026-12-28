@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
-import { api, errorMessage } from '@/api/client'
+import { api } from '@/api/client'
 import type { AdminUser, PageView, RoleApplication } from '@/api/types'
 import { retryKey } from '@/utils/retryKey'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
-import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { toastOk, toastWarn } from '@/stores/toast'
 import { accountRoleLabel } from '@/utils/presentation'
 import { formatDate } from '@/utils/task'
 
@@ -45,7 +46,7 @@ function configureRoles(user: AdminUser) {
 
 const pendingView = computed(() => applicationState.value === 'PENDING')
 
-async function load() {
+async function load(saved = '') {
   loading.value = true
   try {
     const params = new URLSearchParams({ page: String(userPage.value), pageSize: String(pageSize) })
@@ -63,31 +64,32 @@ async function load() {
     applicationTotal.value = loadedApplications.total
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
 async function createUser() {
+  if (busy.value) return
   busy.value = true
   try {
     const input = createForm.value
     await api.post('/users', input, { idempotencyKey: requests.create.forRequest(input) })
     requests.create.clear()
-    toastOk('账号已创建')
     createForm.value = { loginName: '', displayName: '', password: '', roles: [] }
-    await load()
+    await load('账号已创建')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function saveRoles(user: AdminUser) {
+  if (busy.value) return
   busy.value = true
   try {
     const input = {
@@ -100,13 +102,13 @@ async function saveRoles(user: AdminUser) {
     })
     requests.roles.clear()
     roleTarget.value = null
-    toastOk('角色变更已保存，历史记录保留')
-    await load()
-  } catch (e) { toastError(errorMessage(e)) }
+    await load('角色变更已保存，历史记录保留')
+  } catch (e) { reportWriteError(e) }
   finally { busy.value = false }
 }
 
 async function toggleStatus(user: AdminUser) {
+  if (busy.value) return
   busy.value = true
   try {
     const input = { status: user.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }
@@ -114,16 +116,16 @@ async function toggleStatus(user: AdminUser) {
       ifMatch: user.revision, idempotencyKey: requests.status.forRequest([user.id, user.revision, input])
     })
     requests.status.clear()
-    toastOk('账号状态已更新')
-    await load()
+    await load('账号状态已更新')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function doReset() {
+  if (busy.value) return
   if (!resetTarget.value || !resetPassword.value) {
     toastWarn('请输入新口令')
     return
@@ -132,18 +134,18 @@ async function doReset() {
   try {
     await api.post(`/users/${resetTarget.value.id}/password-reset`, { password: resetPassword.value },
       { ifMatch: resetTarget.value.revision })
-    toastOk('口令已重置，原会话已撤销')
     resetTarget.value = null
     resetPassword.value = ''
-    await load()
+    await load('口令已重置，原会话已撤销')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function decide(application: RoleApplication, decision: 'APPROVE' | 'REJECT') {
+  if (busy.value) return
   busy.value = true
   try {
     await api.post(`/role-applications/${application.id}/decision`, { decision }, {
@@ -152,10 +154,9 @@ async function decide(application: RoleApplication, decision: 'APPROVE' | 'REJEC
     })
     requests.decision.clear()
     if (applications.value.length === 1 && applicationPage.value > 1) applicationPage.value--
-    toastOk(decision === 'APPROVE' ? '已批准' : '已拒绝')
-    await load()
+    await load(decision === 'APPROVE' ? '已批准' : '已拒绝')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -171,7 +172,7 @@ onMounted(load)
   >
     <template #actions>
       <button type="button" class="btn btn-primary sm" @click="showCreate = !showCreate">创建账号</button>
-      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load">刷新</button>
+      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load()">刷新</button>
     </template>
   </PageHeader>
 

@@ -25,6 +25,7 @@ import com.nju.lawarg.argument.domain.NormalizedRelations;
 import com.nju.lawarg.argument.graph.GraphProjector;
 import com.nju.lawarg.argument.graph.GraphView;
 import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.Hashes;
 import com.nju.lawarg.common.Json;
 import com.nju.lawarg.common.port.ReviewProgressPort;
@@ -309,13 +310,15 @@ public class AdjudicationService implements ReviewProgressPort {
                     if (!segments.contains(segId)) {
                         throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "目标片段不属于当前统一切割");
                     }
+                    if (!segId.equals(sourceItemId)) {
+                        throw ApiException.unprocessable("ELEMENT_TARGET_MISMATCH", "采纳要素的目标片段与来源片段不一致");
+                    }
                     boolean found = source.elements().stream()
                             .anyMatch(e -> e.segmentId().equals(segId));
                     if (!found) {
                         throw ApiException.unprocessable(ErrorCodes.SOURCE_ITEM_MISSING, "来源提交中没有该片段的标注");
                     }
                     targetKey = segId;
-                    sourceItemId = segId;
                 } else if ("RELATION".equals(targetKind)) {
                     final String itemId = sourceItemId;
                     var keys = RelationKeys.of(source);
@@ -385,7 +388,7 @@ public class AdjudicationService implements ReviewProgressPort {
                     "不支持该裁定动作");
         }
 
-        if (input.reason() == null || input.reason().isBlank()) {
+        if (CodePoints.isBlank(input.reason())) {
             throw ApiException.unprocessable(ErrorCodes.MISSING_REASON, "裁定决定必须说明理由");
         }
 
@@ -447,7 +450,7 @@ public class AdjudicationService implements ReviewProgressPort {
         if (!expectedSegVersionId.equals(context.activeSegId())) {
             throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "复核事项需要基于已确认的当前切割");
         }
-        if (question == null || question.isBlank()) {
+        if (CodePoints.isBlank(question)) {
             throw ApiException.unprocessable(ErrorCodes.MISSING_QUESTION, "复核事项必须说明争议对象与问题");
         }
         ReviewIssue issue = new ReviewIssue(UUID.randomUUID(), taskId,
@@ -496,8 +499,7 @@ public class AdjudicationService implements ReviewProgressPort {
             }
             return issue;
         }
-        if (opinion == null || opinion.isBlank() || confirmedPerson == null || confirmedPerson.isBlank()
-                || evidence == null || evidence.isBlank()) {
+        if (CodePoints.isBlank(opinion) || CodePoints.isBlank(confirmedPerson) || CodePoints.isBlank(evidence)) {
             throw ApiException.unprocessable(ErrorCodes.REVIEW_INCOMPLETE,
                     "登记复核意见必须提供实际意见、确认人说明与依据");
         }
@@ -680,6 +682,23 @@ public class AdjudicationService implements ReviewProgressPort {
     @Override
     public int pendingReviewCount(UUID taskId) {
         return repository.pendingReviews(taskId);
+    }
+
+    @Override
+    public String comparisonRoundState(UUID taskId) {
+        Round round = rounds.current(taskId);
+        if (round == null) return "NONE";
+        if (rounds.members(round.id()).stream().anyMatch(member -> !member.valid())) return "BLOCKED";
+        // 仅在基准版来源失效时重放，以区分当前生效的 KEEP_CURRENT 与已撤销的历史决定。
+        if (round.baseFinalSnapshotId() != null && rounds.hasInvalidFinalDependencies(round.baseFinalSnapshotId())) {
+            try {
+                materializer.materialize(taskId, taskContext.context(taskId), round.id());
+            } catch (ApiException ex) {
+                if ("COMPARISON_BASE_SOURCE_INVALID".equals(ex.code())) return "BLOCKED";
+                throw ex;
+            }
+        }
+        return "FROZEN";
     }
 
     @Override

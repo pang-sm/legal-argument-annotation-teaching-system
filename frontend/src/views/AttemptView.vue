@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { reportReadError } from '@/utils/writeFeedback'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptCondition } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TeachingFeedbackSummary, { type FeedbackFilter } from '@/components/TeachingFeedbackSummary.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
+import { feedbackOutcome, teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -36,6 +39,9 @@ const saveError = ref('')
 const history = ref<AttemptView['history']>([])
 const viewingHistory = ref(false)
 const historyError = ref('')
+const feedbackFilter = ref<FeedbackFilter>('all')
+const highlightedSegmentKey = ref<string | null>(null)
+const snapshotDetailsOpen = ref(false)
 let pendingRestart: { revision: string; key: string } | undefined
 
 useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && relationMembers.value.length > 0) || submitUncertain.value))
@@ -56,11 +62,38 @@ function feedbackQuote(item: FeedbackView) {
 }
 const feedbackWithSections = computed(() => feedback.value.map(item => ({
   ...item,
-  section: teachingGuideSection(item.guideRef, ruleSet.value?.sections ?? [])
+  outcome: feedbackOutcome(item),
+  section: teachingGuideSection(item.guideRef ?? '', ruleSet.value?.sections ?? [])
 })))
+
+const visibleFeedback = computed(() => {
+  if (feedbackFilter.value === 'all') return feedbackWithSections.value
+  const list = feedbackWithSections.value.filter(item => item.outcome !== 'unscored')
+  if (feedbackFilter.value === 'wrong') {
+    return list.filter(item => item.outcome === 'wrong' || item.outcome === 'omitted')
+  }
+  if (feedbackFilter.value === 'omitted') {
+    return list.filter(item => item.outcome === 'omitted')
+  }
+  if (feedbackFilter.value === 'element') {
+    return list.filter((item) => item.dimension === 'ELEMENT_LABEL')
+  }
+  return list.filter((item) => item.dimension !== 'ELEMENT_LABEL')
+})
+
+async function locateSegmentInSnapshot(segmentKey: string) {
+  highlightedSegmentKey.value = segmentKey
+  snapshotDetailsOpen.value = true
+  await nextTick()
+  document.getElementById(`attempt-seg-${segmentKey}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+}
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
-async function loadAll() {
+function loadAll() {
+  return refreshPage()
+}
+
+async function refreshPage(saved = '') {
   loading.value = true
   feedback.value = []
   error.value = ''
@@ -79,14 +112,16 @@ async function loadAll() {
     submitUncertain.value = false
     submitError.value = ''
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
 function loadPayload(view: AttemptView) {
+  feedbackFilter.value = 'all'
+  highlightedSegmentKey.value = null
+  snapshotDetailsOpen.value = false
   labels.value = {}
   for (const element of view.elements) {
     if (element.segmentKey && element.labelCode) labels.value[element.segmentKey] = element.labelCode
@@ -112,10 +147,10 @@ async function restart() {
       ifMatch: revision, idempotencyKey: pendingRestart.key
     })
     pendingRestart = undefined
-    await loadAll()
-    toastOk('已创建新一轮试标')
+    await refreshPage('已创建新一轮试标')
+    if (!error.value) toastOk('已创建新一轮试标')
   } catch (e) {
-    historyError.value = errorMessage(e)
+    historyError.value = (isWriteUncertain(e) ? '重新试标结果待确认，请核对后重试。' : '') + errorMessage(e)
   } finally {
     busy.value = false
   }
@@ -229,7 +264,8 @@ async function save() {
   } catch (e) {
     const message = errorMessage(e)
     const status = (e as { status?: number } | null)?.status
-    saveError.value = status === 409 || status === 412 ? `版本冲突：${message}` : `草稿保存失败：${message}`
+    saveError.value = status === 409 || status === 412 ? `版本冲突：${message}`
+      : isWriteUncertain(e) ? `草稿保存结果待确认：${message}` : `草稿保存失败：${message}`
     toastError(saveError.value)
   } finally {
     busy.value = false
@@ -238,6 +274,7 @@ async function save() {
 
 async function submit() {
   if (!attempt.value || !editable.value || busy.value) return
+  if (relationMembers.value.length) return toastWarn('请先添加关系或取消所选参数')
   if (dirty.value) {
     toastWarn('请先保存草稿')
     return
@@ -251,15 +288,18 @@ async function submit() {
     await api.post(`/activities/${activityId}/attempts/submit`, attemptCondition(), {
       ifMatch: pendingSubmit.value.revision, idempotencyKey: pendingSubmit.value.key
     })
-    toastOk('试标已提交')
-    await loadAll()
+    pendingSubmit.value = null
+    submitUncertain.value = false
+    await refreshPage('试标已提交')
+    if (!error.value) toastOk('试标已提交')
   } catch (e) {
     submitError.value = errorMessage(e)
-    toastError(submitError.value)
     const status = (e as { status?: number } | null)?.status
     const rejected = Boolean(status && status >= 400 && status < 500 && status !== 408 && status !== 429)
     // 本次请求被明确拒绝，也不能证明更早失联的请求没有提交。
     submitUncertain.value = previouslyUncertain || !rejected
+    if (submitUncertain.value) toastWarn('提交结果待确认，正在核对试标记录')
+    else toastError(submitError.value)
     try {
       const current = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
       if (current.submitted) {
@@ -270,7 +310,7 @@ async function submit() {
           try {
             feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${current.snapshotId}/feedback`)
           } catch (feedbackError) {
-            error.value = errorMessage(feedbackError)
+            error.value = '试标已提交，但反馈刷新失败。' + errorMessage(feedbackError)
           }
         }
       } else if (Number(current.revision) !== pendingSubmit.value?.revision) {
@@ -326,7 +366,8 @@ onMounted(loadAll)
         <span v-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
         <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
-        <button type="button" class="btn btn-primary sm" :disabled="busy" @click="submit">确认提交</button>
+        <span v-if="relationMembers.length" class="note">有尚未添加的关系，请先添加或取消所选参数。</span>
+        <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length > 0" @click="submit">确认提交</button>
     </div>
 
     <div v-if="saveError && !submitted" class="alert alert-error" role="alert">
@@ -354,15 +395,33 @@ onMounted(loadAll)
           原版留存成绩 {{ attempt.historicalScore.correct }} / {{ attempt.historicalScore.comparable }}（含旧版不可作答题）。
         </template>
       </p>
+      <TeachingFeedbackSummary
+        v-if="feedback.length > 0"
+        :items="feedback"
+        :filter="feedbackFilter"
+        @update:filter="feedbackFilter = $event"
+      />
       <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，仅记录提交状态。</div>
-      <article v-for="(item, index) in feedbackWithSections" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
+      <div v-else-if="visibleFeedback.length === 0" class="empty">当前筛选条件下没有对应题目。</div>
+      <article v-for="(item, index) in visibleFeedback" :key="index" class="feedback-card" :class="{ 'feedback-different': item.outcome === 'omitted' || item.outcome === 'wrong', 'feedback-unscored': item.outcome === 'unscored' }">
         <div class="feedback-item-head">
           <h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3>
           <span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span>
         </div>
-        <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote"><b>{{ segment.key }}</b> {{ segment.quote }}</blockquote>
-        <div v-if="item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED'" class="feedback-comparison">
-          <div><span class="note">我的答案</span><strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong></div>
+        <blockquote v-for="segment in feedbackQuote(item)" :key="segment.key" class="feedback-quote">
+          <b>{{ segment.key }}</b> {{ segment.quote }}
+          <button type="button" class="feedback-locate-btn" @click="locateSegmentInSnapshot(segment.key)">定位原文</button>
+        </blockquote>
+        <div v-if="item.outcome !== 'unscored'" class="feedback-comparison">
+          <div>
+            <span class="note">
+              我的答案
+              <span v-if="item.correct === false" class="feedback-err-kind">
+                （{{ item.outcome === 'omitted' ? '漏标 / 未作答' : '误标' }}）
+              </span>
+            </span>
+            <strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong>
+          </div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
           <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南' }}</router-link></div>
         </div>
@@ -370,7 +429,7 @@ onMounted(loadAll)
       </article>
     </section>
 
-    <component :is="submitted ? 'details' : 'div'" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'">
+    <component :is="submitted ? 'details' : 'div'" :open="submitted && snapshotDetailsOpen ? true : undefined" :class="submitted ? 'attempt-snapshot' : 'attempt-workspace'" @toggle="submitted && (snapshotDetailsOpen = ($event.target as HTMLDetailsElement).open)">
       <summary v-if="submitted">查看本次作答快照（只读）</summary>
     <section class="card">
       <div class="card-head">
@@ -381,9 +440,10 @@ onMounted(loadAll)
       <div class="text-frame">
         <span
           v-for="segment in activity.segments"
+          :id="`attempt-seg-${segment.key}`"
           :key="segment.key"
           class="tseg"
-          :class="{ on: relationMembers.includes(segment.key) }"
+          :class="{ on: relationMembers.includes(segment.key) || highlightedSegmentKey === segment.key }"
         >
           <i>{{ segment.key }}</i>{{ segment.quote }}
         </span>

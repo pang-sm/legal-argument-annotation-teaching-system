@@ -52,6 +52,7 @@ public class TaskViewService {
         this.reviewProgress = reviewProgress;
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TaskView view(UUID taskId) {
         if (!auth.currentTaskAccess(taskId).canReadTask()) {
             throw ApiException.notFound("任务不存在或不可访问");
@@ -128,7 +129,16 @@ public class TaskViewService {
                 .sorted(Comparator.comparing(TaskView.MemberView::memberKind))
                 .toList();
 
-        AnnotationProgressPort.TaskProgress progress = annotationProgress.progress(taskId);
+        AnnotationProgressPort.TaskProgress progress = publicSample ? null : annotationProgress.progress(taskId);
+        Boolean myDraftSubmitted = null;
+        String myProposalState = null;
+        if (access.canWriteOwnAnnotation()) {
+            UUID me = CurrentUserHolder.require().userId();
+            myDraftSubmitted = progress.submissions().stream()
+                    .anyMatch(s -> me.equals(s.userId()) && "SUBMITTED".equals(s.state()));
+            myProposalState = annotationProgress.myProposalState(taskId);
+        }
+        String comparisonRoundState = publicSample || task.demo() ? null : reviewProgress.comparisonRoundState(taskId);
         int pendingReviews = publicSample ? 0 : reviewProgress.pendingReviewCount(taskId);
         boolean finalExists = task.demo() ? task.publishedDemoId() != null || (!publicSample && task.demoPreparedId() != null)
                 : reviewProgress.finalExists(taskId) || task.currentFinalId() != null;
@@ -145,6 +155,7 @@ public class TaskViewService {
                 publicSample ? null : task.demoPreparedId(), publicSample ? null : task.demoPreparedRevision(),
                 task.activeSegId() != null, finalExists,
                 publicSample ? 0 : progress.annotatorMembers(), publicSample ? 0 : progress.submittedCount(), pendingReviews,
-                access.canWriteOwnAnnotation(), access.canAdjudicate(), memberViews, task.createdAt());
+                access.canWriteOwnAnnotation(), access.canAdjudicate(), comparisonRoundState,
+                myDraftSubmitted, myProposalState, memberViews, task.createdAt());
     }
 }

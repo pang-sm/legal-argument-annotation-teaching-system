@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import SegmentationMigrationAdvice from '@/components/SegmentationMigrationAdvice.vue'
 import StructuredMetricsPanel from '@/components/StructuredMetricsPanel.vue'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
+import { useAdjudicationWrite } from '@/composables/useAdjudicationWrite'
+import { useExpertReview } from '@/composables/useExpertReview'
+import { useDecisionReason } from '@/composables/useDecisionReason'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type {
@@ -11,9 +16,6 @@ import type {
   RelationTarget,
   MetricDefinition,
   MetricView,
-  PageView,
-  ProposalSummary,
-  ReviewIssue,
   SegmentationComparison,
   RuleSet,
   SegmentView,
@@ -22,6 +24,10 @@ import type {
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import StatusBanner from '@/components/StatusBanner.vue'
+import DecisionProgress, { type ElementFilterMode } from '@/components/DecisionProgress.vue'
+import DecisionHistoryTimeline from '@/components/DecisionHistoryTimeline.vue'
+import ReviewStatusPanel from '@/components/ReviewStatusPanel.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { formatDate, taskKindLabel } from '@/utils/task'
 import { punctuationPositions } from '@/utils/codepoints'
@@ -50,47 +56,43 @@ const rounds = ref<ComparisonRoundWorkspace | null>(null)
 const selectedRoundSources = ref<string[]>([])
 const showRoundSelection = ref(false)
 const onlyOpenRelations = ref(false)
-const relationReviewTarget = ref('')
-let pendingFreeze: { fingerprint: string; key: string } | undefined
-let pendingRoundWrite: { fingerprint: string; key: string } | undefined
 const segments = ref<UnifiedSegment[]>([])
-const reviewPage = ref<PageView<ReviewIssue>>({ items: [], page: 1, pageSize: 20, total: 0 })
-const reviews = computed(() => reviewPage.value.items)
-const reviewFilters = ref({ state: '', segVersionId: '' })
-const reviewLoading = ref(false)
+const writes = useAdjudicationWrite()
+const { busy, error, uncertain, write } = writes
+const { reviewPage, reviews, reviewFilters, reviewLoading, reviewQuestion, reviewTarget,
+  relationReviewTarget, reviewDirty, canCreateReview, createReview, opinionOf, canResolve,
+  resolveReview, readReviews, showReviewPage } = useExpertReview(
+  taskId, computed(() => draft.value?.segVersionId ?? task.value?.activeSegId ?? undefined), writes, reloadDraft
+)
 const ruleSet = ref<RuleSet | null>(null)
 const segmentationComparison = ref<SegmentationComparison | null>(null)
 const proposals = computed(() => segmentationComparison.value?.proposals ?? [])
 const manualBoundary = ref<number | null>(null)
 const definitions = ref<MetricDefinition[]>([])
 const tab = ref<Tab>('element')
-const busy = ref(false)
-const loading = ref(true)
-const error = ref('')
+const loading = ref(false)
 const onlyDiffSegments = ref(false)
+const elementFilterMode = ref<ElementFilterMode>('all')
+const activeRelationTargetKey = ref<string | null>(null)
 const selectedSegmentId = ref<string | null>(null)
 const highlightRelation = ref<string | null>(null)
 
-const reasonInput = ref('')
+const { reasonInput, reasonDirty, takeReason } = useDecisionReason(tab)
 const selectedProposals = ref<string[]>([])
 const returningProposal = ref<{ id: string; revision: number } | null>(null)
 const returnNote = ref('')
-let returnOperation: { signature: string; key: string } | undefined
 const selectedDefinition = ref('')
 const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
 const splitPositions = ref<Record<number, string>>({})
 const metricEvidence = ref('已提交独立提案切割边界比对')
-let pendingUnified: {
-  fingerprint: string
-  revision: number | undefined
-  body: Record<string, unknown>
-  operation: string
-} | null = null
-
-const reviewQuestion = ref('')
-const reviewTarget = ref('')
-const opinionForm = ref<Record<string, { opinion: string; person: string; evidence: string }>>({})
+const staleSegmentation = ref(false)
+const savedEvidence = ref(metricEvidence.value)
+const segmentationState = computed(() => JSON.stringify([unifiedSpans.value, [...selectedProposals.value].sort()]))
+const savedSegmentation = ref(segmentationState.value)
+const segmentationDirty = computed(() => savedSegmentation.value !== segmentationState.value)
+useUnsavedChanges(computed(() => uncertain.value || reasonDirty.value || reviewDirty.value || segmentationDirty.value
+  || !!returnNote.value.trim() || metricEvidence.value.trim() !== savedEvidence.value))
 
 const segmentsById = computed(() => {
   const map = new Map<string, UnifiedSegment>()
@@ -136,11 +138,12 @@ const relationPairs = computed(() => comparisonPairs.value.filter(pair => pair.r
 const relationDiffs = computed(() => relationPairs.value.flatMap(pair => pair.report.relationDiffs))
 const roundEditBlocked = computed(() => task.value?.kind === 'FORMAL'
   && (!draft.value?.comparisonRoundId || draft.value.roundBlocked
-    || rounds.value?.currentRound?.id !== draft.value.comparisonRoundId))
-const openRelationStates = new Set(['UNRESOLVED', 'REVOKED', 'SOURCE_INVALID', 'PENDING_REVIEW'])
-const openRelationCount = computed(() => (draft.value?.relationTargets ?? []).filter(target => openRelationStates.has(target.status)).length)
+    || rounds.value?.currentRound?.id !== draft.value.comparisonRoundId
+    || rounds.value.currentRound.members.some(source => source.valid === false)))
+const relationOpen = (status: string) => !['ADOPTED', 'EXCLUDED', 'KEPT'].includes(status)
+const openRelationCount = computed(() => (draft.value?.relationTargets ?? []).filter(target => relationOpen(target.status)).length)
 const visibleRelationTargets = computed(() => (draft.value?.relationTargets ?? []).filter(target =>
-  !onlyOpenRelations.value || openRelationStates.has(target.status)))
+  !onlyOpenRelations.value || relationOpen(target.status)))
 const recordedDecisions = computed(() => [
   ...(draft.value?.decisions ?? []), ...(draft.value?.historyDecisions ?? [])
 ])
@@ -260,20 +263,108 @@ function splitOptions(index: number) {
 }
 
 const displayedSegments = computed(() => {
-  if (!onlyDiffSegments.value) return segments.value
-  return segments.value.filter((seg) => diffSegmentIds.value.has(seg.segmentId))
+  if (elementFilterMode.value === 'diff' || onlyDiffSegments.value) {
+    return segments.value.filter((seg) => diffSegmentIds.value.has(seg.segmentId))
+  }
+  if (elementFilterMode.value === 'undecided') {
+    return segments.value.filter((seg) => !currentElement(seg.segmentId)?.labelCode)
+  }
+  return segments.value
 })
+
+const undecidedSegmentCount = computed(() =>
+  segments.value.filter((seg) => !currentElement(seg.segmentId)?.labelCode).length
+)
+
+const diffSegmentsOrdered = computed(() =>
+  segments.value.filter((seg) => diffSegmentIds.value.has(seg.segmentId))
+)
+
+const undecidedDiffSegmentCount = computed(() =>
+  diffSegmentsOrdered.value.filter((seg) => !currentElement(seg.segmentId)?.labelCode).length
+)
+
+const activeDiffPosition = computed(() => {
+  if (!selectedSegmentId.value) return 0
+  const idx = diffSegmentsOrdered.value.findIndex((seg) => seg.segmentId === selectedSegmentId.value)
+  return idx >= 0 ? idx + 1 : 0
+})
+
+const selectedSegment = computed(() =>
+  selectedSegmentId.value ? segmentsById.value.get(selectedSegmentId.value) ?? null : null
+)
+
+function setElementFilterMode(mode: ElementFilterMode) {
+  elementFilterMode.value = mode
+  onlyDiffSegments.value = mode === 'diff'
+}
+
+function focusSegmentRow(segmentId: string) {
+  selectedSegmentId.value = segmentId
+  if (!displayedSegments.value.some(segment => segment.segmentId === segmentId)) setElementFilterMode('all')
+  void nextTick(() => document.getElementById(`adj-seg-row-${segmentId}`)
+    ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }))
+}
+
+function stepDiffSegment(delta: number) {
+  const list = diffSegmentsOrdered.value
+  if (!list.length) return
+  const current = list.findIndex((seg) => seg.segmentId === selectedSegmentId.value)
+  const nextIndex = current < 0
+    ? (delta > 0 ? 0 : list.length - 1)
+    : (current + delta + list.length) % list.length
+  const target = list[nextIndex]
+  if (elementFilterMode.value === 'undecided' && currentElement(target.segmentId)?.labelCode) {
+    setElementFilterMode('all')
+  }
+  focusSegmentRow(target.segmentId)
+}
+
+function locateActiveSegment() {
+  if (selectedSegmentId.value) {
+    focusSegmentRow(selectedSegmentId.value)
+  }
+}
+
+const openRelationTargets = computed(() =>
+  (draft.value?.relationTargets ?? []).filter((target) => relationOpen(target.status))
+)
+
+function stepOpenRelation(delta: number) {
+  const list = openRelationTargets.value
+  if (!list.length) return
+  const current = list.findIndex((t) => t.targetKey === activeRelationTargetKey.value)
+  const nextIndex = current < 0
+    ? (delta > 0 ? 0 : list.length - 1)
+    : (current + delta + list.length) % list.length
+  const target = list[nextIndex]
+  activeRelationTargetKey.value = target.targetKey
+  const el = document.querySelector(`[data-relation-target="${CSS.escape ? CSS.escape(target.targetKey) : target.targetKey}"]`)
+  el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+}
+
+function segmentStatusTag(segmentId: string): { cls: string; text: string } {
+  const isDiff = diffSegmentIds.value.has(segmentId)
+  const decided = Boolean(currentElement(segmentId)?.labelCode)
+  if (isDiff && !decided) return { cls: 'chip chip-bad', text: '分歧待裁' }
+  if (isDiff && decided) return { cls: 'chip chip-ok', text: '分歧已裁' }
+  if (decided) return { cls: 'chip chip-ok', text: '已裁定' }
+  return { cls: 'chip chip-wait', text: '各方一致 · 待裁' }
+}
 
 const submittedProposals = computed(() => proposals.value.filter((proposal) => proposal.state === 'SUBMITTED'))
 const approvedMetric = (definition: MetricDefinition) =>
   definition.state === 'CONFIRMED' && definition.algorithmCode === 'BOUNDARY_JACCARD_V1' && !!definition.approvalEvidence
 const confirmedDefinitions = computed(() => definitions.value.filter(approvedMetric))
-const canRecordMetric = computed(() =>
+const canRecordMetric = computed(() => !staleSegmentation.value && task.value?.kind === 'FORMAL' &&
   confirmedDefinitions.value.some(definition => definition.id === selectedDefinition.value) && selectedProposals.value.length >= 2)
-const metricPasses = computed(() => !!metricRecord.value?.passesFormalGate
+const metricPasses = computed(() => canRecordMetric.value && selectedProposals.value.length === 2
+  && !!metricRecord.value?.passesFormalGate
   && metricRecord.value.definitionId === selectedDefinition.value
   && metricRecord.value.inputIds.length === selectedProposals.value.length
   && metricRecord.value.inputIds.every(id => selectedProposals.value.includes(id)))
+const canConfirmUnified = computed(() => !staleSegmentation.value && unifiedSpans.value.length > 0
+  && (task.value?.kind === 'DEMO' || metricPasses.value))
 const proposalAuthor = (id: string) => proposals.value.find(proposal => proposal.segVersionId === id)?.ownerName ?? id
 
 const currentElement = (segmentId: string) =>
@@ -294,6 +385,10 @@ const resolvedCount = computed(() => draft.value?.resolvedReviews
 const decidedElementCount = computed(() =>
   segments.value.filter((seg) => Boolean(currentElement(seg.segmentId)?.labelCode)).length
 )
+
+const canConfirmGraph = computed(() => !!draft.value && !roundEditBlocked.value && !openRelationCount.value)
+const canFinalize = computed(() => canConfirmGraph.value && !!draft.value?.graphConfirmed
+  && unresolved.value === 0 && segments.value.length > 0 && decidedElementCount.value === segments.value.length)
 
 const adjudicationStatusBadge = computed(() => {
   if (unresolved.value > 0) return { cls: 'pill-err', text: `待专家复核（${unresolved.value} 项阻断最终确认）` }
@@ -332,51 +427,67 @@ function decisionTargetText(targetKind: string, targetKey: string): string {
 }
 
 async function loadAll() {
-  loading.value = true
-  error.value = ''
+  if (busy.value || loading.value) return
   try {
-    task.value = await api.get<TaskView>(`/tasks/${taskId}`)
-    ruleSet.value = await api.get<RuleSet>(`/guides/${task.value.guideVersionId}`)
-    restoreSegmentation(await api.get<SegmentationComparison>(`/tasks/${taskId}/segmentation-comparison`))
-    definitions.value = await api.get<MetricDefinition[]>(`/tasks/${taskId}/metric-definitions`)
-    reviewPage.value = await loadReviewPage()
-
-    if (task.value.unifiedConfirmed) {
-      segments.value = await api.get<UnifiedSegment[]>(`/tasks/${taskId}/unified-segments`)
-      draft.value = await api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`)
-      if (task.value.kind === 'FORMAL') {
-        const workspace = await api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`)
-        rounds.value = workspace
-        selectedRoundSources.value = (workspace.candidates ?? []).flatMap(source => source.snapshotId ? [source.snapshotId] : [])
-        showRoundSelection.value = !workspace.currentRound
-      } else {
-        rounds.value = null
-      }
-      comparison.value = (task.value.kind === 'DEMO' || (rounds.value?.currentRound && !roundEditBlocked.value))
-        ? await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, { segVersionId: task.value.activeSegId }) : null
-      if (rounds.value?.currentRound && comparison.value?.comparisonRoundId
-        && comparison.value.comparisonRoundId !== rounds.value.currentRound.id) {
-        throw new Error('比较轮已更新，请刷新后重新读取来源')
-      }
-    } else {
-      draft.value = null
-      rounds.value = null
-      comparison.value = null
-      tab.value = 'segment'
-    }
-
-    if (!selectedDefinition.value && confirmedDefinitions.value.length > 0) {
-      selectedDefinition.value = confirmedDefinitions.value[0].id
-    }
+    await refreshAll()
+    uncertain.value = false
   } catch (e) {
     error.value = errorMessage(e)
     toastError(error.value)
+  }
+}
+
+async function refreshAll() {
+  loading.value = true
+  error.value = ''
+  try {
+    const nextTask = await api.get<TaskView>(`/tasks/${taskId}`)
+    const [guide, segmentation, metrics] = await Promise.all([
+      api.get<RuleSet>(`/guides/${nextTask.guideVersionId}`),
+      api.get<SegmentationComparison>(`/tasks/${taskId}/segmentation-comparison`),
+      api.get<MetricDefinition[]>(`/tasks/${taskId}/metric-definitions`),
+      readReviews()
+    ])
+    task.value = nextTask
+    ruleSet.value = guide
+    definitions.value = metrics
+    if (nextTask.unifiedConfirmed) {
+      const [nextSegments, nextDraft, workspace] = await Promise.all([
+        api.get<UnifiedSegment[]>(`/tasks/${taskId}/unified-segments`),
+        api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`),
+        nextTask.kind === 'FORMAL' ? api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`) : null
+      ])
+      if (nextTask.activeSegId && nextTask.activeSegId !== nextDraft.segVersionId)
+        throw new Error('切割版本已更新，请重新加载')
+      segments.value = nextSegments
+      draft.value = nextDraft
+      rounds.value = workspace
+      if (workspace) {
+        selectedRoundSources.value = (workspace.candidates ?? []).flatMap(source => source.snapshotId ? [source.snapshotId] : [])
+        showRoundSelection.value = !workspace.currentRound
+      }
+      comparison.value = (nextTask.kind === 'DEMO' || !roundEditBlocked.value)
+        ? await api.post<ComparisonResult>(`/tasks/${taskId}/comparisons`, { segVersionId: nextTask.activeSegId }) : null
+      if (workspace?.currentRound && comparison.value?.comparisonRoundId
+        && comparison.value.comparisonRoundId !== workspace.currentRound.id) {
+        throw new Error('比较轮已更新，请刷新后重新读取来源')
+      }
+    } else {
+      draft.value = rounds.value = comparison.value = null
+      segments.value = []
+      tab.value = 'segment'
+    }
+    restoreSegmentation(segmentation)
+    if (!selectedDefinition.value && confirmedDefinitions.value.length > 0) {
+      selectedDefinition.value = confirmedDefinitions.value[0].id
+    }
   } finally {
     loading.value = false
   }
 }
 
 async function toggleNextRound() {
+  if (busy.value) return
   if (showRoundSelection.value) {
     showRoundSelection.value = false
     return
@@ -385,7 +496,7 @@ async function toggleNextRound() {
   try {
     const workspace = await api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`)
     if (workspace.currentRound?.id !== draft.value?.comparisonRoundId) {
-      await loadAll()
+      await refreshAll().catch(e => { error.value = errorMessage(e); throw e })
       toastWarn('比较轮已更新，请核对当前裁定')
       return
     }
@@ -399,63 +510,61 @@ async function toggleNextRound() {
   }
 }
 
-async function freezeComparisonRound() {
-  if (!rounds.value || selectedRoundSources.value.length < 2 || busy.value) return
-  const snapshotIds = [...selectedRoundSources.value]
-  const ifMatch = rounds.value.taskRevision
-  const fingerprint = JSON.stringify([ifMatch, snapshotIds])
-  if (pendingFreeze?.fingerprint !== fingerprint) {
-    pendingFreeze = { fingerprint, key: crypto.randomUUID() }
-  }
-  busy.value = true
-  try {
-    await api.post(`/tasks/${taskId}/comparison-rounds`, { snapshotIds },
-      { ifMatch, idempotencyKey: pendingFreeze.key })
-    pendingFreeze = undefined
-    await loadAll()
-    toastOk('已确认并冻结当前来源')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function clearFinal() {
+  if (task.value) task.value = { ...task.value, currentFinalId: null, finalExists: false }
+  if (draft.value) draft.value = { ...draft.value, graphConfirmed: false }
 }
 
-async function invalidateSource(snapshotId?: string) {
+function freezeComparisonRound() {
+  if (!rounds.value || selectedRoundSources.value.length < 2 || busy.value) return
+  return write({
+    path: `/tasks/${taskId}/comparison-rounds`, body: { snapshotIds: [...selectedRoundSources.value] },
+    revision: rounds.value.taskRevision, success: '已确认并冻结当前来源',
+    invalidate: clearFinal, refresh: refreshAll
+  })
+}
+
+function invalidateSource(snapshotId?: string) {
   const revision = rounds.value?.taskRevision ?? task.value?.revision
   if (!snapshotId || revision == null || busy.value) return
-  const reason = reasonInput.value.trim()
-  if (!reason) {
-    toastWarn('判定来源失效时请填写本次裁定理由')
-    return
-  }
+  if (!reasonInput.value.trim()) return toastWarn('判定来源失效时请填写本次裁定理由')
   if (!window.confirm('该来源失效会阻断当前比较轮，并使依赖它的成果失效。确认继续？')) return
-  busy.value = true
-  try {
-    await sendRoundWrite(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason }, revision)
-    await loadAll()
-    toastOk('已记录来源失效')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+  const input = takeReason('withdraw:' + snapshotId)
+  if (!input) return
+  return write({
+    path: `/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, body: { reason: input.reason },
+    revision, committed: input.committed, success: '已记录来源失效', invalidate: clearFinal, refresh: refreshAll
+  })
 }
 
 function restoreSegmentation(next: SegmentationComparison) {
   const previous = segmentationComparison.value
   segmentationComparison.value = next
   const available = submittedProposals.value.map(p => p.segVersionId)
+  if (staleSegmentation.value) return
   if (previous && previous.scopeId === next.scopeId && previous.guideVersionId === next.guideVersionId
     && previous.confirmed?.segVersionId === next.confirmed?.segVersionId
     && selectedProposals.value.every(id => available.includes(id))
     && (previous.proposals.length > 0 || available.length === 0)) return
 
+  if (previous && segmentationDirty.value) {
+    staleSegmentation.value = true
+    metricRecord.value = null
+    return
+  }
+  resetSegmentation()
+}
+
+function resetSegmentation() {
+  const next = segmentationComparison.value
+  if (!next) return
+  staleSegmentation.value = false
+  const available = submittedProposals.value.map(p => p.segVersionId)
   selectedProposals.value = next.confirmed ? [...next.confirmed.proposalIds] : available
   const manualDemo = task.value?.kind === 'DEMO' && sourceCodePoints.value.length > 0 ? [sourceCodePoints.value.length] : []
   setDraftBoundaries(next.confirmed?.boundaryEnds ?? submittedProposals.value[0]?.boundaryEnds ?? manualDemo)
   metricRecord.value = null
-  pendingUnified = null
+  savedSegmentation.value = segmentationState.value
 }
 
 function setDraftBoundaries(ends: number[]) {
@@ -471,29 +580,27 @@ function setDraftBoundaries(ends: number[]) {
   splitPositions.value = {}
 }
 
-async function returnSegmentationProposal() {
+function startReturn(id: string, revision: number) {
+  if (returningProposal.value?.id === id) return
+  if (returnNote.value.trim() && !window.confirm('切换提案会放弃当前退修意见，确认切换？')) return
+  returningProposal.value = { id, revision }
+  returnNote.value = ''
+}
+
+function returnSegmentationProposal() {
   const proposal = returningProposal.value
-  if (!proposal || !returnNote.value.trim()) return
   const note = returnNote.value.trim()
-  const signature = JSON.stringify([proposal.id, proposal.revision, note])
-  if (returnOperation?.signature !== signature) {
-    returnOperation = { signature, key: crypto.randomUUID() }
-  }
-  busy.value = true
-  try {
-    await api.post(`/tasks/${taskId}/segmentation-proposals/${proposal.id}/feedback`, { note }, {
-      ifMatch: proposal.revision, idempotencyKey: returnOperation.key
-    })
-    returningProposal.value = null
-    returnNote.value = ''
-    returnOperation = undefined
-    await loadAll()
-    toastOk('已退回，标注员可以创建修订草稿')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+  if (!proposal || !note) return
+  return write({
+    path: `/tasks/${taskId}/segmentation-proposals/${proposal.id}/feedback`, body: { note },
+    revision: proposal.revision, success: '已退回，标注员可以创建修订草稿', refresh: refreshAll,
+    committed() {
+      if (returningProposal.value === proposal && note === returnNote.value.trim()) {
+        returningProposal.value = null
+        returnNote.value = ''
+      }
+    }
+  })
 }
 
 function toggleProposal(id: string) {
@@ -528,17 +635,20 @@ function addManualBoundary() {
 }
 
 async function recordMetric() {
+  if (busy.value) return
   if (!canRecordMetric.value) {
     toastWarn('需要选择已批准的口径与至少两份已提交提案')
     return
   }
   busy.value = true
   try {
+    const evidence = metricEvidence.value.trim()
     const record = await api.post<MetricView>(`/tasks/${taskId}/metrics`, {
       definitionId: selectedDefinition.value,
       proposalIds: selectedProposals.value,
-      evidence: metricEvidence.value
+      evidence
     })
+    savedEvidence.value = evidence
     metricRecord.value = record
     if (record.pairCount && record.pairCount > 1) {
       toastOk('已登记各对一致率。多人正式通过口径待批准')
@@ -548,7 +658,8 @@ async function recordMetric() {
       toastWarn('精确比率未超过 80%，不能确认统一切割')
     }
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) toastWarn('指标登记结果尚未确认，请先核对记录。' + errorMessage(e))
+    else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -570,99 +681,52 @@ function mergeUnified(index: number) {
   splitPositions.value = {}
 }
 
-async function confirmUnified() {
-  if (task.value?.kind === 'FORMAL' && !metricPasses.value) {
-    toastWarn('正式统一切割需要本次提案的已批准双人指标，并严格超过 80%')
-    return
-  }
-  busy.value = true
-  try {
-    const content = {
-      proposalIds: selectedProposals.value,
-      spans: unifiedSpans.value,
-      metricId: metricRecord.value?.id ?? null,
-      reason: reasonInput.value || '按一致切割、不一致择一、遗漏补充、错误纠正四项原则确定'
-    }
-    const fingerprint = JSON.stringify(content)
-    if (!pendingUnified || pendingUnified.fingerprint !== fingerprint) {
-      pendingUnified = {
-        fingerprint, revision: task.value?.revision,
-        body: JSON.parse(fingerprint), operation: crypto.randomUUID()
-      }
-    }
-    await api.post(`/tasks/${taskId}/unified-segmentations`, pendingUnified.body, {
-      ifMatch: pendingUnified.revision, idempotencyKey: pendingUnified.operation
-    })
-    pendingUnified = null
-    toastOk('统一切割已确认，标注员可以开始标注')
-    await loadAll()
-    tab.value = 'element'
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function confirmUnified() {
+  if (busy.value || !canConfirmUnified.value) return
+  const proposalIds = [...selectedProposals.value]
+  const spans = unifiedSpans.value.map(span => ({ ...span }))
+  const metricId = metricRecord.value?.id ?? null
+  const input = takeReason(JSON.stringify([proposalIds, spans, metricId]), '按一致切割、不一致择一、遗漏补充、错误纠正四项原则确定')
+  if (!input) return
+  const state = segmentationState.value
+  return write({
+    path: `/tasks/${taskId}/unified-segmentations`, revision: task.value?.revision,
+    body: { proposalIds, spans, metricId, reason: input.reason },
+    committed() {
+      input.committed()
+      savedSegmentation.value = state
+      metricRecord.value = null
+      if (tab.value === 'segment') tab.value = 'element'
+    },
+    invalidate: clearFinal, refresh: refreshAll, success: '统一切割已确认，标注员可以开始标注'
+  })
 }
 
-async function reloadDraft(structureChanged = false) {
-  // A successful edit has already invalidated the old final on the server. Clear it
-  // before refreshing so even a failed follow-up read cannot advertise it as current.
-  if (structureChanged && task.value) {
-    task.value = { ...task.value, currentFinalId: null, finalExists: false }
-    if (draft.value) draft.value = { ...draft.value, graphConfirmed: false }
-  }
-  const [nextTask, nextDraft, nextReviews] = await Promise.all([
+async function reloadDraft() {
+  const [nextTask, nextDraft] = await Promise.all([
     api.get<TaskView>(`/tasks/${taskId}`),
     api.get<AdjudicationDraft>(`/tasks/${taskId}/adjudication-draft`),
-    loadReviewPage(reviewPage.value.page)
+    readReviews(reviewPage.value.page)
   ])
+  if (nextDraft.segVersionId !== draft.value?.segVersionId
+      || nextDraft.comparisonRoundId !== draft.value?.comparisonRoundId
+      || (nextTask.activeSegId && nextTask.activeSegId !== nextDraft.segVersionId)) {
+    throw new Error('切割或比较轮已更新，请重新加载')
+  }
   task.value = nextTask
   draft.value = nextDraft
-  reviewPage.value = nextReviews
 }
 
-async function loadReviewPage(page = 1) {
-  const query = new URLSearchParams()
-  if (page > 1) query.set('page', String(page))
-  if (reviewFilters.value.state) query.set('state', reviewFilters.value.state)
-  if (reviewFilters.value.segVersionId) query.set('segVersionId', reviewFilters.value.segVersionId)
-  return api.get<PageView<ReviewIssue>>(`/tasks/${taskId}/review-issues${query.size ? '?' + query : ''}`)
-}
-
-async function showReviewPage(page: number) {
-  reviewLoading.value = true
-  try {
-    reviewPage.value = await loadReviewPage(page)
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    reviewLoading.value = false
-  }
-}
-
-async function sendRoundWrite(path: string, body: Record<string, unknown>, revision?: number) {
-  const fingerprint = JSON.stringify([path, body, revision])
-  if (pendingRoundWrite?.fingerprint !== fingerprint) {
-    pendingRoundWrite = { fingerprint, key: crypto.randomUUID() }
-  }
-  await api.post(path, body, { ifMatch: revision, idempotencyKey: pendingRoundWrite.key })
-  pendingRoundWrite = undefined
-}
-
-async function decide(body: Record<string, unknown>, success: string) {
-  if (!draft.value || roundEditBlocked.value) return
-  busy.value = true
-  try {
-    const path = `/tasks/${taskId}/decisions`
-    await sendRoundWrite(path, { ...body, segVersionId: draft.value.segVersionId,
-      expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
-    await reloadDraft(true)
-    toastOk(success)
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function decide(body: Record<string, unknown>, success: string) {
+  if (busy.value || !draft.value || roundEditBlocked.value) return
+  const { segVersionId, comparisonRoundId, revision } = draft.value
+  const input = takeReason(JSON.stringify([segVersionId, comparisonRoundId, body]))
+  if (!input) return
+  return write({
+    path: `/tasks/${taskId}/decisions`, revision,
+    body: { ...body, reason: input.reason, segVersionId, expectedComparisonRoundId: comparisonRoundId },
+    committed: input.committed, invalidate: clearFinal, refresh: reloadDraft, success
+  })
 }
 
 function adoptElement(submissionId: string, segmentId: string) {
@@ -672,8 +736,7 @@ function adoptElement(submissionId: string, segmentId: string) {
       targetKey: segmentId,
       sourceSnapshotId: submissionId,
       sourceItemId: segmentId,
-      action: 'ADOPT',
-      reason: reasonInput.value || '采纳该标注员的要素类型'
+      action: 'ADOPT'
     },
     '已采纳要素标注'
   )
@@ -686,8 +749,7 @@ function relabelElement(segmentId: string, labelCode: string) {
       targetKind: 'ELEMENT',
       targetKey: segmentId,
       action: 'RELABEL',
-      newValue: { labelCode },
-      reason: reasonInput.value || '裁定者重新标注要素类型'
+      newValue: { labelCode }
     },
     '已记录裁定者重标决定'
   )
@@ -699,8 +761,7 @@ function adoptRelation(submissionId: string, nodeId: string) {
       targetKind: 'RELATION',
       sourceSnapshotId: submissionId,
       sourceItemId: nodeId,
-      action: 'ADOPT',
-      reason: reasonInput.value || '采纳该标注员的关系结构'
+      action: 'ADOPT'
     },
     '已采纳关系结构'
   )
@@ -713,7 +774,7 @@ function excludeRelation(target: RelationTarget, source: RelationTarget['sources
   }
   return decide({
     targetKind: 'RELATION', action: 'EXCLUDE', targetKey: target.targetKey,
-    sourceSnapshotId: source.snapshotId, sourceItemId: source.rootNodeId, reason: reasonInput.value.trim()
+    sourceSnapshotId: source.snapshotId, sourceItemId: source.rootNodeId
   }, '已记录不采纳理由')
 }
 
@@ -725,118 +786,49 @@ function keepRelation(root: NonNullable<AdjudicationDraft['baseFinalRoots']>[num
   }
   return decide({
     targetKind: 'RELATION', action: 'KEEP_CURRENT', targetKey: root.targetKey,
-    sourceSnapshotId, sourceItemId: root.rootNodeId, reason: reasonInput.value.trim()
+    sourceSnapshotId, sourceItemId: root.rootNodeId
   }, '已保留指定最终版的根关系')
 }
 
 function reviewRelation(targetKey: string) {
+  if (reviewQuestion.value.trim() && relationReviewTarget.value !== targetKey
+    && !window.confirm('将已输入的复核问题关联到此关系？')) return
   relationReviewTarget.value = targetKey
   reviewTarget.value = ''
   tab.value = 'review'
 }
 
-async function revoke(decisionId: string, sourceInvalid = false) {
-  if (!draft.value || (roundEditBlocked.value && !sourceInvalid)) return
-  busy.value = true
-  try {
-    const path = `/decisions/${decisionId}/revoke`
-    const reason = reasonInput.value || '撤销原裁定并重新核对'
-    await sendRoundWrite(path, { reason }, draft.value.revision)
-    await reloadDraft(true)
-    toastOk('已追加撤销记录，历史决定保留')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function revoke(decisionId: string, sourceInvalid = false) {
+  if (busy.value || !draft.value || (roundEditBlocked.value && !sourceInvalid)) return
+  const input = takeReason('revoke:' + decisionId, '撤销原裁定并重新核对')
+  if (!input) return
+  return write({
+    path: `/decisions/${decisionId}/revoke`, body: { reason: input.reason }, revision: draft.value.revision,
+    committed: input.committed, invalidate: clearFinal, refresh: reloadDraft, success: '已追加撤销记录，历史决定保留'
+  })
 }
 
-async function confirmGraph() {
-  if (!draft.value || roundEditBlocked.value || openRelationCount.value) return
-  busy.value = true
-  try {
-    await sendRoundWrite(`/tasks/${taskId}/graph-confirmation`, {
-      reason: reasonInput.value || '已核对节点、符号、连线与表达式一致性',
-      expectedSegVersionId: draft.value.segVersionId,
-      ...(draft.value.comparisonRoundId ? { expectedComparisonRoundId: draft.value.comparisonRoundId } : {})
-    }, draft.value.revision)
-    await reloadDraft()
-    toastOk('论证图已确认复核')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function confirmGraph() {
+  if (busy.value || !draft.value || !canConfirmGraph.value) return
+  const { segVersionId, comparisonRoundId, revision } = draft.value
+  const input = takeReason('graph:' + segVersionId + ':' + revision, '已核对节点、符号、连线与表达式一致性')
+  if (!input) return
+  return write({
+    path: `/tasks/${taskId}/graph-confirmation`, revision,
+    body: { reason: input.reason, expectedSegVersionId: segVersionId,
+      ...(comparisonRoundId ? { expectedComparisonRoundId: comparisonRoundId } : {}) },
+    committed: input.committed, refresh: reloadDraft, success: '论证图已确认复核'
+  })
 }
 
-async function finalize() {
-  if (!draft.value || roundEditBlocked.value || openRelationCount.value) return
-  busy.value = true
-  try {
-    const path = `/tasks/${taskId}/finalizations`
-    await sendRoundWrite(path, { graphConfirmed: draft.value.graphConfirmed,
-      segVersionId: draft.value.segVersionId, expectedComparisonRoundId: draft.value.comparisonRoundId }, draft.value.revision)
-    await loadAll()
-    toastOk(task.value?.kind === 'DEMO' ? '示范稿已确认，可以审核发布' : '最终结果已确认')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-async function createReview() {
-  const segVersionId = draft.value?.segVersionId ?? task.value?.activeSegId
-  if (!segVersionId) {
-    toastWarn('请先确认切割')
-    return
-  }
-  if (!reviewQuestion.value.trim()) {
-    toastWarn('请填写待复核的问题')
-    return
-  }
-  busy.value = true
-  try {
-    await sendRoundWrite(`/tasks/${taskId}/review-issues`, {
-      objectRef: relationReviewTarget.value ? { relationTargetKey: relationReviewTarget.value } : reviewTarget.value ? { segmentId: reviewTarget.value } : {},
-      question: reviewQuestion.value.trim(),
-      segVersionId
-    })
-    reviewQuestion.value = ''
-    relationReviewTarget.value = ''
-    if (draft.value) await reloadDraft()
-    else reviewPage.value = await loadReviewPage()
-    toastOk('已登记待复核事项')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
-}
-
-function opinionOf(id: string) {
-  if (!opinionForm.value[id]) {
-    opinionForm.value[id] = { opinion: '', person: '', evidence: '' }
-  }
-  return opinionForm.value[id]
-}
-
-async function resolveReview(id: string) {
-  const form = opinionOf(id)
-  busy.value = true
-  try {
-    const body = { opinion: form.opinion, confirmedPerson: form.person, evidence: form.evidence }
-    const revision = reviews.value.find(issue => issue.id === id)?.revision
-    if (revision === undefined) return
-    await sendRoundWrite(`/review-issues/${id}/opinion`, body, revision)
-    if (draft.value) await reloadDraft()
-    else reviewPage.value = await loadReviewPage(reviewPage.value.page)
-    toastOk('复核意见已登记')
-  } catch (e) {
-    toastError(errorMessage(e))
-  } finally {
-    busy.value = false
-  }
+function finalize() {
+  if (!draft.value || !canFinalize.value) return
+  const { graphConfirmed, segVersionId, comparisonRoundId, revision } = draft.value
+  return write({
+    path: `/tasks/${taskId}/finalizations`, revision,
+    body: { graphConfirmed, segVersionId, expectedComparisonRoundId: comparisonRoundId },
+    refresh: refreshAll, success: task.value?.kind === 'DEMO' ? '示范稿已确认，可以审核发布' : '最终结果已确认'
+  })
 }
 
 const labelOf = (segmentId: string, submissionId: string) => {
@@ -896,6 +888,7 @@ onMounted(loadAll)
       </div>
     </section>
 
+    <p v-if="uncertain" class="alert alert-warn" role="alert">写入结果尚未确认，请刷新核对或使用原内容重试。</p>
     <StatusBanner v-if="unresolved > 0" kind="warn" title="存在待专家复核事项">
       当前有 {{ unresolved }} 项待专家复核争议尚未登记确认意见，系统将阻止最终确认。请前往「专家复核」标签页登记线下专家确认意见与依据。
       <button type="button" class="btn btn-ghost" @click="tab = 'review'">处理专家复核</button>
@@ -909,13 +902,27 @@ onMounted(loadAll)
           v-model="reasonInput"
           class="fld"
           style="flex: 1; margin: 0"
-          placeholder="填写裁定理由（留空使用默认说明）"
+          placeholder="采纳、重标、明确不采纳、保留当前结构及判定来源失效时必填"
         />
       </div>
       <details class="adj-technical">
-        <summary>任务与切割版本详情</summary>
+        <summary>任务流程与切割版本详情</summary>
         <div class="adj-technical-body">
-          <p>任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
+          <TaskWorkflowProgress
+            :task="task"
+            compact
+            :show-summary="true"
+            :hide-action-link="true"
+            :extra="{
+              roundBlocked: Boolean(draft?.comparisonRoundId && roundEditBlocked),
+              hasComparisonRound: Boolean(draft?.comparisonRoundId),
+              graphConfirmed: Boolean(draft?.graphConfirmed),
+              openRelationCount: openRelationCount,
+              decidedElementCount: decidedElementCount,
+              totalSegments: segments.length
+            }"
+          />
+          <p class="mt-sm">任务修订 {{ task.revision }} · 裁定草稿修订 {{ draft?.revision ?? 0 }}</p>
           <template v-if="segmentationComparison">
             <p>文书修订：<code>{{ segmentationComparison.documentRevisionId }}</code> · 理由范围：<code>{{ segmentationComparison.scopeId }}</code>
               （文书码点 {{ segmentationComparison.scopeStartCp }}–{{ segmentationComparison.scopeEndCp }}）</p>
@@ -1029,17 +1036,17 @@ onMounted(loadAll)
                     </button>
                     <button v-if="task.kind === 'FORMAL' && proposal.state === 'SUBMITTED'" type="button"
                       class="btn-mini" :disabled="busy"
-                      @click="returningProposal = { id: proposal.segVersionId, revision: proposal.revision }; returnNote = ''">退回修订</button>
+                      @click="startReturn(proposal.segVersionId, proposal.revision)">退回修订</button>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
           <form v-if="returningProposal" class="mt" @submit.prevent="returnSegmentationProposal">
-            <label class="fld">切割错误或修改建议<textarea v-model="returnNote" rows="3" maxlength="2000" required /></label>
+            <label class="fld">切割错误或修改建议<textarea v-model="returnNote" :disabled="busy" rows="3" maxlength="2000" required /></label>
             <div class="row mt">
               <button type="submit" class="btn btn-primary sm" :disabled="busy || !returnNote.trim()">发送退修意见</button>
-              <button type="button" class="btn sm" :disabled="busy" @click="returningProposal = null">取消</button>
+              <button type="button" class="btn sm" :disabled="busy" @click="returningProposal = null; returnNote = ''">取消</button>
             </div>
           </form>
           <div v-if="submittedProposals.length" class="row mt">
@@ -1048,7 +1055,7 @@ onMounted(loadAll)
               :key="prop.segVersionId"
               type="button"
               class="btn-mini"
-              :disabled="!selectedProposals.includes(prop.segVersionId)"
+              :disabled="busy || !selectedProposals.includes(prop.segVersionId)"
               @click="setDraftBoundaries(prop.boundaryEnds)"
             >
               以 {{ prop.ownerName }}（提案 {{ idx + 1 }}）生成统一草案
@@ -1135,7 +1142,7 @@ onMounted(loadAll)
           <p class="note">已选择 {{ selectedProposalSources.length }} 份提案，点击原文边界可切换采纳。</p>
           <p class="source-passage"><template v-for="run in comparisonRuns" :key="run.end"><span class="source-run">{{ run.text }}</span><button
             v-if="run.end < sourceCodePoints.length" type="button" class="boundary-marker" :data-boundary="run.end"
-            :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="!unifiedSpans.length"
+            :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="busy || !unifiedSpans.length"
             :aria-label="`码点 ${run.end} · ${boundaryDescription(run.end)} · ${draftEnds.has(run.end) ? '已采纳' : '未采纳'}`"
             :title="boundaryDescription(run.end)" @click="toggleBoundary(run.end)"
           >{{ run.kind }} {{ run.end }}{{ draftEnds.has(run.end) ? ' ✓' : '' }}</button></template></p>
@@ -1145,10 +1152,10 @@ onMounted(loadAll)
           </details>
           <div v-if="unifiedSpans.length" class="row">
             <label class="fld">新增边界码点
-              <input v-model.number="manualBoundary" type="number" min="1" :max="sourceCodePoints.length - 1" step="1" aria-label="新增边界码点">
+              <input v-model.number="manualBoundary" :disabled="busy" type="number" min="1" :max="sourceCodePoints.length - 1" step="1" aria-label="新增边界码点">
             </label>
             <span v-if="canAddBoundary && manualBoundary !== null" class="note">{{ sourceQuote(Math.max(0, manualBoundary - 8), manualBoundary) }} ｜ {{ sourceQuote(manualBoundary, manualBoundary + 8) }}</span>
-            <button type="button" class="btn-mini" :disabled="!canAddBoundary" @click="addManualBoundary">添加边界</button>
+            <button type="button" class="btn-mini" :disabled="busy || !canAddBoundary" @click="addManualBoundary">添加边界</button>
           </div>
         </section>
         <div v-if="unifiedSpans.length" class="seg-list unified-list">
@@ -1160,21 +1167,25 @@ onMounted(loadAll)
             <p class="unified-quote">{{ sourceQuote(span.startCp, span.endCp) }}</p>
             <p class="boundary-note">{{ boundaryDescription(span.endCp) }}</p>
             <div class="row tight">
-              <button type="button" class="btn-mini" :disabled="index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
-              <button type="button" class="btn-mini" :disabled="index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
+              <button type="button" class="btn-mini" :disabled="busy || index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
+              <button type="button" class="btn-mini" :disabled="busy || index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
                 <label class="split-choice">P{{ index + 1 }} 精确拆分位置
-                  <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="!splitOptions(index).length">
+                  <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="busy || !splitOptions(index).length">
                     <option value="">{{ splitOptions(index).length ? '选择标点后的边界' : '本段无内部标点候选' }}</option>
                     <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sourceQuote(Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
                   </select>
                 </label>
-                <button type="button" class="btn-mini" :disabled="!splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
+                <button type="button" class="btn-mini" :disabled="busy || !splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
             </div>
           </div>
         </div>
 
         <div class="row mt">
-          <button type="button" class="btn btn-primary" :disabled="busy || unifiedSpans.length === 0 || (task.kind === 'FORMAL' && !metricPasses)" @click="confirmUnified">
+          <p v-if="staleSegmentation" class="alert alert-warn" role="alert">
+            切割依据已变化，已保留本地草案。请核对后重新编辑。
+            <button type="button" class="btn-mini" :disabled="busy" @click="resetSegmentation">放弃本地草案并载入当前切割</button>
+          </p>
+          <button type="button" class="btn btn-primary" :disabled="busy || !canConfirmUnified" @click="confirmUnified">
             确认统一切割
           </button>
           <span class="note">
@@ -1230,38 +1241,54 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>逐片段要素裁定</h2>
           <span class="spacer"></span>
-          <button
-            type="button"
-            class="btn-mini"
-            :class="{ on: onlyDiffSegments }"
-            @click="onlyDiffSegments = !onlyDiffSegments"
-          >
-            {{ onlyDiffSegments ? '显示全部片段' : `仅看分歧片段（${diffSegmentIds.size}）` }}
-          </button>
+          <span class="note">点击片段行可锁定当前裁定对象；分歧项以暖色左线突出</span>
         </div>
+
+        <DecisionProgress
+          v-if="!roundEditBlocked"
+          :total-segments="segments.length"
+          :decided-count="decidedElementCount"
+          :diff-count="diffSegmentIds.size"
+          :undecided-count="undecidedSegmentCount"
+          :undecided-diff-count="undecidedDiffSegmentCount"
+          :filter-mode="elementFilterMode"
+          :active-diff-position="activeDiffPosition"
+          :total-navigable-diffs="diffSegmentsOrdered.length"
+          :has-active-segment="Boolean(selectedSegmentId)"
+          @update:filter-mode="setElementFilterMode"
+          @prev-diff="stepDiffSegment(-1)"
+          @next-diff="stepDiffSegment(1)"
+          @locate-active="locateActiveSegment"
+        />
 
         <p v-if="roundEditBlocked" class="empty">确认有效的比较来源后可作要素裁定。</p>
         <div v-else class="table-wrap element-comparison" tabindex="0" aria-label="片段与全部来源对照表">
           <table class="tbl">
             <thead>
               <tr>
-                <th style="width: 68px">片段</th>
+                <th style="width: 96px">片段</th>
                 <th>原文</th>
                 <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">{{ source.ownerName }}</th>
-                <th style="width: 130px">当前裁定</th>
-                <th style="width: 310px">裁定操作（采纳 / 重标 / 撤销）</th>
+                <th style="width: 140px">当前裁定</th>
+                <th style="width: 300px">裁定操作（采纳 / 重标 / 撤销）</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="segment in displayedSegments"
+                :id="`adj-seg-row-${segment.segmentId}`"
                 :key="segment.segmentId"
-                :class="{ 'row-diff': diffSegmentIds.has(segment.segmentId) }"
+                :class="{
+                  'row-diff': diffSegmentIds.has(segment.segmentId),
+                  'row-agreed': !diffSegmentIds.has(segment.segmentId),
+                  'row-active': selectedSegmentId === segment.segmentId
+                }"
+                @click="selectedSegmentId = segment.segmentId"
               >
                 <td>
                   <b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b>
-                  <div v-if="diffSegmentIds.has(segment.segmentId)" class="mt-sm">
-                    <span class="pill pill-demo" style="padding: 0 5px">分歧</span>
+                  <div class="mt-sm">
+                    <span :class="segmentStatusTag(segment.segmentId).cls">{{ segmentStatusTag(segment.segmentId).text }}</span>
                   </div>
                 </td>
                 <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
@@ -1313,26 +1340,39 @@ onMounted(loadAll)
           <h2>关系目标处理</h2>
           <span class="pill" :class="openRelationCount ? 'pill-demo' : 'pill-ok'">{{ openRelationCount }} 项待处理</span>
           <span class="spacer"></span>
+          <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(-1)">上一处待处理</button>
+          <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(1)">下一处待处理</button>
           <button type="button" class="btn-mini" :aria-pressed="onlyOpenRelations" @click="onlyOpenRelations = !onlyOpenRelations">
             {{ onlyOpenRelations ? '显示全部关系目标' : '仅看待处理关系' }}
           </button>
         </div>
         <div v-if="!visibleRelationTargets.length" class="empty">当前筛选下无关系目标。</div>
-        <article v-for="target in visibleRelationTargets" :key="target.targetKey" class="relation-target-item">
+        <article
+          v-for="target in visibleRelationTargets"
+          :key="target.targetKey"
+          :data-relation-target="target.targetKey"
+          class="relation-target-item"
+          :class="{ 'is-active': activeRelationTargetKey === target.targetKey, 'is-open': relationOpen(target.status) }"
+          @click="activeRelationTargetKey = target.targetKey"
+        >
           <div class="relation-target-head">
             <span v-if="relationRootKind(target.targetKey)" class="rel-badge" :class="`rel-${relationRootKind(target.targetKey)}`">
               {{ relationKindName(relationRootKind(target.targetKey)!) }}
             </span>
             <h3 class="relation-meaning">{{ relationMeaning(target.targetKey) }}</h3>
-            <span class="chip" :class="openRelationStates.has(target.status) ? 'chip-half' : 'chip-ok'">
+            <span class="chip" :class="relationOpen(target.status) ? 'chip-half' : 'chip-ok'">
               {{ relationStates[target.status] ?? target.status }}
             </span>
             <span class="spacer"></span>
             <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked" @click="reviewRelation(target.targetKey)">提请专家复核</button>
           </div>
           <ul v-if="relationEvidenceSegments(target.targetKey).length" class="relation-evidence-list">
-            <li v-for="seg in relationEvidenceSegments(target.targetKey)" :key="seg.segmentId">
-              <b class="mono">P{{ seg.ordinal }}</b>
+            <li
+              v-for="seg in relationEvidenceSegments(target.targetKey)"
+              :key="seg.segmentId"
+              :class="{ 'is-selected-seg': selectedSegmentId === seg.segmentId }"
+            >
+              <button type="button" class="seg-jump-pill mono" @click.stop="selectedSegmentId = seg.segmentId">P{{ seg.ordinal }}</button>
               <span>{{ seg.quote }}</span>
             </li>
           </ul>
@@ -1533,6 +1573,18 @@ onMounted(loadAll)
             <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
             <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
           </div>
+
+          <div v-if="selectedSegment" class="info-box mt graph-selected-seg">
+            <div class="row tight">
+              <b class="mono" style="color: var(--accent)">所选命题 · P{{ selectedSegment.ordinal }}</b>
+              <LabelBadge :code="currentElement(selectedSegment.segmentId)?.labelCode" />
+              <span class="note">{{ elementSourceText(selectedSegment.segmentId) }}</span>
+              <span class="spacer"></span>
+              <button type="button" class="btn-mini" @click="tab = 'element'; focusSegmentRow(selectedSegment.segmentId)">前往要素裁定定位</button>
+            </div>
+            <p class="selected-seg-quote mt-sm">{{ selectedSegment.quote }}</p>
+          </div>
+          <p v-else class="note mt-sm">点击上方论证图中的命题节点，可在此核对对应原文片段与当前裁定标签。</p>
         </section>
 
         <section class="card">
@@ -1540,74 +1592,39 @@ onMounted(loadAll)
             <h2>{{ task.kind === 'DEMO' ? '示范稿核验清单' : '最终确认核验清单' }}</h2>
           </div>
 
-          <ul class="final-checklist" aria-label="最终确认核验项">
-            <li :class="decidedElementCount === segments.length && segments.length > 0 ? 'is-ok' : 'is-warn'">
-              <span class="fc-mark" aria-hidden="true">{{ decidedElementCount === segments.length && segments.length > 0 ? '✓' : '·' }}</span>
-              <span class="fc-label">要素覆盖</span>
-              <span class="fc-value">已裁定 {{ decidedElementCount }} / {{ segments.length }} 段</span>
-            </li>
-            <li v-if="draft?.comparisonRoundId || openRelationCount > 0" :class="openRelationCount === 0 ? 'is-ok' : 'is-warn'">
-              <span class="fc-mark" aria-hidden="true">{{ openRelationCount === 0 ? '✓' : '!' }}</span>
-              <span class="fc-label">关系处理</span>
-              <span class="fc-value">{{ openRelationCount === 0 ? '全部关系目标已处理' : `尚有 ${openRelationCount} 项关系目标待处理` }}</span>
-            </li>
-            <li :class="draft?.warnings?.length ? 'is-warn' : 'is-ok'">
-              <span class="fc-mark" aria-hidden="true">{{ draft?.warnings?.length ? '!' : '✓' }}</span>
-              <span class="fc-label">结构校验</span>
-              <span class="fc-value">{{ draft?.warnings?.length ? `${draft.warnings.length} 项结构提示` : '通过' }}</span>
-            </li>
-            <li :class="unresolved === 0 ? 'is-ok' : 'is-block'">
-              <span class="fc-mark" aria-hidden="true">{{ unresolved === 0 ? '✓' : '!' }}</span>
-              <span class="fc-label">专家复核</span>
-              <span class="fc-value">{{ unresolved === 0 ? `无待复核（已处理 ${resolvedCount} 项）` : `存在 ${unresolved} 项待专家复核，阻断最终确认` }}</span>
-            </li>
-            <li v-if="task.kind === 'FORMAL' && roundEditBlocked" class="is-block">
-              <span class="fc-mark" aria-hidden="true">!</span>
-              <span class="fc-label">比较轮来源</span>
-              <span class="fc-value">来源失效或轮次已更新，需重建比较轮</span>
-            </li>
-            <li :class="draft?.graphConfirmed ? 'is-ok' : 'is-warn'">
-              <span class="fc-mark" aria-hidden="true">{{ draft?.graphConfirmed ? '✓' : '·' }}</span>
-              <span class="fc-label">图示复核</span>
-              <span class="fc-value">{{ draft?.graphConfirmed ? '已确认复核' : '尚未确认复核图示' }}</span>
-            </li>
-          </ul>
-
-          <div v-if="draft?.warnings?.length" class="mt-sm">
-            <div v-for="(warning, index) in draft.warnings" :key="index" class="alert alert-warn">
-              <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
-              {{ warning.message }}
-            </div>
-          </div>
-
-          <div class="row mt">
-            <button type="button" class="btn btn-ghost" :disabled="busy || roundEditBlocked || openRelationCount > 0" @click="confirmGraph">确认已复核图示</button>
-            <button
-              type="button"
-              class="btn btn-primary"
-              :disabled="busy || !draft?.graphConfirmed || unresolved > 0 || roundEditBlocked || openRelationCount > 0"
-              @click="finalize"
-            >
-              {{ task.kind === 'DEMO' ? '确认待审核示范稿' : '最终确认并生成结果' }}
-            </button>
-          </div>
-
-          <details class="final-expr-details mt">
-            <summary>形式化表达式（{{ draft?.expressions?.length ?? 0 }} 条）</summary>
-            <div class="expr-panel mt-sm">
-              <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
-              <div v-if="!draft?.expressions?.length" class="note">当前无根关系。</div>
-            </div>
-          </details>
-
-          <div v-if="task.currentFinalId" class="alert alert-info mt">
-            当前有效最终结果：<code class="mono">{{ task.currentFinalId }}</code>
-            <router-link :to="`/tasks/${taskId}/result`" style="margin-left: 8px; font-weight: 600">前往查看与导出</router-link>
-          </div>
-          <div v-if="task.publishedDemoId" class="alert alert-info mt">
-            示范已发布。<router-link :to="`/tasks/${taskId}/result`">前往查看与导出</router-link>
-          </div>
-          <p v-else-if="task.demoPreparedId" class="note mt">示范稿已确认，可在「我的任务」中完成审核发布。</p>
+          <ReviewStatusPanel
+            :task-id="taskId"
+            :task-kind="task.kind"
+            :decided-element-count="decidedElementCount"
+            :total-segments="segments.length"
+            :has-round-or-open-relations="Boolean(draft?.comparisonRoundId || openRelationCount > 0)"
+            :open-relation-count="openRelationCount"
+            :warnings="draft?.warnings ?? []"
+            :unresolved-reviews="unresolved"
+            :resolved-reviews="resolvedCount"
+            :round-blocked="Boolean(draft?.comparisonRoundId && roundEditBlocked)"
+            :waiting-for-round="task.kind === 'FORMAL' && !draft?.comparisonRoundId"
+            :allow-graph="canConfirmGraph"
+            :allow-final="canFinalize"
+            :graph-confirmed="Boolean(draft?.graphConfirmed)"
+            :busy="busy"
+            :current-final-id="task.currentFinalId"
+            :published-demo-id="task.publishedDemoId"
+            :demo-prepared-id="task.demoPreparedId"
+            @go-tab="(nextTab) => (tab = nextTab)"
+            @confirm-graph="confirmGraph"
+            @finalize="finalize"
+          >
+            <template #after-actions>
+              <details class="final-expr-details mt">
+                <summary>形式化表达式（{{ draft?.expressions?.length ?? 0 }} 条）</summary>
+                <div class="expr-panel mt-sm">
+                  <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
+                  <div v-if="!draft?.expressions?.length" class="note">当前无根关系。</div>
+                </div>
+              </details>
+            </template>
+          </ReviewStatusPanel>
         </section>
       </div>
     </template>
@@ -1637,7 +1654,7 @@ onMounted(loadAll)
           待复核问题
           <textarea v-model="reviewQuestion" rows="2" placeholder="例如：该片段是否应标为争议焦点 IS？"></textarea>
         </label>
-        <button type="button" class="btn btn-primary sm" :disabled="busy" @click="createReview">登记待复核事项</button>
+        <button type="button" class="btn btn-primary sm" :disabled="busy || !canCreateReview" @click="createReview">登记待复核事项</button>
         <p class="note mt">须据实登记线下专家确认意见、确认人与依据。</p>
       </section>
 
@@ -1650,14 +1667,14 @@ onMounted(loadAll)
         </div>
         <div class="row">
           <label class="fld">复核状态
-            <select v-model="reviewFilters.state" :disabled="reviewLoading" @change="showReviewPage(1)">
+            <select v-model="reviewFilters.state" :disabled="busy || reviewLoading" @change="showReviewPage(1)">
               <option value="">全部状态</option>
               <option value="PENDING">待专家复核</option>
               <option value="RESOLVED">已复核</option>
             </select>
           </label>
           <label v-if="segmentationComparison?.unifiedVersions?.length" class="fld">切割版本
-            <select v-model="reviewFilters.segVersionId" :disabled="reviewLoading" @change="showReviewPage(1)">
+            <select v-model="reviewFilters.segVersionId" :disabled="busy || reviewLoading" @change="showReviewPage(1)">
               <option value="">全部版本</option>
               <option v-for="version in segmentationComparison.unifiedVersions" :key="version.segVersionId" :value="version.segVersionId">
                 {{ version.segVersionId === task.activeSegId ? '当前' : '历史' }} · {{ formatDate(version.confirmedAt) }}
@@ -1691,81 +1708,35 @@ onMounted(loadAll)
           <p v-else-if="issue.historical" class="note mt">这是旧切割或未留存切割依据的复核记录，可查阅历史。</p>
           <div v-else class="mt">
             <div class="form-grid">
-              <label class="fld">复核意见<input v-model="opinionOf(issue.id).opinion" /></label>
-              <label class="fld">确认人说明<input v-model="opinionOf(issue.id).person" /></label>
+              <label class="fld">复核意见<input :disabled="busy" v-model="opinionOf(issue.id).opinion" /></label>
+              <label class="fld">确认人说明<input :disabled="busy" v-model="opinionOf(issue.id).person" /></label>
             </div>
-            <label class="fld">依据<input v-model="opinionOf(issue.id).evidence" placeholder="线下确认时间、文件或会议记录" /></label>
-            <button type="button" class="btn btn-ok sm" :disabled="busy" @click="resolveReview(issue.id)">登记复核意见</button>
+            <label class="fld">依据<input :disabled="busy" v-model="opinionOf(issue.id).evidence" placeholder="线下确认时间、文件或会议记录" /></label>
+            <button type="button" class="btn btn-ok sm" :disabled="busy || !canResolve(issue)" @click="resolveReview(issue.id)">登记复核意见</button>
           </div>
         </div>
         <div v-if="reviewPage.total > reviewPage.pageSize || reviewPage.page > 1" class="row mt">
-          <button type="button" class="btn btn-ghost sm" :disabled="reviewLoading || reviewPage.page <= 1" @click="showReviewPage(reviewPage.page - 1)">上一页</button>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || reviewLoading || reviewPage.page <= 1" @click="showReviewPage(reviewPage.page - 1)">上一页</button>
           <span class="note">第 {{ reviewPage.page }} 页 · 共 {{ reviewPage.total }} 项</span>
-          <button type="button" class="btn btn-ghost sm" :disabled="reviewLoading || reviewPage.page * reviewPage.pageSize >= reviewPage.total" @click="showReviewPage(reviewPage.page + 1)">下一页</button>
+          <button type="button" class="btn btn-ghost sm" :disabled="busy || reviewLoading || reviewPage.page * reviewPage.pageSize >= reviewPage.total" @click="showReviewPage(reviewPage.page + 1)">下一页</button>
         </div>
       </section>
     </template>
 
     </div>
-    <!-- 裁定历史与留痕（始终可展开查看） -->
+    <!-- 裁定历史与留痕（结构化时间线 + 有效性筛选） -->
     <section v-if="recordedDecisions.length > 0" class="card mt">
       <details class="ref-box">
         <summary>裁定历史与依据留痕（共 {{ recordedDecisions.length }} 条决定记录）</summary>
-        <div class="table-wrap">
-          <table class="tbl">
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>动作</th>
-                <th>目标</th>
-                <th>来源快照</th>
-                <th>裁定理由</th>
-                <th>状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="dec in recordedDecisions" :key="dec.id">
-                <td class="note">{{ formatDate(dec.createdAt) }}</td>
-                <td>
-                  <span
-                    class="pill"
-                    :class="
-                      dec.action === 'RELABEL'
-                        ? 'pill-demo'
-                        : dec.action === 'REVOKE'
-                          ? 'pill-err'
-                          : dec.action === 'CONFIRM_GRAPH'
-                            ? 'pill-ok'
-                            : 'pill-formal'
-                    "
-                  >
-                    {{ actionLabel(dec.action) }}
-                  </span>
-                </td>
-                <td class="mono small">{{ decisionTargetText(dec.targetKind, dec.targetKey) }}</td>
-                <td class="mono small">{{ dec.sourceSnapshotId ? sourceName(dec.sourceSnapshotId) : '裁定者独立输入' }}<details v-if="dec.sourceSnapshotId"><summary>来源快照详情</summary><code>{{ dec.sourceSnapshotId }}</code></details></td>
-                <td class="small">{{ dec.reason }}
-                  <details><summary>决定记录详情</summary>
-                    <p>决定编号：<code>{{ dec.id }}</code></p>
-                    <p>目标规范键：<code>{{ dec.targetKey }}</code></p>
-                    <p>决定人：<code>{{ dec.decidedBy }}</code></p>
-                    <p v-if="dec.sourceItemId">来源条目：<code>{{ dec.sourceItemId }}</code></p>
-                    <p v-if="dec.decidedValue">决定内容：<code>{{ dec.decidedValue }}</code></p>
-                    <p v-if="dec.previousDecisionId">原决定：<code>{{ dec.previousDecisionId }}</code></p>
-                  </details>
-                </td>
-                <td>
-                  <span v-if="!activeDecisionIds.has(dec.id)" class="chip chip-wait">历史轮决定</span>
-                  <span v-else-if="revokedIds.has(dec.id)" class="chip chip-wait">已被撤销</span>
-                  <span v-else-if="dec.action === 'REVOKE'" class="chip chip-bad">撤销记录</span>
-                  <span v-else-if="dec.sourceInvalid" class="chip chip-bad">来源失效</span>
-                  <span v-else-if="dec.effective === false" class="chip chip-wait">当前不生效</span>
-                  <span v-else class="chip chip-ok">当前有效</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DecisionHistoryTimeline
+          :decisions="recordedDecisions"
+          :active-ids="activeDecisionIds"
+          :revoked-ids="revokedIds"
+          :resolve-target="decisionTargetText"
+          :resolve-source="sourceName"
+          :resolve-action="actionLabel"
+          :format-time="formatDate"
+        />
       </details>
     </section>
 
@@ -1782,10 +1753,10 @@ onMounted(loadAll)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 18px;
+  gap: 10px 16px;
   flex-wrap: wrap;
-  padding: 10px 16px;
-  margin-bottom: 12px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1822,8 +1793,8 @@ onMounted(loadAll)
 .adj-technical p { margin: 6px 0; }
 
 .round-strip {
-  margin-bottom: 14px;
-  padding: 12px 18px;
+  margin-bottom: 10px;
+  padding: 9px 14px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1871,8 +1842,8 @@ onMounted(loadAll)
 }
 
 .source-summary-strip {
-  margin-bottom: 14px;
-  padding: 10px 16px;
+  margin-bottom: 10px;
+  padding: 8px 14px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
@@ -1933,7 +1904,39 @@ onMounted(loadAll)
 .source-labels > span { display: inline-flex; align-items: center; gap: 6px; }
 .element-comparison table { width: 100%; }
 .element-comparison .segment-quote { font-family: var(--font-serif); font-size: 17px; line-height: 1.9; min-width: 200px; white-space: pre-wrap; color: var(--ink); }
-.element-comparison .row-diff { border-left: 3px solid var(--warn); }
+.element-comparison .row-diff { border-left: 3px solid var(--warn); background: #fdfbf6; }
+.element-comparison .row-agreed td { opacity: 0.92; }
+.element-comparison .row-active { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-bg); }
+.element-comparison .row-active td { opacity: 1; }
+.relation-target-item.is-open { border-left: 3px solid var(--warn); padding-left: 14px; }
+.relation-target-item.is-active { background: var(--surface-2); border-radius: var(--radius-xs); padding-inline: 14px; }
+.seg-jump-pill {
+  padding: 1px 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-xs);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+}
+.seg-jump-pill:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg-strong);
+}
+.relation-evidence-list li.is-selected-seg {
+  background: var(--accent-bg);
+  border-radius: var(--radius-xs);
+  padding: 2px 6px;
+}
+.graph-selected-seg .selected-seg-quote {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  line-height: 1.85;
+  color: var(--ink);
+  margin: 0;
+}
 .element-comparison .row.tight { align-items: stretch; flex-wrap: wrap; gap: 8px; }
 .element-comparison .relabel-select { width: 100%; margin-top: 0; }
 .source-passage { font-family: var(--font-serif); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 2.2; padding: 16px 20px; background: #fcfbf8; border: 1px solid var(--line); border-radius: var(--radius-sm); }

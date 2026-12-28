@@ -355,6 +355,23 @@ class SegmentationIT extends AbstractFlowIT {
     }
 
     @Test
+    void missingSpanCannotReplaceASavedProposal() {
+        World world = worldWithText("missing-span", "甲乙丙丁");
+        UUID taskId = UUID.fromString(createFormalTask(world, "检查空片段").get("id").toString());
+        var saved = saveProposal(world.annotatorALogin(), taskId, spans(2, 4), 0);
+        var result = api().put(login(world.annotatorALogin()),
+                "/api/v1/tasks/" + taskId + "/segmentation-proposals/me",
+                Map.of("spans", java.util.Arrays.asList(Map.of("startCp", 0, "endCp", 4), null)),
+                ((Number) saved.get("revision")).longValue(), Map.class);
+
+        assertThat(result.getStatusCode().value()).isEqualTo(422);
+        assertThat(result.getBody().get("code")).isEqualTo("SEGMENTATION_INCOMPLETE");
+        var unchanged = getProposal(world.annotatorALogin(), taskId);
+        assertThat(unchanged.get("revision")).isEqualTo(saved.get("revision"));
+        assertThat(unchanged.get("spans")).isEqualTo(saved.get("spans"));
+    }
+
+    @Test
     void coverageGapIsRejectedBeforeSaving() {
         World world = world("gap");
         Map<String, Object> task = createFormalTask(world, "切割校验");
@@ -452,6 +469,10 @@ class SegmentationIT extends AbstractFlowIT {
         assertThat(save.getStatusCode().value()).as(String.valueOf(save.getBody())).isEqualTo(200);
         assertThat(((Number) save.getBody().get("revision")).longValue()).isEqualTo(1);
 
+        // 另一账号用来复现旧客户端重建后留下的状态。
+        assertThat(saveDraft(p.world().annotatorBLogin(), p.taskId(), List.of(), List.of(), List.of(), 0)
+                .getStatusCode().value()).isEqualTo(200);
+
         // 相同提案仍可用于新统一版，但必须重新登记，指标需绑定当前切割依据。
         var staleMetric = confirmUnified(p.adjudicator(), p.taskId(),
                 List.of(p.proposalA(), p.proposalB()), spans(50, 100),
@@ -477,5 +498,34 @@ class SegmentationIT extends AbstractFlowIT {
         Integer events = jdbc.queryForObject("select count(*) from version_validity "
                 + "where object_kind = 'ANNOTATION_DRAFT' and state = 'STALE'", Integer.class);
         assertThat(events).isNotNull().isGreaterThan(0);
+
+        // 以当前切割重新开始后，前端会同时检查切割版本和草稿有效性。
+        var owner = login(p.world().annotatorALogin());
+        var replacement = second.getBody().get("unifiedId");
+        var restarted = api().put(owner, "/api/v1/tasks/" + p.taskId() + "/drafts/me",
+                Map.of("segVersionId", replacement, "guideVersionId", after.get("guideVersionId"),
+                        "elements", List.of(), "relationNodes", List.of(), "roots", List.of()), 1L, Map.class);
+        assertThat(restarted.getStatusCode().value()).isEqualTo(200);
+        assertThat(restarted.getBody()).containsEntry("segVersionId", replacement)
+                .containsEntry("staleSegmentation", false).containsEntry("validity", "VALID")
+                .containsEntry("revision", 2).containsEntry("elements", List.of());
+        assertThat(getDraft(p.world().annotatorALogin(), p.taskId()).get("validity")).isEqualTo("VALID");
+        assertThat(jdbc.queryForList("""
+                select v.state from version_validity v join annotation_draft d on d.id = v.object_id
+                where v.object_kind = 'ANNOTATION_DRAFT' and d.task_id = ? and d.owner_id = ?
+                order by v.event_order
+                """, String.class, p.taskId(), p.world().annotatorAId())).containsExactly("STALE", "VALID");
+
+        // 旧版重建只更新草稿，并未追加 VALID。读取可恢复编辑，不能改写历史事件。
+        assertThat(jdbc.update("""
+                update annotation_draft set seg_version_id = ?, revision = revision + 1
+                where task_id = ? and owner_id = ?
+                """, UUID.fromString(replacement.toString()), p.taskId(), p.world().annotatorBId())).isEqualTo(1);
+        var legacy = getDraft(p.world().annotatorBLogin(), p.taskId());
+        assertThat(legacy).containsEntry("staleSegmentation", false).containsEntry("validity", "VALID");
+        assertThat(jdbc.queryForList("""
+                select v.state from version_validity v join annotation_draft d on d.id = v.object_id
+                where v.object_kind = 'ANNOTATION_DRAFT' and d.task_id = ? and d.owner_id = ?
+                """, String.class, p.taskId(), p.world().annotatorBId())).containsExactly("STALE");
     }
 }

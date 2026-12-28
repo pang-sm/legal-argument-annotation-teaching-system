@@ -32,6 +32,9 @@ public record TaskView(
         int pendingReviews,
         boolean canAnnotate,
         boolean canAdjudicate,
+        String comparisonRoundState,
+        Boolean myDraftSubmitted,
+        String myProposalState,
         List<MemberView> members,
         Instant createdAt) {
 

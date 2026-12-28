@@ -1,16 +1,17 @@
 """Browser extension for verify-api-flows.py, using its isolated HTTP fixtures."""
 import os
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 
-def page_for(browser, base, actor):
+def page_for(browser, base, actor, on_dialog=None):
     context = browser.new_context(base_url=base)
     name, value = actor.cookie.split('=', 1)
     context.add_cookies([{'name': name, 'value': value, 'url': base}])
     page = context.new_page()
-    page.on('dialog', lambda dialog: dialog.accept())
+    page.on('dialog', on_dialog or (lambda dialog: dialog.accept()))
     return page
 
 
@@ -185,19 +186,71 @@ def archive(page, actor, result):
     expect(export).to_be_enabled()
 
 
+def protect_edits(browser, base, actors, task):
+    path = '/tasks/' + task['id']
+    workbench = page_for(browser, base, actors['annotator_a'])
+    workbench.goto(path + '/workbench')
+    workbench.get_by_role('button', name='关系标注').first.click()
+    submit = workbench.get_by_role('button', name='提交独立结果')
+    expect(submit).to_be_enabled()
+    workbench.get_by_label('添加命题片段参数').select_option(index=1)
+    expect(submit).to_be_disabled()
+    expect(submit).to_have_attribute('title', '关系尚未添加，请在关系标注中添加关系或移除全部参数')
+    workbench.context.close()
+
+    prompts = []
+    logouts = []
+
+    def cancel(dialog):
+        prompts.append(dialog.type)
+        dialog.dismiss()
+
+    reviewer = page_for(browser, base, actors['adjudicator'], cancel)
+    reviewer.on('request', lambda request: logouts.append(request.method)
+                if request.url.endswith('/auth/logout') else None)
+    reviewer.goto(path + '/adjudication')
+    review = reviewer.get_by_role('tab', name='专家复核')
+    review.click()
+    reviewer.get_by_label('待复核问题').fill('合成复核问题')
+    with reviewer.expect_response(lambda r: r.url.endswith('/review-issues') and r.request.method == 'POST') as saved:
+        reviewer.get_by_role('button', name='登记待复核事项').click()
+    assert saved.value.ok
+    opinion = reviewer.get_by_label('复核意见', exact=True)
+    opinion.fill('尚未提交的合成意见')
+    reviewer.get_by_role('tab', name='要素裁定').click()
+    review.click()
+    expect(opinion).to_have_value('尚未提交的合成意见')
+    reviewer.locator('a.brand').click()
+    reviewer.get_by_role('button', name='退出登录').click()
+    expect(opinion).to_have_value('尚未提交的合成意见')
+    assert prompts == ['confirm', 'confirm'] and not logouts, (prompts, logouts)
+    assert reviewer.request.get('/api/v1/auth/me').ok
+    with reviewer.expect_event('dialog'):
+        reviewer.evaluate('() => { location.reload() }')
+    expect(opinion).to_have_value('尚未提交的合成意见')
+    with reviewer.expect_event('dialog'):
+        reviewer.close(run_before_unload=True)
+    expect(opinion).to_have_value('尚未提交的合成意见')
+    assert prompts[2:] == ['beforeunload', 'beforeunload'], prompts
+    reviewer.context.close()
+
+
 def manage_roles(browser, base, actors):
     context = browser.new_context(base_url=base)
     applicant = context.new_page()
     applicant.goto('/login')
     login = 'browser_' + uuid4().hex[:10]
     display = '合成申请 ' + login
-    applicant.get_by_role('button', name='注册普通账号').click()
+    applicant.get_by_role('button', name='注册账号').click()
     applicant.get_by_label('账号', exact=True).fill(login)
     applicant.get_by_label('显示名称').fill(display)
-    applicant.get_by_label('口令', exact=True).fill(uuid4().hex)
+    password = uuid4().hex
+    applicant.get_by_label('密码', exact=True).fill(password)
+    applicant.get_by_label('确认密码', exact=True).fill(password)
     with applicant.expect_response(lambda r: r.url.endswith('/auth/register')) as registered:
         applicant.get_by_role('button', name='创建普通账号').click()
     assert registered.value.ok, registered.value.text()
+    applicant.get_by_label('密码', exact=True).fill(password)
     applicant.get_by_role('button', name='登录系统').click()
     applicant.get_by_label('申请角色').select_option('STUDENT')
     applicant.get_by_label('申请理由').fill('合成课程验收')
@@ -265,6 +318,8 @@ def activate_guide(browser, base, actors, task, original_id):
 def capture_viewports(browser, base, actors, state, directory):
     directory.mkdir(parents=True, exist_ok=True)
     targets = {
+        'login': (None, '/login'),
+        'welcome': (None, '/welcome'),
         'admin': ('admin', '/admin/users'),
         'creator': ('creator', '/documents'),
         'annotator': ('annotator_a', '/tasks/' + state['formal']['taskId'] + '/workbench'),
@@ -272,18 +327,30 @@ def capture_viewports(browser, base, actors, state, directory):
         'teacher': ('adjudicator', '/activities/' + state['activityId']),
         'student': ('student_a', '/attempt/' + state['activityId']),
     }
-    for width, height in ((1920, 1080), (1440, 900), (1366, 768), (1024, 768), (390, 844)):
+    for width, height in ((1920, 1080), (1440, 900), (1366, 768), (1280, 800), (1024, 768), (390, 844)):
         for name, (actor, path) in targets.items():
-            page = page_for(browser, base, actors[actor])
+            page = page_for(browser, base, actors[actor]) if actor else browser.new_page(base_url=base)
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.set_viewport_size({'width': width, 'height': height})
             page.goto(path)
             expect(page.locator('h1')).to_be_visible()
-            assert '/login' not in page.url, page.url
+            assert urlsplit(page.url).path == path, page.url
             page.wait_for_load_state('networkidle')
             assert not errors, (name, errors)
             assert page.locator('html').evaluate('(e) => e.scrollWidth <= e.clientWidth + 1'), (name, width)
+            if name in ('login', 'welcome'):
+                nav = page.locator('nav button')
+                expect(nav).to_have_count(4)
+                assert nav.evaluate_all('''buttons => buttons.every((button, index) => {
+                    const rect = button.getBoundingClientRect()
+                    return button.scrollWidth <= button.clientWidth + 1 && rect.top >= 0
+                        && rect.bottom <= innerHeight && rect.height < 65
+                        && (!index || buttons[index - 1].getBoundingClientRect().right <= rect.left)
+                })'''), (name, width)
+                page.locator('h1').evaluate('el => Promise.all(el.getAnimations({subtree:true})'
+                                            '.filter(a => Number.isFinite(a.effect.getTiming().iterations))'
+                                            '.map(a => a.finished))')
             page.screenshot(path=str(directory / f'{name}-{width}x{height}.png'))
             page.context.close()
 
@@ -299,6 +366,8 @@ def verify(base, actors, state, create_task, finish, screenshot_dir=None):
             teaching(browser, base, teacher, actors, state['activityId'])
             draft = actors['annotator_a'].get('/tasks/' + task['id'] + '/drafts/me')
             archive(teacher, actors['adjudicator'], finish(actors, task, draft))
+            protect_edits(browser, base, actors, task)
+            state['browserProtection'] = 'Pending relation, review tabs, route, logout, reload and close'
             manage_roles(browser, base, actors)
             state['browserManagement'] = 'Registration, role application, approval, role assignment, logout and retained application'
             activate_guide(browser, base, actors, task, active_id)

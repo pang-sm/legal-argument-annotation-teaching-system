@@ -111,7 +111,9 @@ class CourseFinalTaskContractIT extends AbstractFlowIT {
         UUID task = UUID.fromString(createFormalTask(world, "独立提案修订").get("id").toString());
         var author = login(world.annotatorALogin());
         var adjudicator = login(world.adjudicatorLogin());
-        String base = "/api/v1/tasks/" + task + "/segmentation-proposals";
+        String taskPath = "/api/v1/tasks/" + task;
+        assertThat(api().get(author, taskPath, Map.class).getBody()).containsEntry("myProposalState", "NOT_STARTED");
+        String base = taskPath + "/segmentation-proposals";
         String own = base + "/me";
         var draft = saveProposal(world.annotatorALogin(), task, defaultSpans(world.reasonText()), 0);
         String version = draft.get("revision").toString();
@@ -125,12 +127,16 @@ class CourseFinalTaskContractIT extends AbstractFlowIT {
         var returned = post(adjudicator, base + "/" + id + "/feedback",
                 Map.of("note", "合并误分的相邻片段"), UUID.randomUUID(), submittedRevision);
         assertThat(returned.getStatusCode().value()).isEqualTo(201);
+        assertThat(api().get(author, taskPath, Map.class).getBody()).containsEntry("myProposalState", "RETURNED");
+        assertThat(api().get(login(world.annotatorBLogin()), taskPath, Map.class).getBody())
+                .containsEntry("myProposalState", "NOT_STARTED");
         var released = api().get(author, own, Map.class).getBody();
         assertThat(((Map<?, ?>) released.get("feedback")).get("note")).isEqualTo("合并误分的相邻片段");
         var fresh = post(author, own + "/revisions", Map.of(), UUID.randomUUID(), submittedRevision);
         assertThat(fresh.getStatusCode().value()).isEqualTo(201);
         assertThat(fresh.getBody().get("segVersionId")).isNotEqualTo(id);
         assertThat(fresh.getBody().get("state")).isEqualTo("DRAFT");
+        assertThat(api().get(author, taskPath, Map.class).getBody()).containsEntry("myProposalState", "DRAFT");
         assertThat(post(author, own + "/submit", Map.of(), submitKey, version).getBody()).isEqualTo(submitted.getBody());
         assertThat(jdbc.queryForObject("select state from segmentation_version where id = ?",
                 String.class, UUID.fromString(id.toString()))).isEqualTo("SUBMITTED");

@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
-import { api, errorMessage } from '@/api/client'
+import { api } from '@/api/client'
 import type { PageView, RoleApplication, TaskView } from '@/api/types'
 import { retryKey } from '@/utils/retryKey'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
-import { toastError, toastOk } from '@/stores/toast'
-import { chipClass, demoStateLabel, formatDate, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
+import { toastOk } from '@/stores/toast'
+import { demoStateLabel, formatDate, roleLabel, taskKindLabel } from '@/utils/task'
+import { canPublishDemo } from '@/utils/taskWorkflow'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 
 const tasks = ref<TaskView[]>([])
 const applications = ref<RoleApplication[]>([])
@@ -44,17 +47,36 @@ const todo = computed(() => {
   for (const task of tasks.value.slice(0, 8)) {
     const mine = task.myRole
     const kind = task.kind === 'DEMO' ? 'demo' : 'formal'
+    if (mine === 'ANNOTATOR' && (task.finalExists || (task.unifiedConfirmed
+      ? task.myDraftSubmitted : task.myProposalState === 'SUBMITTED'))) continue
     if (mine === 'ANNOTATOR' && !task.unifiedConfirmed) {
       items.push({ label: `${task.name}：编制并提交个人切割提案`, to: `/tasks/${task.id}/workbench`, tag: '待切割', kind })
     } else if (mine === 'ANNOTATOR' && !task.finalExists) {
       items.push({ label: `${task.name}：完成要素与关系标注并提交`, to: `/tasks/${task.id}/workbench`, tag: '待标注', kind })
+    } else if (mine === 'ADJUDICATOR' && canPublishDemo(task)) {
+      items.push({ label: `${task.name}：审核示范稿并发布至 DEMO 学习`, to: '/tasks', tag: '待发布', kind })
     } else if (mine === 'ADJUDICATOR' && !task.unifiedConfirmed) {
       items.push({ label: `${task.name}：核对切割提案并确认统一切割`, to: `/tasks/${task.id}/adjudication`, tag: '待统一', kind })
     } else if (mine === 'ADJUDICATOR' && !task.finalExists) {
+      if (task.comparisonRoundState === 'BLOCKED') {
+        items.push({ label: `${task.name}：核对失效来源并重建比较轮`, to: `/tasks/${task.id}/adjudication`, tag: '来源失效', kind })
+        continue
+      }
+      const required = task.kind === 'FORMAL' ? 2 : 1
+      const waitCount = task.comparisonRoundState !== 'FROZEN' && task.submittedCount < required
       items.push({
-        label: `${task.name}：比较提交、裁定并最终确认`,
+        label: waitCount
+          ? `${task.name}：等待独立提交（${task.submittedCount}/${required}），可查看切割与进度`
+          : `${task.name}：比较提交、裁定并最终确认`,
         to: `/tasks/${task.id}/adjudication`,
-        tag: task.pendingReviews > 0 ? `待复核 ${task.pendingReviews}` : '待裁定',
+        tag: task.pendingReviews > 0 ? `待复核 ${task.pendingReviews}` : waitCount ? '待提交' : '待裁定',
+        kind
+      })
+    } else if (mine === 'MANAGER' && task.kind === 'DEMO' && task.demoPreparedId && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')) {
+      items.push({
+        label: `${task.name}：示范稿已确认，前往任务列表提交发布审核`,
+        to: '/tasks',
+        tag: task.demoState === 'REJECTED' ? '已退回' : '待提审',
         kind
       })
     }
@@ -63,12 +85,13 @@ const todo = computed(() => {
 })
 
 function taskEntryLink(task: TaskView): string {
+  if (task.kind === 'DEMO' && task.myRole === 'VIEWER') return '/demo'
   if (task.canAnnotate) return `/tasks/${task.id}/workbench`
   if (task.canAdjudicate) return `/tasks/${task.id}/adjudication`
   return `/tasks/${task.id}/result`
 }
 
-async function load() {
+async function load(saved = '') {
   loading.value = true
   try {
     const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')
@@ -78,25 +101,25 @@ async function load() {
     applications.value = loadedApplications
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
 async function submitApplication() {
+  if (applying.value) return
   applying.value = true
   try {
     const input = { requestedRole: applyRole.value, reason: applyReason.value }
     await api.post('/role-applications', input, { idempotencyKey: applicationRequest.forRequest(input) })
     applicationRequest.clear()
-    toastOk('申请已提交，等待管理员审批')
     applyReason.value = ''
-    await load()
+    await load('申请已提交，等待管理员审批')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     applying.value = false
   }
@@ -159,10 +182,8 @@ onMounted(load)
             <span class="note">{{ roleLabel(task.myRole) }}</span>
           </div>
           <div class="task-row-bottom">
-            <div class="stage-inline">
-              <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-                {{ stage.label }}
-              </span>
+            <div class="task-row-workflow">
+              <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
             </div>
             <router-link class="btn-mini" :to="taskEntryLink(task)">进入任务</router-link>
           </div>
@@ -332,18 +353,16 @@ onMounted(load)
 
 .task-row-bottom {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 12px 16px;
   flex-wrap: wrap;
   margin-top: 10px;
 }
 
-.stage-inline {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+.task-row-workflow {
+  flex: 1 1 480px;
+  min-width: 0;
 }
 
 .home-quick-strip {

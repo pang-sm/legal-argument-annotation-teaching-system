@@ -31,6 +31,15 @@ public class ValidityRepository {
         return states.isEmpty() ? "VALID" : states.get(0);
     }
 
+    /** 旧版重建复用草稿 ID，最后一次失效事件的依据是替换后的统一切割。 */
+    public boolean invalidatedBySegmentation(UUID draftId, UUID segmentationId) {
+        return jdbc.queryForList("""
+                select state = 'STALE' and reason_code = 'SEGMENTATION_REPLACED' and basis_id = ?
+                from version_validity where object_kind = 'ANNOTATION_DRAFT' and object_id = ?
+                order by event_order desc limit 1
+                """, Boolean.class, segmentationId, draftId).contains(Boolean.TRUE);
+    }
+
     public List<String> history(String objectKind, UUID objectId) {
         return jdbc.queryForList("select state from version_validity where object_kind = ? "
                 + "and object_id = ? order by event_order", String.class, objectKind, objectId);

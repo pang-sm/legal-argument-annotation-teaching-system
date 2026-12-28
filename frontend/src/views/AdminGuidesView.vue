@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { GuidePreview, GuideRelationRule, GuideVersion, PageView, RuleSet } from '@/api/types'
@@ -37,7 +38,7 @@ const structure = computed(() => {
   return null
 })
 
-async function load() {
+async function load(saved = '') {
   loading.value = true
   try {
     const params = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize) })
@@ -48,9 +49,9 @@ async function load() {
     total.value = result.total
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
@@ -96,6 +97,7 @@ async function previewFile() {
 }
 
 async function register() {
+  if (busy.value) return
   if (!selectedFile.value || !preview.value || !structure.value || !confirmed.value) return
   busy.value = true
   try {
@@ -117,16 +119,16 @@ async function register() {
     payloadText.value = ''
     state.value = 'DRAFT'
     page.value = 1
-    toastOk('指南草稿已登记')
-    await load()
+    await load('指南草稿已登记')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function activate(version: GuideVersion) {
+  if (busy.value) return
   if (!confirm(`启用指南版本 ${version.versionCode}？已开始任务仍引用原版本。`)) return
   busy.value = true
   try {
@@ -134,10 +136,9 @@ async function activate(version: GuideVersion) {
       ifMatch: version.revision, idempotencyKey: activateRequest.forRequest([version.id, version.revision])
     })
     activateRequest.clear()
-    toastOk('指南版本已启用')
-    await load()
+    await load('指南版本已启用')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }

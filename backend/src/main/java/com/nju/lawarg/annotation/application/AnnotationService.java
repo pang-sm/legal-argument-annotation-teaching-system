@@ -141,6 +141,11 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         ValidationResult result = validator.validate(payload, guide, labels, !stale, false);
         boolean submitted = snapshots.existsPersonal(taskId, user.userId(), ctx.activeSegId());
         String validityState = draft == null ? "VALID" : validity.current("ANNOTATION_DRAFT", draft.id());
+        if (draft != null && !stale && "STALE".equals(validityState)
+                && validity.invalidatedBySegmentation(draft.id(), ctx.activeSegId())) {
+            // 兼容已在新切割上重建、但未写入恢复事件的旧草稿。读取不改写历史。
+            validityState = "VALID";
+        }
         var ordinals = new HashMap<String, Integer>();
         for (var segment : segments) ordinals.put(segment.id().toString(), segment.ordinal());
         java.util.function.Function<String, String> labeler = id -> ordinals.containsKey(id) ? "P" + ordinals.get(id) : "?";
@@ -225,6 +230,11 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
                     ctx.guideVersionId(), json, hash);
         } else {
             drafts.update(existing.id(), ctx.activeSegId(), ctx.guideVersionId(), json, hash);
+            if (!existing.segVersionId().equals(ctx.activeSegId())) {
+                // 重建沿用草稿 ID。只恢复当前草稿，旧快照及其失效记录保持不变。
+                validity.append("ANNOTATION_DRAFT", existing.id(), "VALID", "DRAFT_RESTARTED",
+                        ctx.activeSegId(), user.userId());
+            }
         }
         // 结构变更后图示确认失效由裁定模块处理；此处不越权修改
         return getOwnDraft(taskId);
@@ -404,6 +414,15 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     }
 
     // ------------------------------------------------------------ 进度
+
+    @Override
+    public String myProposalState(UUID taskId) {
+        auth.requireTaskAnnotator(taskId);
+        return segmentation.findProposal(taskId, CurrentUserHolder.require().userId())
+                .map(proposal -> "SUBMITTED".equals(proposal.state()) && segmentation.feedback(proposal.id()).isPresent()
+                        ? "RETURNED" : proposal.state())
+                .orElse("NOT_STARTED");
+    }
 
     @Override
     public TaskProgress progress(UUID taskId) {

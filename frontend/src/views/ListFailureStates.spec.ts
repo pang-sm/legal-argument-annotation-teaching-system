@@ -53,3 +53,21 @@ describe('列表加载失败与成功空状态分离', () => {
     expect(wrapper.findAll('button').find(b => b.text() === '登记书面批准')!.attributes('disabled')).toBeDefined()
   })
 })
+
+it('口径登记成功后列表读取失败，重试只读列表，不重发登记', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('连接中断')).mockResolvedValueOnce([])
+  vi.mocked(api.post).mockResolvedValueOnce({})
+  const wrapper = mount(AdminMetricsView, { global: { stubs: { RouterLink: true } } })
+  wrappers.push(wrapper)
+  await flushPromises()
+  const form = wrapper.findAll('form').find(f => f.text().includes('登记版本'))!
+  await form.get('input').setValue('synthetic-v1')
+  await form.get('select').setValue('ELEMENT_EXACT_V1')
+  await form.trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('已登记候选口径，但刷新失败')
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(api.get).toHaveBeenCalledTimes(3)
+})

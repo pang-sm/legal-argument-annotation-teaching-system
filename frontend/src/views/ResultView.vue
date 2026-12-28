@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { reportReadError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
 import { session } from '@/stores/session'
 import type { ExportResult, GraphView, ResultBundle, TaskView } from '@/api/types'
@@ -8,6 +10,7 @@ import GraphCanvas from '@/components/GraphCanvas.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
 import { documentTypeLabel } from '@/utils/presentation'
 import { formatDate, taskKindLabel } from '@/utils/task'
@@ -53,6 +56,7 @@ const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
 const resultLoading = ref(false)
+let resultRequest = 0
 const resultError = ref('')
 const activeSegmentId = ref<string | null>(null)
 const highlightRelation = ref<string | null>(null)
@@ -67,7 +71,15 @@ const elements = computed<any[]>(() => result.value?.elements ?? [])
 const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
-const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId && result.value?.provenance?.sourceKind === 'FINAL'))
+const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId
+  && (result.value?.provenance?.sourceKind ?? selectedSnapshot.value?.sourceKind) === 'FINAL'))
+const exportStatus = computed(() => {
+  if (!bundle.value?.valid) return '历史失效 · 禁止导出'
+  if (currentFinal.value) return '当前有效最终成果 · 允许导出'
+  if (selected.value === task.value?.publishedDemoId) return '已发布示范 · 允许导出'
+  return '有效个人提交 · 允许导出'
+})
+const canExportSvg = computed(() => Boolean(bundle.value?.valid && graph.value?.nodes.length))
 const sourceLabel = (kind?: string) => kind === 'DEMO' ? '教学示范' : kind === 'FINAL' ? '最终版' : '个人版'
 
 const metadataLabels: Record<string, string> = {
@@ -112,7 +124,11 @@ function exprOf(node: any, depth = 0): string {
   return `${node.kind}(${parts.join(', ')})`
 }
 
-async function loadAll() {
+function loadAll() {
+  return refreshPage()
+}
+
+async function refreshPage(saved = '') {
   loading.value = true
   error.value = ''
   try {
@@ -128,14 +144,30 @@ async function loadAll() {
     }
     await refreshExports()
   } catch (e) {
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
 }
 
+// 详情或导出检查晚于任务和归档读取，仅撤下该快照对应的有效状态。
+function markInvalid(snapshotId: string) {
+  const row = snapshots.value.find(snapshot => snapshot.snapshotId === snapshotId)
+  if (row) row.valid = false
+  if (selected.value === snapshotId && bundle.value) bundle.value.valid = false
+  if (task.value?.currentFinalId === snapshotId) {
+    task.value.currentFinalId = null
+    task.value.finalExists = false
+  }
+  if (task.value?.publishedDemoId === snapshotId) {
+    task.value.publishedDemoId = null
+    task.value.demoPreparedId = null
+    task.value.finalExists = false
+  }
+}
+
 async function loadResult(snapshotId: string) {
+  const request = ++resultRequest
   bundle.value = null
   resultError.value = ''
   activeSegmentId.value = null
@@ -143,12 +175,16 @@ async function loadResult(snapshotId: string) {
   resultLoading.value = true
   try {
     const data = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
-    if (selected.value === snapshotId) bundle.value = data
+    if (request !== resultRequest) return
+    bundle.value = data
+    if (!data.valid) markInvalid(snapshotId)
+    else if (selectedSnapshot.value) selectedSnapshot.value.valid = true
   } catch (e) {
-    if (selected.value === snapshotId) resultError.value = errorMessage(e)
+    if (request !== resultRequest) return
+    resultError.value = errorMessage(e)
     throw e
   } finally {
-    if (selected.value === snapshotId) resultLoading.value = false
+    if (request === resultRequest) resultLoading.value = false
   }
 }
 
@@ -170,7 +206,7 @@ async function choose(snapshotId: string) {
   }
 }
 
-async function refreshExports(page = 1) {
+async function refreshExports(page = 1, saved = '') {
   exportsLoading.value = true
   try {
     const records = await api.get<{ items: ExportRecordView[]; page: number; total: number }>(
@@ -180,8 +216,9 @@ async function refreshExports(page = 1) {
     exportTotal.value = records.total
     exportsError.value = ''
   } catch (e) {
-    exportsError.value = errorMessage(e)
-    toastError(exportsError.value)
+    exportsError.value = saved ? saved + '，但记录刷新失败。' + errorMessage(e) : errorMessage(e)
+    if (saved) toastWarn(exportsError.value)
+    else toastError(exportsError.value)
   } finally {
     exportsLoading.value = false
   }
@@ -189,6 +226,8 @@ async function refreshExports(page = 1) {
 
 async function exportAs(format: 'JSON' | 'SVG') {
   if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
+  if (format === 'SVG' && !canExportSvg.value) return
+  const snapshotId = selected.value
   busy.value = true
   try {
     if (!pendingExport || pendingExport.snapshotId !== selected.value || pendingExport.format !== format) {
@@ -198,11 +237,13 @@ async function exportAs(format: 'JSON' | 'SVG') {
       snapshotId: selected.value, format
     }, { idempotencyKey: pendingExport.key })
     pendingExport = undefined
-    toastOk(`${format} 已生成`)
     window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
-    await refreshExports()
+    await refreshExports(1, `${format} 已生成`)
+    if (!exportsError.value) toastOk(`${format} 已生成`)
   } catch (e) {
-    toastError(errorMessage(e))
+    if ((e as { code?: string } | null)?.code === 'STALE_RESULT') markInvalid(snapshotId)
+    if (isWriteUncertain(e)) toastWarn('导出结果待确认，请核对导出记录。' + errorMessage(e))
+    else toastError(errorMessage(e))
     await refreshExports()
   } finally {
     busy.value = false
@@ -224,11 +265,15 @@ async function withdrawOwnSnapshot() {
     await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason },
       { ifMatch: revision, idempotencyKey: pendingWithdrawal.key })
     pendingWithdrawal = undefined
-    withdrawalReason.value = ''
-    await loadAll()
-    toastOk('已撤回独立提交，历史快照仍可追溯')
+    if (withdrawalReason.value.trim() === reason) withdrawalReason.value = ''
+    bundle.value = null
+    await refreshPage('已撤回独立提交')
+    if (!error.value) toastOk('已撤回独立提交，历史快照仍可追溯')
   } catch (e) {
-    toastError(errorMessage(e))
+    if (isWriteUncertain(e)) {
+      bundle.value = null
+      error.value = '撤回结果待确认，请重新加载核对。' + errorMessage(e)
+    } else toastError(errorMessage(e))
   } finally {
     busy.value = false
   }
@@ -261,6 +306,10 @@ onMounted(loadAll)
         <router-link v-if="task.canAdjudicate" class="btn btn-ghost sm" :to="`/tasks/${taskId}/adjudication`">裁定工作台</router-link>
       </template>
     </PageHeader>
+
+    <section class="card result-workflow-card">
+      <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
+    </section>
 
     <div class="grid-2">
       <section class="card">
@@ -295,14 +344,14 @@ onMounted(loadAll)
           <h2>成果导出</h2>
           <span class="spacer"></span>
           <span v-if="bundle" :class="bundle.valid ? 'pill pill-ok' : 'pill pill-err'">
-            {{ bundle.valid ? (currentFinal ? '当前有效最终成果 · 允许导出' : '有效个人提交 · 允许导出') : '历史失效 · 禁止导出' }}
+            {{ exportStatus }}
           </span>
         </div>
         <div class="row">
           <button type="button" class="btn btn-primary" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('JSON')">
             导出 JSON
           </button>
-          <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('SVG')">
+          <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !canExportSvg" @click="exportAs('SVG')">
             导出 SVG
           </button>
           <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
@@ -423,13 +472,20 @@ onMounted(loadAll)
           <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
             <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>
             <p v-if="result.provenance.historyCaptured === false" class="note">本版只留存已绑定决定，可追溯范围以现有记录为准。</p>
-            <div v-for="decision in result.provenance.decisions" :key="decision.id" class="mt">
-              <b>{{ decisionActions[decision.action] ?? decision.action }}</b> · {{ decision.reason }}
-              <span v-if="decision.appliedToFinal" class="pill">已用于本版</span>
-              <p>决定 <code>{{ decision.id }}</code> · {{ formatDate(decision.createdAt) }}</p>
-              <p v-if="decision.sourceSnapshotId">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
-              <p v-if="decision.previousDecisionId">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
-            </div>
+            <ol class="provenance-timeline mt-sm">
+              <li v-for="decision in result.provenance.decisions" :key="decision.id" class="provenance-step">
+                <div class="row tight">
+                  <span class="pill pill-formal">{{ decisionActions[decision.action] ?? decision.action }}</span>
+                  <span v-if="decision.appliedToFinal" class="pill pill-ok">已用于本版</span>
+                  <span class="spacer"></span>
+                  <span class="note">{{ formatDate(decision.createdAt) }}</span>
+                </div>
+                <p class="mt-sm">{{ decision.reason }}</p>
+                <p class="note">决定 <code>{{ decision.id }}</code></p>
+                <p v-if="decision.sourceSnapshotId" class="note">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
+                <p v-if="decision.previousDecisionId" class="note">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
+              </li>
+            </ol>
           </details>
           <details v-if="result.provenance && 'reviews' in result.provenance" class="ref-box technical-details mt">
             <summary>最终确认时的专家复核</summary>
@@ -533,6 +589,25 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.result-workflow-card {
+  padding: 14px 20px;
+  margin-bottom: 18px;
+}
+.provenance-timeline {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.provenance-step {
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+}
 .inline-pos {
   display: inline-block;
   margin-left: 10px;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
@@ -109,6 +110,7 @@ function metadataPayload(): string {
 }
 
 async function doImport() {
+  if (busy.value) return
   busy.value = true
   try {
     const data = new FormData()
@@ -136,14 +138,15 @@ async function doImport() {
     })
     pendingWrites.delete('import')
     displayImported(result)
+    await loadDocuments('文书已导入')
+    if (documentsError.value) return
     if (result.warnings.length) {
       toastWarn('文书已导入，但范围识别存在提示，请人工确认边界')
     } else {
       toastOk('文书已导入，请确认裁判理由范围')
     }
-    await loadDocuments()
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -159,7 +162,7 @@ function displayImported(result: ImportResult) {
   taskForm.kind = result.answerPublic ? 'DEMO' : 'FORMAL'
 }
 
-async function loadHistory(documentId: string, page = 1) {
+async function loadHistory(documentId: string, page = 1, saved = '') {
   historyLoading.value = true
   history.value = null
   revision.value = null
@@ -168,8 +171,9 @@ async function loadHistory(documentId: string, page = 1) {
       `/documents/${documentId}/revisions?page=${page}`
     )
     history.value = { documentId, ...data }
+    if (saved) toastOk(saved)
   } catch (e) {
-    toastError(errorMessage(e))
+    reportReadError(e, saved)
   } finally {
     historyLoading.value = false
   }
@@ -192,6 +196,7 @@ async function readRevision(item: RevisionSummary) {
 }
 
 async function saveRevision() {
+  if (busy.value) return
   if (!history.value || !revision.value) return
   const source = history.value.documentId
   const expected = revision.value.revisionNo
@@ -203,16 +208,16 @@ async function saveRevision() {
     })
     pendingWrites.delete('revision')
     displayImported(result)
-    await loadHistory(source)
-    toastOk('新修订已保存，请确认新版本的裁判理由范围')
+    await loadHistory(source, 1, '新修订已保存，请确认新版本的裁判理由范围')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function confirmScope() {
+  if (busy.value) return
   if (!imported.value) return
   busy.value = true
   try {
@@ -226,13 +231,14 @@ async function confirmScope() {
     scopeId.value = scope.id
     toastOk('裁判理由范围已确认，可以创建任务')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function createTask() {
+  if (busy.value) return
   busy.value = true
   try {
     const body = {
@@ -245,16 +251,20 @@ async function createTask() {
     }
     const task = await api.post<TaskView>('/tasks', body, { idempotencyKey: operation('task', body) })
     pendingWrites.delete('task')
-    toastOk('任务已创建')
-    await router.push(`/tasks/${task.id}/result`)
+    try {
+      if (await router.push(`/tasks/${task.id}/result`)) toastWarn('任务已创建，请在任务列表中查看')
+      else toastOk('任务已创建')
+    } catch {
+      toastWarn('任务已创建，但页面跳转失败，请在任务列表中查看')
+    }
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
-async function loadDocuments() {
+async function loadDocuments(saved = '') {
   documentsLoading.value = true
   try {
     const data = await api.get<{ items: { id: string; title: string; documentType: string; answerPublic: boolean }[] }>(
@@ -264,8 +274,7 @@ async function loadDocuments() {
     documentsLoaded.value = true
     documentsError.value = ''
   } catch (e) {
-    documentsError.value = errorMessage(e)
-    toastError(documentsError.value)
+    documentsError.value = reportReadError(e, saved)
   } finally {
     documentsLoading.value = false
   }

@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import { canPublishDemo } from '@/utils/taskWorkflow'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { chipClass, demoStateLabel, roleLabel, taskKindLabel, taskStages } from '@/utils/task'
+import { demoStateLabel, roleLabel, taskKindLabel } from '@/utils/task'
 
 const tasks = ref<TaskView[]>([])
 const loading = ref(true)
@@ -20,7 +23,7 @@ const pageSize = 20
 const total = ref(0)
 let requestNumber = 0
 
-async function load(targetPage = page.value) {
+async function load(targetPage = page.value, saved = '') {
   const request = ++requestNumber
   const query = new URLSearchParams({ page: String(targetPage), pageSize: String(pageSize) })
   if (filter.value !== 'ALL') query.set('kind', filter.value)
@@ -34,10 +37,10 @@ async function load(targetPage = page.value) {
     total.value = result.total
     loaded.value = true
     error.value = ''
+    if (saved) toastOk(saved)
   } catch (e) {
     if (request !== requestNumber) return
-    error.value = errorMessage(e)
-    toastError(error.value)
+    error.value = reportReadError(e, saved)
   } finally {
     if (request === requestNumber) loading.value = false
   }
@@ -82,6 +85,7 @@ async function editMembers(task: TaskView) {
 }
 
 async function saveMembers() {
+  if (busy.value) return
   const edit = memberEdit.value
   if (!edit || !edit.adjudicatorId) return
   const payload = { annotatorIds: edit.annotatorIds, adjudicatorId: edit.adjudicatorId }
@@ -96,10 +100,9 @@ async function saveMembers() {
     })
     memberEdit.value = null
     membershipOperation = undefined
-    toastOk('任务成员已更新')
-    await load()
+    await load(page.value, '任务成员已更新')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
@@ -107,20 +110,22 @@ async function saveMembers() {
 let pendingPublication: { signature: string; key: string } | undefined
 
 async function submitDemo(task: TaskView) {
+  if (busy.value) return
   busy.value = true
   try {
     await api.post(`/tasks/${task.id}/demo/submit`, {})
-    toastOk('已提交指定审核人审核')
-    await load()
+    await load(page.value, '已提交指定审核人审核')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 async function reviewDemo(task: TaskView, approve: boolean) {
-  if (approve && (task.demoPreparedRevision == null || !task.activeSegId)) {
+  if (busy.value) return
+  if (loading.value || error.value || !task.canAdjudicate || task.kind !== 'DEMO' || task.demoState !== 'IN_REVIEW') return
+  if (approve && !canPublishDemo(task)) {
     toastWarn('请先在裁定工作台核对并确认待审核示范稿。')
     return
   }
@@ -142,16 +147,16 @@ async function reviewDemo(task: TaskView, approve: boolean) {
     } else {
       await api.post(`/tasks/${task.id}/demo/review`, { approve, note: note.trim() })
     }
-    toastOk(approve ? '示范任务已发布，可在 DEMO 示范学习中查看' : '已退回修改')
-    await load()
+    await load(page.value, approve ? '示范任务已发布，可在 DEMO 示范学习中查看' : '已退回修改')
   } catch (e) {
-    toastError(errorMessage(e))
+    reportWriteError(e)
   } finally {
     busy.value = false
   }
 }
 
 function primaryLink(task: TaskView): string {
+  if (task.myRole === 'VIEWER' && task.kind === 'DEMO') return '/demo'
   if (task.myRole === 'ADJUDICATOR') return `/tasks/${task.id}/adjudication`
   if (task.myRole === 'ANNOTATOR') return `/tasks/${task.id}/workbench`
   return `/tasks/${task.id}/result`
@@ -196,8 +201,8 @@ onMounted(() => load())
         示范任务
       </button>
     </div>
-    <label class="fld">
-      任务阶段
+    <label class="fld task-stage-filter">
+      <span>任务阶段</span>
       <select v-model="stage" @change="resetPage">
         <option value="">全部阶段</option>
         <option value="SEGMENTATION">文本切割</option>
@@ -225,17 +230,16 @@ onMounted(() => load())
           </div>
         </div>
         <router-link class="btn btn-primary sm" :to="primaryLink(task)">
-          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}
+          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : task.myRole === 'VIEWER' && task.kind === 'DEMO' ? '前往示范学习' : '查看成果' }}
         </router-link>
       </div>
 
+      <div class="task-workflow-wrap">
+        <TaskWorkflowProgress :task="task" :show-summary="true" :hide-action-link="true" />
+      </div>
+
       <div class="task-entry-meta">
-        <div class="task-stages">
-          <span v-for="stage in taskStages(task)" :key="stage.label" :class="chipClass(stage.state)">
-            {{ stage.label }}
-          </span>
-          <span class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }}</span>
-        </div>
+        <span v-if="task.myRole !== 'VIEWER'" class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }} · 本人身份：{{ roleLabel(task.myRole) }}</span>
 
         <div class="row tight task-secondary-actions">
           <button v-if="task.myRole === 'MANAGER'" type="button" class="btn-mini" :disabled="busy || loading || !!error"
@@ -251,8 +255,9 @@ onMounted(() => load())
           >
             提交审核
           </button>
-          <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
-            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
+          <template v-if="task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'">
+            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
+            <span v-if="!canPublishDemo(task)" class="note">请先在裁定工作台确认待审核示范稿。</span>
             <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
           </template>
           <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
@@ -280,7 +285,7 @@ onMounted(() => load())
         </fieldset>
       </form>
 
-      <details class="task-details">
+      <details v-if="task.myRole !== 'VIEWER'" class="task-details">
         <summary>文书信息与任务成员（{{ task.members.length }} 人）</summary>
         <p class="note mt-sm">{{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 指南 {{ task.guideVersionCode }} · 本人身份：{{ roleLabel(task.myRole) }}</p>
         <p class="note">裁判理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）</p>
@@ -313,7 +318,30 @@ onMounted(() => load())
 
 <style scoped>
 .task-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
   margin-bottom: 18px;
+}
+
+.task-stage-filter {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.task-stage-filter select {
+  width: auto;
+  min-width: 168px;
+}
+
+.task-workflow-wrap {
+  margin-top: 12px;
 }
 
 .task-ledger {
@@ -377,17 +405,9 @@ onMounted(() => load())
   margin-top: 12px;
 }
 
-.task-stages {
-  display: flex;
-  align-items: center;
-  gap: 4px 6px;
-  flex-wrap: wrap;
-}
-
 .task-sub-count {
   font-size: 14px;
   color: var(--ink-3);
-  margin-left: 6px;
   font-variant-numeric: tabular-nums;
 }
 

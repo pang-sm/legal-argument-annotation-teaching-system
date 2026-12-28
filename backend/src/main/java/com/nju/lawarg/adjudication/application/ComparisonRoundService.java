@@ -10,6 +10,7 @@ import com.nju.lawarg.common.OperationReceipts;
 import com.nju.lawarg.annotation.application.AnnotationService;
 import com.nju.lawarg.argument.domain.ArgumentPayload;
 import com.nju.lawarg.common.ApiException;
+import com.nju.lawarg.common.CodePoints;
 import com.nju.lawarg.common.AuditLog;
 import com.nju.lawarg.common.ErrorCodes;
 import com.nju.lawarg.common.Hashes;
@@ -171,7 +172,7 @@ public class ComparisonRoundService {
         if (revision != expectedRevision) {
             throw ApiException.stale(ErrorCodes.STALE_REVISION, "任务已更新，请重新加载当前提交", revision);
         }
-        if (explanation.isBlank()) {
+        if (CodePoints.isBlank(explanation)) {
             throw ApiException.invalid(ErrorCodes.MISSING_REASON, "撤回或判定来源失效必须说明理由");
         }
         if ("VALID".equals(annotations.validityState("ANNOTATION_SNAPSHOT", source.id()))) {

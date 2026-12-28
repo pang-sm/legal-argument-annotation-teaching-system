@@ -36,6 +36,25 @@ class AuthPermissionIT extends AbstractFlowIT {
     }
 
     @Test
+    void logoutFailurePreservesTheSessionAndRetryOnlyRevokesThatSession() {
+        String login = uniqueLogin("logout");
+        fixtures.user(login, "ANNOTATOR");
+        var session = login(login);
+        var other = login(login);
+        String logout = "/api/v1/auth/logout";
+        String me = "/api/v1/auth/me";
+
+        assertThat(api().postNoCsrf(session, logout, Map.of(), Map.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(api().get(session, me, Map.class).getBody()).containsEntry("userId", session.userId());
+        var result = api().post(session, logout, Map.of(), Void.class);
+        assertThat(result.getStatusCode().value()).isEqualTo(204);
+        assertThat(result.getHeaders().getFirst("Set-Cookie")).contains("LAWARG_SESSION=", "Max-Age=0");
+        assertThat(api().get(session, me, Map.class).getStatusCode().value()).isEqualTo(401);
+        assertThat(api().post(session, logout, Map.of(), Void.class).getStatusCode().value()).isEqualTo(204);
+        assertThat(api().get(other, me, Map.class).getBody()).containsEntry("userId", other.userId());
+    }
+
+    @Test
     void writeRequestWithoutCsrfTokenIsRejected() {
         String login = uniqueLogin("csrf");
         api().register(login, "CSRF 用户", DEMO_PASSWORD);

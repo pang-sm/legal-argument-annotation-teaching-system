@@ -2,6 +2,8 @@ import { computed, ref, type Ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { DraftView, ElementInput, RelationNodeInput, RuleSet, TaskView } from '@/api/types'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
+import { isWriteUncertain } from '@/utils/writeOutcome'
+import { useWorkbenchSubmission } from './useWorkbenchSubmission'
 
 type Member = { type: 'segment' | 'relation'; id: string }
 
@@ -16,6 +18,11 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   const draftDirty = ref(false)
   const saveError = ref('')
   const saveConflict = ref(false)
+  const saveUncertain = ref(false)
+  const submission = useWorkbenchSubmission(busy, draft, '独立结果已提交，原始提交不可被覆盖', async () => {
+    await loadDraft()
+    await onSubmitted()
+  })
   const builderKind = ref<'S' | 'A' | 'J' | 'M' | 'I'>('S')
   const builderMembers = ref<Member[]>([])
 
@@ -46,7 +53,24 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     }
   })
 
-  const memberRequirement = computed(() => (['S', 'A', 'M'].includes(builderKind.value) ? 2 : 2))
+  const hasPendingRelation = computed(() => builderMembers.value.length > 0)
+  const relationBlock = computed(() => {
+    const kind = builderKind.value
+    if (builderMembers.value.length < 2) return `${kind} 关系至少需要 2 个参数`
+    if (['S', 'A', 'M'].includes(kind) && builderMembers.value.length !== 2) return `${kind} 关系恰好需要两个参数`
+    if (builderMembers.value.some(m => m.type === 'relation' && !relations.value.some(r => r.id === m.id))) {
+      return '关系已删除，请移除此参数'
+    }
+    for (const member of builderMembers.value) {
+      if (member.type !== 'segment') continue
+      const code = elements.value.find(element => element.segmentId === member.id)?.labelCode
+      if (labels.value.some(label => label.code === code && label.proposition === false)) {
+        return `非论证成分（${code}）不能作为关系参数，请移除该参数或核对要素类型`
+      }
+    }
+    if (kind === 'I' && builderMembers.value.some(m => m.type === 'relation')) return '同一关系只接受具有同等语义的命题'
+    return ''
+  })
 
   const labelHelp = computed(() => {
     const code = selectedLabel.value?.labelCode
@@ -64,7 +88,18 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     return null
   })
 
-  const canEdit = computed(() => Boolean(task.value?.canAnnotate) && !busy.value && !draft.value?.staleSegmentation && draft.value?.validity !== 'STALE')
+  const canWrite = computed(() => Boolean(task.value?.canAnnotate && draft.value) &&
+    task.value?.unifiedConfirmed !== false && !busy.value && !submission.refreshError.value && !validityBanner.value)
+  const canEdit = computed(() => canWrite.value && !submission.uncertain.value)
+  const submissionBlock = computed(() => {
+    if (hasPendingRelation.value) return '关系尚未添加，请在关系标注中添加关系或移除全部参数'
+    if (draftDirty.value || !draft.value?.revision || saveError.value) return '请先保存草稿'
+    if (submission.submitted.value) return '本修订已提交，请修改并保存后再提交'
+    const labeled = new Set(elements.value.filter(e => e.labelCode?.trim()).map(e => e.segmentId))
+    const missing = segments.value.filter(s => !labeled.has(s.segmentId))
+    return missing.length ? `还有 ${missing.length} 个片段未标注，请先完成要素标注` : ''
+  })
+  const canSubmitAnnotation = computed(() => canWrite.value && !submissionBlock.value)
 
   async function loadDraft() {
     const data = await api.get<DraftView>(`/tasks/${taskId}/drafts/me`)
@@ -117,13 +152,13 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   // ---------------------------------------------------------------- 关系
 
   function addMember(type: Member['type'], id: string) {
-    if (!id) return
+    if (!canEdit.value || !id) return
     if (builderMembers.value.some((m) => m.type === type && m.id === id)) return
     builderMembers.value.push({ type, id })
   }
 
   function removeMember(index: number) {
-    builderMembers.value.splice(index, 1)
+    if (canEdit.value) builderMembers.value.splice(index, 1)
   }
 
   function memberLabel(member: Member): string {
@@ -188,20 +223,11 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   function addRelation() {
     if (!canEdit.value) return
     const kind = builderKind.value
-    const required = ['S', 'A', 'M'].includes(kind) ? 2 : 2
-    if (builderMembers.value.length < required) {
-      toastWarn(`${kind} 关系至少需要 ${required} 个参数`)
-      return
-    }
-    if (['S', 'A', 'M'].includes(kind) && builderMembers.value.length !== 2) {
-      toastWarn(`${kind} 关系恰好需要两个参数`)
+    if (relationBlock.value) {
+      toastWarn(relationBlock.value)
       return
     }
     const id = crypto.randomUUID()
-    if (kind === 'I' && builderMembers.value.some(member => member.type === 'relation')) {
-      toastWarn('同一关系只接受具有同等语义的命题')
-      return
-    }
     const args = builderMembers.value.map(member => {
       if (member.type === 'segment') {
         return { segmentId: kind === 'I' ? member.id : representatives.value.segments.get(member.id) ?? member.id }
@@ -292,9 +318,16 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
 
   // ---------------------------------------------------------------- 保存/提交
 
+  function draftPayload() {
+    return {
+      segVersionId: draft.value?.segVersionId, guideVersionId: draft.value?.guideVersionId,
+      elements: elements.value, relationNodes: relations.value, roots: roots.value
+    }
+  }
+
   async function saveDraft() {
     if (!draft.value || !canEdit.value) return
-    const sentPayload = JSON.stringify({ elements: elements.value, relationNodes: relations.value, roots: roots.value })
+    const sentPayload = JSON.stringify(draftPayload())
     busy.value = true
     try {
       const result = await api.put<DraftView>(
@@ -304,14 +337,17 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
       )
       saveError.value = ''
       saveConflict.value = false
-      if (JSON.stringify({ elements: elements.value, relationNodes: relations.value, roots: roots.value }) === sentPayload) {
+      saveUncertain.value = false
+      if (JSON.stringify(draftPayload()) === sentPayload) {
         installDraft(result)
       } else {
         // 返回值只确认请求发出时的快照；后续本地编辑继续使用新的修订号保存。
         draft.value = result
         draftDirty.value = true
       }
-      if (result.warnings.length > 0) {
+      if (hasPendingRelation.value) {
+        toastWarn('草稿已保存，尚未添加的关系只保留在本页')
+      } else if (result.warnings.length > 0) {
         toastWarn(`草稿已保存，存在 ${result.warnings.length} 条指南提示`)
       } else {
         toastOk(`草稿已保存（修订号 ${result.revision}）`)
@@ -319,14 +355,16 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     } catch (e) {
       saveError.value = errorMessage(e)
       saveConflict.value = Boolean(e && typeof e === 'object' && 'status' in e && (e.status === 409 || e.status === 412))
-      toastError(saveError.value)
+      saveUncertain.value = isWriteUncertain(e)
+      if (saveUncertain.value) toastWarn('草稿保存结果待确认。' + saveError.value)
+      else toastError(saveError.value)
     } finally {
       busy.value = false
     }
   }
 
   async function restartDraft() {
-    if (!draft.value?.staleSegmentation || !task.value?.canAnnotate || busy.value) return
+    if (!draft.value?.staleSegmentation || !task.value?.canAnnotate || busy.value || submission.refreshError.value) return
     if (!window.confirm('统一切割已经变更。确认基于当前切割建立空白草稿？当前草稿内容将清空，历史提交继续保留。')) return
     busy.value = true
     try {
@@ -340,38 +378,22 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
       highlightRelation.value = null
       toastOk('已基于当前统一切割建立空白草稿，历史提交保留')
     } catch (e) {
-      toastError(errorMessage(e))
+      if (isWriteUncertain(e)) toastWarn('空白草稿创建结果待确认，请重新加载后核对。' + errorMessage(e))
+      else toastError(errorMessage(e))
     } finally {
       busy.value = false
     }
   }
 
-  let pendingSubmission: { revision: number; segVersionId: string | null; key: string } | undefined
-
   async function submitAnnotation() {
-    if (!draft.value || !canEdit.value) return
-    if (draftDirty.value) {
-      toastWarn('请先保存草稿')
+    if (!draft.value || !canSubmitAnnotation.value) {
+      if (submissionBlock.value && !busy.value) toastWarn(submissionBlock.value)
       return
     }
-    busy.value = true
-    try {
-      const { revision, segVersionId } = draft.value
-      if (!pendingSubmission || pendingSubmission.revision !== revision || pendingSubmission.segVersionId !== segVersionId) {
-        pendingSubmission = { revision, segVersionId, key: crypto.randomUUID() }
-      }
-      await api.post(`/tasks/${taskId}/submissions`, { segVersionId }, {
-        ifMatch: revision, idempotencyKey: pendingSubmission.key
-      })
-      pendingSubmission = undefined
-      toastOk('独立结果已提交，原始提交不可被覆盖')
-      await loadDraft()
-      await onSubmitted()
-    } catch (e) {
-      toastError(errorMessage(e))
-    } finally {
-      busy.value = false
-    }
+    const { revision, segVersionId } = draft.value
+    await submission.submit(idempotencyKey => api.post(`/tasks/${taskId}/submissions`, { segVersionId }, {
+      ifMatch: revision, idempotencyKey
+    }))
   }
 
   function selectSegment(segmentId: string) {
@@ -379,8 +401,9 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   }
 
 
-  return { saveError, saveConflict, draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
-    propositionLabels, nonPropositionLabels, segments, selectedSegment, selectedLabel, currentKindDef, builderHint, memberRequirement,
+  return { submission, submissionBlock, canSubmitAnnotation, hasPendingRelation, saveUncertain,
+    saveError, saveConflict, draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
+    propositionLabels, nonPropositionLabels, segments, selectedSegment, selectedLabel, currentKindDef, builderHint, relationBlock,
     labelHelp, validityBanner, canEdit, loadDraft, setLabel, clearLabel, setPropositionText, addMember, removeMember, memberLabel,
-    addRelation, removeRelation, toggleRoot, relationExpression, saveDraft, submitAnnotation, restartDraft, selectSegment }
+    addRelation, removeRelation, toggleRoot, relationExpression, draftPayload, saveDraft, submitAnnotation, restartDraft, selectSegment }
 }

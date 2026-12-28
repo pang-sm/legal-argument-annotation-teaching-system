@@ -81,10 +81,23 @@ export function teachingAnswerText(value: string | null | undefined, dimension: 
   return dimension === 'ELEMENT_LABEL' ? teachingLabelText(text, labels) : readableTeachingRelation(text)
 }
 
-export function teachingFeedbackStatus(item: Pick<FeedbackView, 'answerStatus' | 'correct'>) {
+type FeedbackResult = Pick<FeedbackView, 'answerStatus' | 'correct'> & { actual?: string }
+
+/** 是否计分只看服务端结果。旧反馈缺少答题状态时才按历史占位文字区分漏标和误标。 */
+export function feedbackOutcome(item: FeedbackResult) {
+  if (item.correct == null || item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED') return 'unscored'
+  if (item.correct) return 'correct'
+  if (item.answerStatus === 'ANSWERED') return 'wrong'
+  if (item.answerStatus === 'NOT_ANSWERED') return 'omitted'
+  const actual = item.actual?.trim()
+  return !actual || ['（未标注）', '（未填）', '（未建立该关系）'].includes(actual) ? 'omitted' : 'wrong'
+}
+
+export function teachingFeedbackStatus(item: FeedbackResult) {
   if (item.answerStatus === 'UNANSWERABLE') return '不可作答，未计分'
-  if (item.answerStatus === 'NOT_RECORDED') return '历史反馈未留存，未计分'
-  if (item.answerStatus === 'NOT_ANSWERED') return '未作答'
+  const outcome = feedbackOutcome(item)
+  if (outcome === 'unscored') return '历史反馈未留存，未计分'
+  if (outcome === 'omitted') return '未作答'
   return item.correct ? '与标准一致' : '存在差异'
 }
 

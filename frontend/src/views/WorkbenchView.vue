@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LoadError from '@/components/LoadError.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
+import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk } from '@/stores/toast'
 import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
 import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
@@ -24,7 +25,7 @@ const stage = ref<Stage>('segment')
 const mobilePane = ref<MobilePane>('mid')
 const lookupCollapsed = ref(false)
 const segmentationGuideLink = computed(() => {
-  const section = ruleSet.value?.sections?.find(section => /^2\.3(?:\s|$)/.test(section.title))
+  const section = ruleSet.value?.sections?.find(section => section.sectionKey === 'granularity' || /^§?2\.3(?:\s|$)/.test(section.title))
   return `/guide?version=${task.value?.guideVersionId ?? ''}${section ? '#guide-' + section.sectionKey : ''}`
 })
 const onlyUnlabeled = ref(false)
@@ -33,6 +34,12 @@ const busy = ref(false)
 const error = ref('')
 
 const {
+  submission: proposalSubmission,
+  submissionBlock: proposalSubmissionBlock,
+  canSubmitProposal,
+  canReviseProposal,
+  revisionUncertain,
+  saveUncertain: proposalSaveUncertain,
   saveError: proposalSaveError,
   saveConflict: proposalSaveConflict,
   proposal,
@@ -56,6 +63,11 @@ const {
 } = useSegmentationProposal(taskId, task, busy, refreshTask)
 
 const {
+  submission: draftSubmission,
+  submissionBlock: draftSubmissionBlock,
+  canSubmitAnnotation,
+  hasPendingRelation,
+  saveUncertain: draftSaveUncertain,
   saveError: draftSaveError,
   saveConflict: draftSaveConflict,
   draft,
@@ -74,7 +86,7 @@ const {
   selectedLabel,
   currentKindDef,
   builderHint,
-  memberRequirement,
+  relationBlock,
   labelHelp,
   validityBanner,
   canEdit,
@@ -89,13 +101,19 @@ const {
   removeRelation,
   toggleRoot,
   relationExpression,
+  draftPayload,
   saveDraft,
   submitAnnotation,
   restartDraft,
   selectSegment
 } = useAnnotationDraft(taskId, task, ruleSet, busy, refreshTask)
 
-useUnsavedChanges(computed(() => proposalDirty.value || draftDirty.value || builderMembers.value.length > 0))
+const submissions = reactive([
+  { name: '切割提案', ...proposalSubmission },
+  { name: '独立结果', ...draftSubmission }
+])
+useUnsavedChanges(computed(() => proposalDirty.value || draftDirty.value || hasPendingRelation.value ||
+  revisionUncertain.value || submissions.some(item => item.pending)))
 
 const stageEnabled = computed(() => ({
   element: Boolean(task.value?.unifiedConfirmed),
@@ -116,6 +134,90 @@ const filteredSegments = computed(() => {
 const selectedSegmentIndex = computed(() =>
   segments.value.findIndex((seg) => seg.segmentId === selectedSegmentId.value)
 )
+
+const warningSegmentIds = computed(() => {
+  const set = new Set<string>()
+  for (const w of draft.value?.warnings ?? []) {
+    if (w.objectId) set.add(w.objectId)
+  }
+  return set
+})
+
+const unlabeledSegmentCount = computed(() =>
+  Math.max(0, segments.value.length - labeledCount.value)
+)
+
+const activeDefinitionGuideLink = computed(() => {
+  const key = activeDefinitionLabel.value?.sectionKey
+  if (!key || !task.value?.guideVersionId) return null
+  return `/guide?version=${task.value.guideVersionId}#guide-${key}`
+})
+
+const builderPreviewText = computed(() => {
+  if (builderMembers.value.length === 0) return ''
+  const sep = orderedKind.value ? ' → ' : ' ⊕ '
+  if (orderedKind.value) {
+    const first = builderMembers.value[0] ? memberExpression(builderMembers.value[0]) : '待选槽位 1'
+    const second = builderMembers.value[1] ? memberExpression(builderMembers.value[1]) : '待选槽位 2'
+    return `${builderKind.value}：${first}${sep}${second}`
+  }
+  return `${builderKind.value}：${builderMembers.value.map(memberExpression).join(sep)}`
+})
+
+const builderRemainingHint = computed(() => {
+  if (builderMembers.value.length === 0) return ''
+  if (orderedKind.value) {
+    if (builderMembers.value.length < 2) return `未完成关系：还需选择第 ${builderMembers.value.length + 1} 个参数后才能添加`
+    if (builderMembers.value.length > 2) return '有向关系仅接受 2 个参数，请先移除多余参数'
+    return relationBlock.value || '参数已齐备，可点击下方按钮添加关系'
+  }
+  if (relationBlock.value) return '未完成关系：' + relationBlock.value
+  return '已满足最少成员数，可直接添加或继续追加成员'
+})
+
+function jumpToNextUnlabeled() {
+  if (!segments.value.length) return
+  const start = Math.max(0, selectedSegmentIndex.value + 1)
+  for (let offset = 0; offset < segments.value.length; offset++) {
+    const seg = segments.value[(start + offset) % segments.value.length]
+    const labeled = Boolean(elements.value.find((e) => e.segmentId === seg.segmentId)?.labelCode)
+    if (!labeled) {
+      focusSegment(seg.segmentId)
+      return
+    }
+  }
+}
+
+async function focusSegment(segmentId: string) {
+  selectSegment(segmentId)
+  if (stage.value === 'relation') {
+    lookupCollapsed.value = false
+    mobilePane.value = 'left'
+    if (!filteredSegments.value.some(segment => segment.segmentId === segmentId)) onlyUnlabeled.value = false
+  }
+  await nextTick()
+  const el = document.getElementById(`wb-seg-${segmentId}`)
+  el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+}
+
+function relationSegmentIds(relation: { args: { segmentId?: string | null; relationId?: string | null }[] }): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const visit = (args: { segmentId?: string | null; relationId?: string | null }[], depth = 0) => {
+    if (depth > 20) return
+    for (const arg of args) {
+      if (arg.segmentId && !seen.has(arg.segmentId)) {
+        seen.add(arg.segmentId)
+        out.push(arg.segmentId)
+      } else if (arg.relationId) {
+        const child = relations.value.find((r) => r.id === arg.relationId)
+        if (child) visit(child.args, depth + 1)
+      }
+    }
+  }
+  visit(relation.args)
+  return out
+}
 
 const allLabels = computed(() => [...propositionLabels.value, ...nonPropositionLabels.value])
 const labelGroups = computed(() => groupLabelsByGuide(allLabels.value))
@@ -148,6 +250,7 @@ function selectElementLabel(code: string) {
 
 function onTagFocusOut(event: FocusEvent) {
   const next = event.relatedTarget as Node | null
+  if (next instanceof Element && next.closest('.label-definition-panel')) return
   if (!next || !tagContainerRef.value?.contains(next)) {
     previewLabelCode.value = null
   }
@@ -225,14 +328,20 @@ const docTypeLabel = computed(() => {
 })
 
 const saveStatus = computed(() => {
+  if (proposalSaveUncertain.value || draftSaveUncertain.value) return { cls: 'pill-demo', text: '保存结果待确认 · 本地修改已保留' }
   if (proposalSaveError.value || draftSaveError.value) return { cls: 'pill-err', text: '保存失败 · 本地修改已保留' }
   if (stage.value === 'segment') {
+    if (proposalSubmission.uncertain.value) return { cls: 'pill-demo', text: '切割提案提交结果待确认' }
     if (proposalDirty.value) return { cls: 'pill-demo', text: '切割提案有未保存修改' }
-    if (proposal.value?.state === 'SUBMITTED') return { cls: 'pill-ok', text: '切割提案已提交' }
+    if (!proposal.value?.revision) return { cls: 'pill-demo', text: '切割提案尚未保存' }
+    if (proposalSubmission.submitted.value || proposal.value.state === 'SUBMITTED') return { cls: 'pill-ok', text: '切割提案已提交' }
     return { cls: 'pill-off', text: '切割提案已同步' }
   }
+  if (draftSubmission.uncertain.value) return { cls: 'pill-demo', text: '独立结果提交结果待确认' }
+  if (hasPendingRelation.value) return { cls: 'pill-demo', text: draftDirty.value ? '草稿有未保存修改 · 关系尚未添加' : '关系尚未添加' }
   if (draftDirty.value) return { cls: 'pill-demo', text: '标注草稿有未保存修改' }
-  if (draft.value?.submitted) return { cls: 'pill-ok', text: '已提交独立结果（草稿已同步）' }
+  if (!draft.value?.revision) return { cls: 'pill-demo', text: '标注草稿尚未保存' }
+  if (draftSubmission.submitted.value) return { cls: 'pill-ok', text: '本修订已提交独立结果' }
   return { cls: 'pill-off', text: '标注草稿已同步' }
 })
 
@@ -269,7 +378,8 @@ function relationSymbol(kind: string): string {
 async function copyLocalBackup(kind: 'proposal' | 'draft') {
   const payload = kind === 'proposal'
     ? { spans: spans.value }
-    : { elements: elements.value, relationNodes: relations.value, roots: roots.value }
+    : { ...draftPayload(),
+        ...(hasPendingRelation.value ? { pendingRelation: { kind: builderKind.value, members: builderMembers.value } } : {}) }
   try {
     await navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
     toastOk('已复制本地备份')
@@ -324,6 +434,20 @@ onMounted(loadAll)
             <strong>{{ task.name }}</strong>
             <p>{{ task.kind === 'DEMO' ? 'DEMO 示范任务' : '正式任务' }} · {{ docTypeLabel }} · {{ roleLabel(task.myRole) }}</p>
             <p><template v-if="proposal">切割修订 {{ proposal.revision }}</template><template v-if="draft"> · 草稿修订 {{ draft.revision }}</template></p>
+            <div class="mt-sm">
+              <TaskWorkflowProgress
+                :task="task"
+                compact
+                :show-summary="true"
+                :hide-action-link="true"
+                :extra="{
+                  staleSegmentation: draft?.staleSegmentation,
+                  proposalState: proposal?.state,
+                  hasProposalFeedback: Boolean(proposal?.feedback),
+                  draftSubmitted: draft?.submitted
+                }"
+              />
+            </div>
           </div>
         </details>
         <span class="pill wb-save-status" :class="saveStatus.cls" role="status">{{ saveStatus.text }}</span>
@@ -340,22 +464,35 @@ onMounted(loadAll)
         <div class="wb-actions" aria-label="当前阶段保存与提交">
         <template v-if="stage === 'segment'">
           <button type="button" class="btn btn-ghost sm" :disabled="!canEditProposal" @click="saveProposal">保存切割</button>
-          <button type="button" class="btn btn-primary sm" :disabled="!canEditProposal" @click="submitProposal">提交切割提案</button>
+          <button type="button" class="btn btn-primary sm" :disabled="!canSubmitProposal" :title="proposalSubmissionBlock" @click="submitProposal">提交切割提案</button>
           <button v-if="proposal?.feedback && proposal.state === 'SUBMITTED'" type="button"
-            class="btn btn-primary sm" :disabled="busy" @click="reviseProposal">创建修订草稿</button>
+            class="btn btn-primary sm" :disabled="!canReviseProposal" @click="reviseProposal">创建修订草稿</button>
           <p v-if="proposal?.feedback" class="alert alert-warn">切割退修意见｜{{ proposal.feedback.note }}</p>
         </template>
         <template v-else>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveDraft">保存草稿</button>
-          <button type="button" class="btn btn-primary sm" :disabled="busy || !canEdit" @click="submitAnnotation">提交独立结果</button>
+          <button type="button" class="btn btn-primary sm" :disabled="!canSubmitAnnotation" :title="draftSubmissionBlock" @click="submitAnnotation">提交独立结果</button>
         </template>
         </div>
       </div>
     </section>
 
+    <template v-for="item in submissions" :key="item.name">
+      <div v-if="item.refreshError" class="alert alert-warn" role="alert">
+        {{ item.name }}已提交，刷新失败。{{ item.refreshError }}
+        <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="item.retryRefresh">重新加载{{ item.name }}</button>
+      </div>
+      <p v-else-if="item.uncertain" class="alert alert-warn" role="alert">
+        {{ item.name }}提交结果待确认，请使用原提交按钮重试，系统会复用同一操作键。
+      </p>
+    </template>
+    <p v-if="revisionUncertain" class="alert alert-warn" role="alert">修订草稿创建结果待确认，请再次点击“创建修订草稿”核对结果。</p>
+    <p v-if="hasPendingRelation || (stage !== 'segment' && draftSubmissionBlock && canEdit && !draftDirty && !draftSaveError)"
+      class="alert alert-warn" role="status">{{ draftSubmissionBlock }}</p>
+
     <!-- 保存失败持续显示，保留当前本地版本与原修订条件，重试不静默刷新。 -->
     <div v-if="proposalSaveError" class="alert alert-error proposal-save-error" role="alert">
-      <p><b>切割保存失败：</b>{{ proposalSaveError }}</p>
+      <p><b>切割{{ proposalSaveUncertain ? '保存结果待确认' : '保存失败' }}：</b>{{ proposalSaveError }}</p>
       <p v-if="proposalSaveConflict">服务端已有更新版本，当前切割提案基于旧版本。本地修改已保留，请先复制备份并核对版本。</p>
       <p v-else>本地切割边界已保留，可以重试保存。</p>
       <div class="row mt-sm">
@@ -364,7 +501,7 @@ onMounted(loadAll)
       </div>
     </div>
     <div v-if="draftSaveError" class="alert alert-error draft-save-error" role="alert">
-      <p><b>草稿保存失败：</b>{{ draftSaveError }}</p>
+      <p><b>草稿{{ draftSaveUncertain ? '保存结果待确认' : '保存失败' }}：</b>{{ draftSaveError }}</p>
       <p v-if="draftSaveConflict">服务端已有更新版本，当前草稿基于旧版本。本地修改已保留，请先复制备份并核对版本。</p>
       <p v-else>本地要素与关系已保留，可以重试保存。</p>
       <div class="row mt-sm">
@@ -378,7 +515,7 @@ onMounted(loadAll)
       <div class="alert-row">
         <div class="alert-content">{{ validityBanner }}</div>
         <div v-if="draft?.staleSegmentation && task.canAnnotate" class="alert-actions">
-          <button type="button" class="btn btn-warn sm" :disabled="busy" @click="restartDraft">基于当前切割建立空白草稿</button>
+          <button type="button" class="btn btn-warn sm" :disabled="busy || !!draftSubmission.refreshError.value" @click="restartDraft">基于当前切割建立空白草稿</button>
         </div>
       </div>
     </div>
@@ -386,7 +523,7 @@ onMounted(loadAll)
       待裁定者确认统一切割后，开放要素、关系与图示阶段。
     </div>
     <div v-if="draft && draft.submitted" class="alert alert-ok">
-      独立结果已提交；可继续修订并再次提交，历史快照保留。
+      已有独立提交记录。可继续修订并再次提交，历史快照保留。
     </div>
 
     <!-- 窄屏面板切换器（仅 < 920px 显示） -->
@@ -433,14 +570,20 @@ onMounted(loadAll)
                 <button
                   type="button"
                   v-for="segment in filteredSegments"
+                  :id="`wb-seg-${segment.segmentId}`"
                   :key="segment.segmentId"
                   class="seg-item"
-                  :class="{ on: segment.segmentId === selectedSegmentId }"
+                  :class="{
+                    on: segment.segmentId === selectedSegmentId,
+                    'seg-unlabeled': !elements.find((e) => e.segmentId === segment.segmentId)?.labelCode,
+                    'seg-has-warning': warningSegmentIds.has(segment.segmentId)
+                  }"
                   @click="selectSegment(segment.segmentId)"
                 >
                   <div class="si-head">
                     <b>P{{ segment.ordinal }}</b>
                     <LabelBadge :code="elements.find((e) => e.segmentId === segment.segmentId)?.labelCode" />
+                    <span v-if="warningSegmentIds.has(segment.segmentId)" class="pill pill-err wb-warn-tag">有提示</span>
                   </div>
                   <p>{{ segment.quote }}</p>
                 </button>
@@ -488,7 +631,8 @@ onMounted(loadAll)
       </section>
 
       <!-- 中栏：四阶段核心编辑区 -->
-      <section class="wb-col wb-mid" :class="{ 'pane-hidden-mobile': stage !== 'graph' && mobilePane !== 'mid' }">
+      <section class="wb-col wb-mid" :class="{ 'pane-hidden-mobile': stage !== 'graph' && mobilePane !== 'mid' }"
+        @mouseleave="previewLabelCode = null">
         <div class="wb-head">
           <button v-if="stage === 'relation' && lookupCollapsed" type="button" class="btn-mini" @click="lookupCollapsed = false">展开命题速查</button>
           <b>
@@ -566,6 +710,7 @@ onMounted(loadAll)
                   <span class="spacer"></span>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex <= 0" @click="stepSegment(-1)">上一片段</button>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex >= segments.length - 1" @click="stepSegment(1)">下一片段</button>
+                  <button v-if="unlabeledSegmentCount > 0" type="button" class="btn-mini" @click="jumpToNextUnlabeled">下一未标（{{ unlabeledSegmentCount }}）</button>
                   <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini btn-mini-danger" @click="clearLabel">清除标注</button>
                 </div>
                 <p class="selected-evidence">{{ selectedSegment.quote }}</p>
@@ -580,7 +725,6 @@ onMounted(loadAll)
                 class="tag-groups-region"
                 role="region"
                 aria-label="15类要素标签选择区"
-                @mouseleave="previewLabelCode = null"
                 @focusout="onTagFocusOut"
               >
                 <div v-for="group in labelGroups" :key="group.key" :data-group-key="group.key" class="tag-group">
@@ -616,12 +760,13 @@ onMounted(loadAll)
                 </div>
               </div>
 
-              <section class="label-definition-panel" aria-live="polite" aria-label="当前标签完整释义">
+              <section class="label-definition-panel" @focusout="onTagFocusOut" aria-live="polite" aria-label="当前标签完整释义">
                 <template v-if="activeDefinitionLabel">
                   <div class="row tight label-def-head">
                     <LabelBadge :code="activeDefinitionLabel.code" />
                     <b>{{ extractLabelName(activeDefinitionLabel) }}</b>
                     <span v-if="activeDefinitionSection" class="note">{{ activeDefinitionSection }}</span>
+                    <router-link v-if="activeDefinitionGuideLink" class="mini-link" :to="activeDefinitionGuideLink">查阅指南章节 ↗</router-link>
                     <span class="spacer"></span>
                     <span v-if="isPreviewingOtherLabel" class="pill pill-demo">正在预览释义 · 回车或点击应用</span>
                     <span v-else class="pill pill-formal">当前已选</span>
@@ -671,6 +816,7 @@ onMounted(loadAll)
                   :key="kind"
                   type="button"
                   class="kind-btn"
+                  :disabled="!canEdit"
                   :aria-pressed="builderKind === kind"
                   :class="[`kind-${kind}`, { on: builderKind === kind }]"
                   @click="builderKind = kind"
@@ -725,11 +871,15 @@ onMounted(loadAll)
                   <button v-if="member" type="button" class="btn-mini btn-mini-danger" :disabled="!canEdit" :aria-label="`移除参数 ${index + 1}`" @click="removeMember(index)">移除</button>
                 </div>
                 <button v-if="orderedKind" type="button" class="btn btn-ghost sm" :disabled="!canEdit || builderMembers.length !== 2" @click="swapMembers">调换参数方向</button>
+                <div v-if="builderPreviewText" class="builder-preview" :class="{ 'is-ready': !relationBlock }" role="status">
+                  <code class="mono">{{ builderPreviewText }}</code>
+                  <span>{{ builderRemainingHint }}</span>
+                </div>
                 <p v-if="!orderedKind && builderMembers.length === 0" class="note">选择至少两个不同成员。组合与同一关系没有方向，可继续增加成员。</p>
               </div>
 
               <div class="row">
-                <button type="button" class="btn btn-primary sm" :disabled="!canEdit || builderMembers.length < memberRequirement || (orderedKind && builderMembers.length !== 2)" @click="addRelation">
+                <button type="button" class="btn btn-primary sm" :disabled="!canEdit || !!relationBlock" :title="relationBlock" @click="addRelation">
                   添加 {{ builderKind }} 关系
                 </button>
                 <span class="note">共 {{ relations.length }} 个关系节点 · 根关系 {{ roots.length }} 个</span>
@@ -761,6 +911,18 @@ onMounted(loadAll)
                   <button type="button" class="btn-mini btn-mini-danger" :disabled="!canEdit" @click.stop="removeRelation(relation.id)">删除</button>
                 </div>
                 <button type="button" class="relation-select" :aria-pressed="highlightRelation === relation.id" @click.stop="highlightRelation = highlightRelation === relation.id ? null : relation.id">{{ relationExpression(relation) }}</button>
+                <div v-if="relationSegmentIds(relation).length" class="row tight rel-seg-jumps">
+                  <button
+                    v-for="segId in relationSegmentIds(relation)"
+                    :key="segId"
+                    type="button"
+                    class="btn-mini rel-seg-btn"
+                    :class="{ on: selectedSegmentId === segId }"
+                    @click.stop="focusSegment(segId)"
+                  >
+                    定位 P{{ segments.find((s) => s.segmentId === segId)?.ordinal ?? '?' }}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -781,7 +943,7 @@ onMounted(loadAll)
                 {{ warning.message }}
               </div>
             </div>
-            <div v-else-if="draftDirty" class="alert alert-info">
+            <div v-else-if="draftDirty || hasPendingRelation" class="alert alert-info">
               当前修改尚未保存，表达式、图示与校验结果仍对应上次保存的草稿。
             </div>
             <div v-else class="alert alert-ok">
@@ -831,7 +993,7 @@ onMounted(loadAll)
             :graph="draft?.graph"
             :highlight="highlightRelation"
             :selected-segment-id="selectedSegmentId"
-            @select-segment="selectSegment"
+            @select-segment="focusSegment"
             @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
           />
 

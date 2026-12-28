@@ -102,6 +102,9 @@ export interface TaskView {
   publishedDemoId?: string | null
   demoPreparedId?: string | null
   demoPreparedRevision?: number | null
+  comparisonRoundState?: 'NONE' | 'FROZEN' | 'BLOCKED' | null
+  myDraftSubmitted?: boolean | null
+  myProposalState?: 'NOT_STARTED' | 'DRAFT' | 'SUBMITTED' | 'RETURNED' | null
   unifiedConfirmed: boolean
   finalExists: boolean
   annotatorCount: number

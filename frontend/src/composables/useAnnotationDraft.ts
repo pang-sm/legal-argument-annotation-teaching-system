@@ -61,6 +61,13 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
     if (builderMembers.value.some(m => m.type === 'relation' && !relations.value.some(r => r.id === m.id))) {
       return '关系已删除，请移除此参数'
     }
+    for (const member of builderMembers.value) {
+      if (member.type !== 'segment') continue
+      const code = elements.value.find(element => element.segmentId === member.id)?.labelCode
+      if (labels.value.some(label => label.code === code && label.proposition === false)) {
+        return `非论证成分（${code}）不能作为关系参数，请移除该参数或核对要素类型`
+      }
+    }
     if (kind === 'I' && builderMembers.value.some(m => m.type === 'relation')) return '同一关系只接受具有同等语义的命题'
     return ''
   })

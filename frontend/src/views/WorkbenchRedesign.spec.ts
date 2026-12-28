@@ -28,6 +28,30 @@ beforeEach(() => {
 })
 
 describe('工作台阶段工作区', () => {
+  it('非论证成分不能作为关系参数，保留已选参数供修正', async () => {
+    const original = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.includes('/guides/')) return { labels: [{ code: 'SM', proposition: true }, { code: 'IS', proposition: false }] }
+      if (path.endsWith('/drafts/me')) return { ...structuredClone(draft),
+        elements: draft.elements.map(e => e.segmentId === 's3' ? { ...e, labelCode: 'IS' } : e) }
+      return original(path)
+    })
+    const w = await render()
+    try {
+      await button(w, '③ 关系标注').trigger('click')
+      const select = w.get('select[aria-label="添加命题片段参数"]')
+      await select.setValue('s1')
+      await select.setValue('s3')
+      expect(button(w, '添加 S 关系').attributes('disabled')).toBeDefined()
+      expect(w.get('.builder-preview').text()).toContain('IS')
+      await w.get('[aria-label="移除参数 2"]').trigger('click')
+      await select.setValue('s2')
+      expect(button(w, '添加 S 关系').attributes('disabled')).toBeUndefined()
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('仅选参数即保护未完成关系，保存其余草稿和跨阶段查看都不允许遗漏提交', async () => {
     vi.mocked(api.put).mockImplementation(async (_, body, revision) => ({
       ...structuredClone(draft), ...(body as object), revision: Number(revision) + 1
@@ -310,4 +334,43 @@ describe('工作台阶段工作区', () => {
     expect(api.get).toHaveBeenCalledTimes(initialReads)
     expect(w.find('.draft-save-error').exists()).toBe(false)
   })
+})
+
+it('关系定位会恢复被折叠并被筛选隐藏的命题证据，保留构建中的参数', async () => {
+  const w = await render()
+  try {
+    await button(w, '③ 关系标注').trigger('click')
+    await w.get('select[aria-label="添加命题片段参数"]').setValue('s3')
+    await button(w, '仅未标注').trigger('click')
+    await button(w, '收起命题速查').trigger('click')
+    await button(w, '定位 P2').trigger('click')
+    expect(w.get('#wb-seg-s2').classes()).toContain('on')
+    expect(w.get('.builder-preview').text()).toContain('P3')
+    expect(w.get('.builder-preview').classes()).not.toContain('is-ready')
+    expect(button(w, '提交独立结果').attributes('disabled')).toBeDefined()
+  } finally {
+    w.unmount()
+  }
+})
+
+it('从标签预览移到指南链接时仍定位预览章节，不覆盖已选标签', async () => {
+  const labels = [
+    { code: 'SM', proposition: true, sectionKey: 'sm-subtypes', definition },
+    { code: 'SF', proposition: true, sectionKey: 'proposition', definition: '个别事实判断' }
+  ]
+  vi.mocked(api.get).mockImplementation(async path => structuredClone(path.endsWith('/drafts/me') ? draft
+    : path.includes('segmentation-proposals') ? { revision: 1, state: 'DRAFT', spans: [] }
+      : path.includes('/guides/') ? { labels, sections: labels.map(l => ({ sectionKey: l.sectionKey, title: l.definition })) } : task))
+  const w = await render()
+  try {
+    await button(w, '② 要素类型').trigger('click')
+    await w.get('button[data-label-code="SF"]').trigger('mouseenter')
+    const link = w.get('.label-definition-panel .mini-link')
+    await w.get('.tag-groups-region').trigger('mouseleave', { relatedTarget: link.element })
+    expect(link.attributes('to')).toBe('/guide?version=guide#guide-proposition')
+    expect(w.get('button[data-label-code="SM"]').attributes('aria-pressed')).toBe('true')
+    expect(api.put).not.toHaveBeenCalled()
+  } finally {
+    w.unmount()
+  }
 })

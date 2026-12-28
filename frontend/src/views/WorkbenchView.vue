@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
@@ -25,7 +25,7 @@ const stage = ref<Stage>('segment')
 const mobilePane = ref<MobilePane>('mid')
 const lookupCollapsed = ref(false)
 const segmentationGuideLink = computed(() => {
-  const section = ruleSet.value?.sections?.find(section => /^2\.3(?:\s|$)/.test(section.title))
+  const section = ruleSet.value?.sections?.find(section => section.sectionKey === 'granularity' || /^§?2\.3(?:\s|$)/.test(section.title))
   return `/guide?version=${task.value?.guideVersionId ?? ''}${section ? '#guide-' + section.sectionKey : ''}`
 })
 const onlyUnlabeled = ref(false)
@@ -188,8 +188,14 @@ function jumpToNextUnlabeled() {
   }
 }
 
-function focusSegment(segmentId: string) {
+async function focusSegment(segmentId: string) {
   selectSegment(segmentId)
+  if (stage.value === 'relation') {
+    lookupCollapsed.value = false
+    mobilePane.value = 'left'
+    if (!filteredSegments.value.some(segment => segment.segmentId === segmentId)) onlyUnlabeled.value = false
+  }
+  await nextTick()
   const el = document.getElementById(`wb-seg-${segmentId}`)
   el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
 }
@@ -244,6 +250,7 @@ function selectElementLabel(code: string) {
 
 function onTagFocusOut(event: FocusEvent) {
   const next = event.relatedTarget as Node | null
+  if (next instanceof Element && next.closest('.label-definition-panel')) return
   if (!next || !tagContainerRef.value?.contains(next)) {
     previewLabelCode.value = null
   }
@@ -435,6 +442,7 @@ onMounted(loadAll)
                 :hide-action-link="true"
                 :extra="{
                   staleSegmentation: draft?.staleSegmentation,
+                  proposalState: proposal?.state,
                   hasProposalFeedback: Boolean(proposal?.feedback),
                   draftSubmitted: draft?.submitted
                 }"
@@ -623,7 +631,8 @@ onMounted(loadAll)
       </section>
 
       <!-- 中栏：四阶段核心编辑区 -->
-      <section class="wb-col wb-mid" :class="{ 'pane-hidden-mobile': stage !== 'graph' && mobilePane !== 'mid' }">
+      <section class="wb-col wb-mid" :class="{ 'pane-hidden-mobile': stage !== 'graph' && mobilePane !== 'mid' }"
+        @mouseleave="previewLabelCode = null">
         <div class="wb-head">
           <button v-if="stage === 'relation' && lookupCollapsed" type="button" class="btn-mini" @click="lookupCollapsed = false">展开命题速查</button>
           <b>
@@ -716,7 +725,6 @@ onMounted(loadAll)
                 class="tag-groups-region"
                 role="region"
                 aria-label="15类要素标签选择区"
-                @mouseleave="previewLabelCode = null"
                 @focusout="onTagFocusOut"
               >
                 <div v-for="group in labelGroups" :key="group.key" :data-group-key="group.key" class="tag-group">
@@ -752,7 +760,7 @@ onMounted(loadAll)
                 </div>
               </div>
 
-              <section class="label-definition-panel" aria-live="polite" aria-label="当前标签完整释义">
+              <section class="label-definition-panel" @focusout="onTagFocusOut" aria-live="polite" aria-label="当前标签完整释义">
                 <template v-if="activeDefinitionLabel">
                   <div class="row tight label-def-head">
                     <LabelBadge :code="activeDefinitionLabel.code" />

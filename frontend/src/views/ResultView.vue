@@ -56,6 +56,7 @@ const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
 const resultLoading = ref(false)
+let resultRequest = 0
 const resultError = ref('')
 const activeSegmentId = ref<string | null>(null)
 const highlightRelation = ref<string | null>(null)
@@ -70,7 +71,15 @@ const elements = computed<any[]>(() => result.value?.elements ?? [])
 const relationNodes = computed<any[]>(() => result.value?.relationNodes ?? [])
 const expressions = computed<string[]>(() => result.value?.expressions ?? [])
 const graph = computed<GraphView | null>(() => bundle.value?.graph ?? null)
-const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId && result.value?.provenance?.sourceKind === 'FINAL'))
+const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.value === task.value?.currentFinalId
+  && (result.value?.provenance?.sourceKind ?? selectedSnapshot.value?.sourceKind) === 'FINAL'))
+const exportStatus = computed(() => {
+  if (!bundle.value?.valid) return '历史失效 · 禁止导出'
+  if (currentFinal.value) return '当前有效最终成果 · 允许导出'
+  if (selected.value === task.value?.publishedDemoId) return '已发布示范 · 允许导出'
+  return '有效个人提交 · 允许导出'
+})
+const canExportSvg = computed(() => Boolean(bundle.value?.valid && graph.value?.nodes.length))
 const sourceLabel = (kind?: string) => kind === 'DEMO' ? '教学示范' : kind === 'FINAL' ? '最终版' : '个人版'
 
 const metadataLabels: Record<string, string> = {
@@ -141,7 +150,24 @@ async function refreshPage(saved = '') {
   }
 }
 
+// 详情或导出检查晚于任务和归档读取，仅撤下该快照对应的有效状态。
+function markInvalid(snapshotId: string) {
+  const row = snapshots.value.find(snapshot => snapshot.snapshotId === snapshotId)
+  if (row) row.valid = false
+  if (selected.value === snapshotId && bundle.value) bundle.value.valid = false
+  if (task.value?.currentFinalId === snapshotId) {
+    task.value.currentFinalId = null
+    task.value.finalExists = false
+  }
+  if (task.value?.publishedDemoId === snapshotId) {
+    task.value.publishedDemoId = null
+    task.value.demoPreparedId = null
+    task.value.finalExists = false
+  }
+}
+
 async function loadResult(snapshotId: string) {
+  const request = ++resultRequest
   bundle.value = null
   resultError.value = ''
   activeSegmentId.value = null
@@ -149,12 +175,16 @@ async function loadResult(snapshotId: string) {
   resultLoading.value = true
   try {
     const data = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
-    if (selected.value === snapshotId) bundle.value = data
+    if (request !== resultRequest) return
+    bundle.value = data
+    if (!data.valid) markInvalid(snapshotId)
+    else if (selectedSnapshot.value) selectedSnapshot.value.valid = true
   } catch (e) {
-    if (selected.value === snapshotId) resultError.value = errorMessage(e)
+    if (request !== resultRequest) return
+    resultError.value = errorMessage(e)
     throw e
   } finally {
-    if (selected.value === snapshotId) resultLoading.value = false
+    if (request === resultRequest) resultLoading.value = false
   }
 }
 
@@ -196,6 +226,8 @@ async function refreshExports(page = 1, saved = '') {
 
 async function exportAs(format: 'JSON' | 'SVG') {
   if (!selected.value || !bundle.value?.valid || resultLoading.value || busy.value) return
+  if (format === 'SVG' && !canExportSvg.value) return
+  const snapshotId = selected.value
   busy.value = true
   try {
     if (!pendingExport || pendingExport.snapshotId !== selected.value || pendingExport.format !== format) {
@@ -209,6 +241,7 @@ async function exportAs(format: 'JSON' | 'SVG') {
     await refreshExports(1, `${format} 已生成`)
     if (!exportsError.value) toastOk(`${format} 已生成`)
   } catch (e) {
+    if ((e as { code?: string } | null)?.code === 'STALE_RESULT') markInvalid(snapshotId)
     if (isWriteUncertain(e)) toastWarn('导出结果待确认，请核对导出记录。' + errorMessage(e))
     else toastError(errorMessage(e))
     await refreshExports()
@@ -311,14 +344,14 @@ onMounted(loadAll)
           <h2>成果导出</h2>
           <span class="spacer"></span>
           <span v-if="bundle" :class="bundle.valid ? 'pill pill-ok' : 'pill pill-err'">
-            {{ bundle.valid ? (currentFinal ? '当前有效最终成果 · 允许导出' : '有效个人提交 · 允许导出') : '历史失效 · 禁止导出' }}
+            {{ exportStatus }}
           </span>
         </div>
         <div class="row">
           <button type="button" class="btn btn-primary" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('JSON')">
             导出 JSON
           </button>
-          <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !bundle?.valid" @click="exportAs('SVG')">
+          <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !canExportSvg" @click="exportAs('SVG')">
             导出 SVG
           </button>
           <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>

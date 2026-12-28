@@ -263,4 +263,15 @@ nav button[aria-pressed=true] { border-color: #aa792c; color: #142a40; font-weig
 @media (prefers-reduced-motion: reduce) {
   .scene, .scene::after { animation: none; transition: none; }
 }
+@media (max-width: 820px) {
+  footer { flex-wrap: wrap; gap: 6px 14px; padding: 8px 0 16px; }
+  nav { flex: 0 0 100%; justify-content: space-between; gap: 4px; }
+  nav button { min-width: max-content; gap: 4px; font-size: 14px; }
+  nav i { font-size: 12px; }
+  .controls { gap: 8px; padding: 2px 4px 2px 14px; }
+  .art { opacity: .48; }
+}
+@media (max-width: 370px) {
+  nav i { display: none; }
+}
 </style>

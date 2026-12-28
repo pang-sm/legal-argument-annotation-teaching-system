@@ -331,4 +331,13 @@ button:disabled { cursor: not-allowed; opacity: .65; }
   color: var(--ink-3);
 }
 
+@media (max-width: 720px) {
+  header { gap: 12px; }
+  .brand { gap: 6px; font-size: 14px; line-height: 1.4; letter-spacing: 0; text-wrap: balance; }
+  .brand svg { flex: none; width: 30px; }
+  .mode-switch { white-space: nowrap; padding: 10px 12px; }
+  section { width: min(385px, 100%); margin: auto; padding: 20px 0; }
+  h1, .signup h1 { font-size: clamp(34px, 10vw, 44px); gap: 10px; }
+  .auth-submit { white-space: nowrap; }
+}
 </style>

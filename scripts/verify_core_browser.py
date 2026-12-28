@@ -1,5 +1,6 @@
 """Browser extension for verify-api-flows.py, using its isolated HTTP fixtures."""
 import os
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -317,6 +318,8 @@ def activate_guide(browser, base, actors, task, original_id):
 def capture_viewports(browser, base, actors, state, directory):
     directory.mkdir(parents=True, exist_ok=True)
     targets = {
+        'login': (None, '/login'),
+        'welcome': (None, '/welcome'),
         'admin': ('admin', '/admin/users'),
         'creator': ('creator', '/documents'),
         'annotator': ('annotator_a', '/tasks/' + state['formal']['taskId'] + '/workbench'),
@@ -324,18 +327,30 @@ def capture_viewports(browser, base, actors, state, directory):
         'teacher': ('adjudicator', '/activities/' + state['activityId']),
         'student': ('student_a', '/attempt/' + state['activityId']),
     }
-    for width, height in ((1920, 1080), (1440, 900), (1366, 768), (1024, 768), (390, 844)):
+    for width, height in ((1920, 1080), (1440, 900), (1366, 768), (1280, 800), (1024, 768), (390, 844)):
         for name, (actor, path) in targets.items():
-            page = page_for(browser, base, actors[actor])
+            page = page_for(browser, base, actors[actor]) if actor else browser.new_page(base_url=base)
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.set_viewport_size({'width': width, 'height': height})
             page.goto(path)
             expect(page.locator('h1')).to_be_visible()
-            assert '/login' not in page.url, page.url
+            assert urlsplit(page.url).path == path, page.url
             page.wait_for_load_state('networkidle')
             assert not errors, (name, errors)
             assert page.locator('html').evaluate('(e) => e.scrollWidth <= e.clientWidth + 1'), (name, width)
+            if name in ('login', 'welcome'):
+                nav = page.locator('nav button')
+                expect(nav).to_have_count(4)
+                assert nav.evaluate_all('''buttons => buttons.every((button, index) => {
+                    const rect = button.getBoundingClientRect()
+                    return button.scrollWidth <= button.clientWidth + 1 && rect.top >= 0
+                        && rect.bottom <= innerHeight && rect.height < 65
+                        && (!index || buttons[index - 1].getBoundingClientRect().right <= rect.left)
+                })'''), (name, width)
+                page.locator('h1').evaluate('el => Promise.all(el.getAnimations({subtree:true})'
+                                            '.filter(a => Number.isFinite(a.effect.getTiming().iterations))'
+                                            '.map(a => a.finished))')
             page.screenshot(path=str(directory / f'{name}-{width}x{height}.png'))
             page.context.close()
 

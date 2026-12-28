@@ -233,7 +233,7 @@ function Export-LawargSourceArchive([string]$SourceRoot, [string]$Destination) {
     if (Test-Path -LiteralPath $archivePath) { throw "压缩包已存在：$archivePath" }
     $excludedDirs = @('.git', '.tools', '.m2', '.npm', 'node_modules', 'target', 'dist', 'dist-package', '.vite', '.venv', 'venv',
         '__pycache__', '.pytest_cache', '.idea', '.vscode', 'data', 'uploads', 'logs', '.cache', 'coverage')
-    $rootFiles = @('README.md', 'AGENTS.md', '.gitignore', '.env.example', 'docker-compose.yml')
+    $rootFiles = @('README.md', 'AGENTS.md', '.gitignore', '.gitattributes', '.env.example', 'docker-compose.yml')
     $files = New-Object 'System.Collections.Generic.List[string]'
     function Add-SourceFiles([string]$Directory) {
         foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force) {

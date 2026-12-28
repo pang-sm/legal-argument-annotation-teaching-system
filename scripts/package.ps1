@@ -1,6 +1,21 @@
 ﻿# 构建并验证交付源码包，支持仅打包源码（用于清单回归）。
 param([switch]$SkipTests, [switch]$SourceOnly, [string]$OutputPath)
 . "$PSScriptRoot\common.ps1"
+# 源码包也必须能初始化空库和升级旧库，缺少任一已发布迁移都应在构建前报错。
+foreach ($relative in @('.gitattributes', 'backend/.dockerignore', 'frontend/.dockerignore',
+        'backend/src/main/resources/application-production.yml', 'backend/src/main/resources/seed/guide-v1.2.json',
+        'backend/src/main/resources/seed/synthetic-ordinary.txt', 'backend/src/main/resources/seed/synthetic-guiding.txt')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) {
+        throw "源码交付文件缺失：$relative"
+    }
+}
+$migrations = Get-ChildItem -LiteralPath (Join-Path $BackendDir 'src/main/resources/db/migration') -Filter '*.sql' -File
+foreach ($version in 1..21) {
+    if (@($migrations | Where-Object { $_.Name -clike "V${version}__*.sql" }).Count -ne 1) {
+        throw "Flyway 迁移 V$version 缺失或重复"
+    }
+}
+
 if (-not $SourceOnly) {
     Assert-Java21
     Assert-Node

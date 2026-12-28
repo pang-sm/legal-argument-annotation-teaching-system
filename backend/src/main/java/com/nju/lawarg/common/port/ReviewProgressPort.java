@@ -8,4 +8,6 @@ public interface ReviewProgressPort {
     int pendingReviewCount(UUID taskId);
 
     boolean finalExists(UUID taskId);
+
+    String comparisonRoundState(UUID taskId);
 }

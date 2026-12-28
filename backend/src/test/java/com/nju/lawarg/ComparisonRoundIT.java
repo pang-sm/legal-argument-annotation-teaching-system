@@ -120,6 +120,11 @@ class ComparisonRoundIT extends SupportFlows {
             } else {
                 assertThat(String.valueOf(comparison.get("currentRound")))
                         .contains("EXITED", flow.snapshotA(), flow.snapshotB(), "valid=true");
+                var frozenPage = api().get(adjudicator, "/api/v1/tasks?stage=ADJUDICATION", Map.class).getBody();
+                assertThat(frozenPage).containsEntry("total", 1);
+                var item = (Map<?, ?>) ((List<?>) frozenPage.get("items")).getFirst();
+                assertThat(item.get("id")).isEqualTo(flow.taskId().toString());
+                assertThat(item.get("comparisonRoundState")).isEqualTo("FROZEN");
                 String id = finish(adjudicator, flow);
                 assertThat(id).isNotBlank();
                 withdraw(adjudicator, flow, flow.snapshotB());
@@ -128,6 +133,8 @@ class ComparisonRoundIT extends SupportFlows {
                 var compare = api().post(adjudicator, path + "/comparisons", Map.of(), Map.class);
                 assertThat(compare.getStatusCode().value()).isEqualTo(409);
                 assertThat(compare.getBody().get("code")).isEqualTo("COMPARISON_SOURCE_INVALID");
+                assertThat(api().get(adjudicator, path, Map.class).getBody())
+                        .containsEntry("comparisonRoundState", "BLOCKED").containsEntry("finalExists", false);
             }
         }
     }
@@ -180,6 +187,7 @@ class ComparisonRoundIT extends SupportFlows {
         // decision still explicitly depends on the old final's frozen evidence.
         withdraw(adjudicator, flow, flow.snapshotA());
         assertThat(api().get(adjudicator, oldFile, String.class).getStatusCode().value()).isEqualTo(409);
+        assertThat(api().get(adjudicator, path, Map.class).getBody()).containsEntry("comparisonRoundState", "BLOCKED");
         assertThat(adjudicationDraft(adjudicator, flow.taskId()).get("roundBlocked")).isEqualTo(true);
         assertThat(api().get(adjudicator, path + "/results/" + result.getBody().get("finalSnapshotId"), Map.class)
                 .getBody().get("valid")).isEqualTo(false);
@@ -193,6 +201,20 @@ class ComparisonRoundIT extends SupportFlows {
         assertThat(api().get(adjudicator, path, Map.class).getBody().get("submittedCount")).isEqualTo(2);
         withdraw(adjudicator, flow, flow.snapshotA());
         assertThat(api().get(adjudicator, path, Map.class).getBody().get("submittedCount")).isEqualTo(1);
+        var a = login(flow.world().annotatorALogin());
+        var b = login(flow.world().annotatorBLogin());
+        for (var actor : List.of(adjudicator, a)) {
+            assertThat(api().get(actor, "/api/v1/tasks?stage=ADJUDICATION", Map.class).getBody()).containsEntry("total", 0);
+            assertThat(api().get(actor, "/api/v1/tasks?stage=ANNOTATION", Map.class).getBody()).containsEntry("total", 1);
+        }
+        var page = api().get(b, "/api/v1/tasks?stage=ADJUDICATION", Map.class).getBody();
+        assertThat(page).containsEntry("total", 1);
+        var own = (Map<?, ?>) ((List<?>) page.get("items")).getFirst();
+        assertThat(own.get("myDraftSubmitted")).isEqualTo(true);
+        assertThat(own.get("myProposalState")).isEqualTo("SUBMITTED");
+        assertThat(api().get(a, path, Map.class).getBody()).containsEntry("myDraftSubmitted", false);
+        assertThat(api().get(adjudicator, path, Map.class).getBody()).containsEntry("comparisonRoundState", "NONE")
+                .doesNotContainKeys("myDraftSubmitted", "myProposalState");
         assertThat(api().get(login(flow.world().annotatorALogin()), path + "/drafts/me", Map.class)
                 .getBody().get("submitted")).isEqualTo(false);
     }

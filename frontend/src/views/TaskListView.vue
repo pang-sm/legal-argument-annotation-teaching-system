@@ -5,6 +5,7 @@ import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
+import { canPublishDemo } from '@/utils/taskWorkflow'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
@@ -123,7 +124,8 @@ async function submitDemo(task: TaskView) {
 
 async function reviewDemo(task: TaskView, approve: boolean) {
   if (busy.value) return
-  if (approve && (task.demoPreparedRevision == null || !task.activeSegId)) {
+  if (loading.value || error.value || !task.canAdjudicate || task.kind !== 'DEMO' || task.demoState !== 'IN_REVIEW') return
+  if (approve && !canPublishDemo(task)) {
     toastWarn('请先在裁定工作台核对并确认待审核示范稿。')
     return
   }
@@ -154,6 +156,7 @@ async function reviewDemo(task: TaskView, approve: boolean) {
 }
 
 function primaryLink(task: TaskView): string {
+  if (task.myRole === 'VIEWER' && task.kind === 'DEMO') return '/demo'
   if (task.myRole === 'ADJUDICATOR') return `/tasks/${task.id}/adjudication`
   if (task.myRole === 'ANNOTATOR') return `/tasks/${task.id}/workbench`
   return `/tasks/${task.id}/result`
@@ -227,7 +230,7 @@ onMounted(() => load())
           </div>
         </div>
         <router-link class="btn btn-primary sm" :to="primaryLink(task)">
-          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : '查看成果' }}
+          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : task.myRole === 'VIEWER' && task.kind === 'DEMO' ? '前往示范学习' : '查看成果' }}
         </router-link>
       </div>
 
@@ -236,7 +239,7 @@ onMounted(() => load())
       </div>
 
       <div class="task-entry-meta">
-        <span class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }} · 本人身份：{{ roleLabel(task.myRole) }}</span>
+        <span v-if="task.myRole !== 'VIEWER'" class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }} · 本人身份：{{ roleLabel(task.myRole) }}</span>
 
         <div class="row tight task-secondary-actions">
           <button v-if="task.myRole === 'MANAGER'" type="button" class="btn-mini" :disabled="busy || loading || !!error"
@@ -252,8 +255,9 @@ onMounted(() => load())
           >
             提交审核
           </button>
-          <template v-if="task.kind === 'DEMO' && task.myRole === 'ADJUDICATOR' && task.demoState === 'IN_REVIEW'">
-            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error" @click="reviewDemo(task, true)">审核通过并发布</button>
+          <template v-if="task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'">
+            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
+            <span v-if="!canPublishDemo(task)" class="note">请先在裁定工作台确认待审核示范稿。</span>
             <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
           </template>
           <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
@@ -281,7 +285,7 @@ onMounted(() => load())
         </fieldset>
       </form>
 
-      <details class="task-details">
+      <details v-if="task.myRole !== 'VIEWER'" class="task-details">
         <summary>文书信息与任务成员（{{ task.members.length }} 人）</summary>
         <p class="note mt-sm">{{ task.documentTitle }} · {{ docTypeLabel(task.documentType) }} · 指南 {{ task.guideVersionCode }} · 本人身份：{{ roleLabel(task.myRole) }}</p>
         <p class="note">裁判理由范围 {{ task.scopeStartCp }}–{{ task.scopeEndCp }}（码点）</p>

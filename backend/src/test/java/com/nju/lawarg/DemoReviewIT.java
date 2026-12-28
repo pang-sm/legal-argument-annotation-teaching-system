@@ -64,6 +64,14 @@ class DemoReviewIT extends SupportFlows {
                 ((Number) saved.getBody().get("revision")).longValue(), segVersionId);
         assertThat(submitted.getStatusCode().value()).as(String.valueOf(submitted.getBody())).isEqualTo(200);
         String snapshotId = String.valueOf(submitted.getBody().get("snapshotId"));
+        for (var actor : List.of(creatorSession, reviewerSession, login(annotator))) {
+            var page = api().get(actor, "/api/v1/tasks?kind=DEMO&stage=ADJUDICATION", Map.class).getBody();
+            assertThat(page).containsEntry("total", 1);
+            var item = (Map<?, ?>) ((List<?>) page.get("items")).getFirst();
+            assertThat(item.get("id")).isEqualTo(taskId.toString());
+            assertThat(item.get("submittedCount")).isEqualTo(1);
+            assertThat(item.containsKey("comparisonRoundState")).isFalse();
+        }
 
         for (String segmentId : segments.stream().map(s -> String.valueOf(s.get("segmentId"))).toList()) {
             decide(reviewerSession, taskId, Map.of(
@@ -158,6 +166,8 @@ class DemoReviewIT extends SupportFlows {
         fixtures.user(learner, "STUDENT");
         List<Map<String, Object>> publicSamples = api().get(login(learner), "/api/v1/demo-samples", List.class).getBody();
         assertThat(publicSamples).extracting(m -> m.get("id")).contains(taskId.toString());
+        assertThat(publicSamples).allSatisfy(sample ->
+                assertThat(sample).doesNotContainKeys("myDraftSubmitted", "myProposalState", "comparisonRoundState"));
         var result = api().get(login(learner), "/api/v1/tasks/" + taskId + "/results/" + preparedId, String.class);
         assertThat(result.getStatusCode().value()).isEqualTo(200);
         assertThat(result.getBody()).contains("\"sourceKind\":\"DEMO\"");

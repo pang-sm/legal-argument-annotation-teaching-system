@@ -685,6 +685,23 @@ public class AdjudicationService implements ReviewProgressPort {
     }
 
     @Override
+    public String comparisonRoundState(UUID taskId) {
+        Round round = rounds.current(taskId);
+        if (round == null) return "NONE";
+        if (rounds.members(round.id()).stream().anyMatch(member -> !member.valid())) return "BLOCKED";
+        // 仅在基准版来源失效时重放，以区分当前生效的 KEEP_CURRENT 与已撤销的历史决定。
+        if (round.baseFinalSnapshotId() != null && rounds.hasInvalidFinalDependencies(round.baseFinalSnapshotId())) {
+            try {
+                materializer.materialize(taskId, taskContext.context(taskId), round.id());
+            } catch (ApiException ex) {
+                if ("COMPARISON_BASE_SOURCE_INVALID".equals(ex.code())) return "BLOCKED";
+                throw ex;
+            }
+        }
+        return "FROZEN";
+    }
+
+    @Override
     public boolean finalExists(UUID taskId) {
         return annotations.hasFinalSnapshot(taskId);
     }

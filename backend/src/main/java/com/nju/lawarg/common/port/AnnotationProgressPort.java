@@ -14,4 +14,6 @@ public interface AnnotationProgressPort {
     }
 
     TaskProgress progress(UUID taskId);
+
+    String myProposalState(UUID taskId);
 }

@@ -10,6 +10,7 @@ import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
 import { toastOk } from '@/stores/toast'
 import { demoStateLabel, formatDate, roleLabel, taskKindLabel } from '@/utils/task'
+import { canPublishDemo } from '@/utils/taskWorkflow'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 
 const tasks = ref<TaskView[]>([])
@@ -46,19 +47,26 @@ const todo = computed(() => {
   for (const task of tasks.value.slice(0, 8)) {
     const mine = task.myRole
     const kind = task.kind === 'DEMO' ? 'demo' : 'formal'
+    if (mine === 'ANNOTATOR' && (task.finalExists || (task.unifiedConfirmed
+      ? task.myDraftSubmitted : task.myProposalState === 'SUBMITTED'))) continue
     if (mine === 'ANNOTATOR' && !task.unifiedConfirmed) {
       items.push({ label: `${task.name}：编制并提交个人切割提案`, to: `/tasks/${task.id}/workbench`, tag: '待切割', kind })
     } else if (mine === 'ANNOTATOR' && !task.finalExists) {
       items.push({ label: `${task.name}：完成要素与关系标注并提交`, to: `/tasks/${task.id}/workbench`, tag: '待标注', kind })
-    } else if (mine === 'ADJUDICATOR' && task.kind === 'DEMO' && task.demoState === 'IN_REVIEW') {
+    } else if (mine === 'ADJUDICATOR' && canPublishDemo(task)) {
       items.push({ label: `${task.name}：审核示范稿并发布至 DEMO 学习`, to: '/tasks', tag: '待发布', kind })
     } else if (mine === 'ADJUDICATOR' && !task.unifiedConfirmed) {
       items.push({ label: `${task.name}：核对切割提案并确认统一切割`, to: `/tasks/${task.id}/adjudication`, tag: '待统一', kind })
     } else if (mine === 'ADJUDICATOR' && !task.finalExists) {
-      const waitCount = task.kind === 'FORMAL' && task.submittedCount < Math.max(2, task.annotatorCount)
+      if (task.comparisonRoundState === 'BLOCKED') {
+        items.push({ label: `${task.name}：核对失效来源并重建比较轮`, to: `/tasks/${task.id}/adjudication`, tag: '来源失效', kind })
+        continue
+      }
+      const required = task.kind === 'FORMAL' ? 2 : 1
+      const waitCount = task.comparisonRoundState !== 'FROZEN' && task.submittedCount < required
       items.push({
         label: waitCount
-          ? `${task.name}：等待独立提交（${task.submittedCount}/${task.annotatorCount}），可查看切割与进度`
+          ? `${task.name}：等待独立提交（${task.submittedCount}/${required}），可查看切割与进度`
           : `${task.name}：比较提交、裁定并最终确认`,
         to: `/tasks/${task.id}/adjudication`,
         tag: task.pendingReviews > 0 ? `待复核 ${task.pendingReviews}` : waitCount ? '待提交' : '待裁定',
@@ -77,6 +85,7 @@ const todo = computed(() => {
 })
 
 function taskEntryLink(task: TaskView): string {
+  if (task.kind === 'DEMO' && task.myRole === 'VIEWER') return '/demo'
   if (task.canAnnotate) return `/tasks/${task.id}/workbench`
   if (task.canAdjudicate) return `/tasks/${task.id}/adjudication`
   return `/tasks/${task.id}/result`

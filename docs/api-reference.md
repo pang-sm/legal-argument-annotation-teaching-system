@@ -84,7 +84,7 @@
 | GET | `/documents/{id}` | 文书、修订与元数据 |
 | POST | `/tasks` | 创建任务（FORMAL / DEMO） |
 | GET | `/tasks` | 本人可见任务 |
-| GET | `/tasks/{id}` | 任务视图（成员、阶段、进度） |
+| GET | `/tasks/{id}` | 任务视图（成员、阶段、进度）。正式任务的 `comparisonRoundState` 为 NONE、FROZEN 或 BLOCKED。仅有标注资格的本人可见 `myDraftSubmitted` 和 `myProposalState`（NOT_STARTED、DRAFT、SUBMITTED、RETURNED）。公开示范不提供这三项状态 |
 | PATCH | `/tasks/{id}/members` | 人员调整保留指派历史。须携带 `If-Match` 与 `Idempotency-Key`。 |
 | POST | `/tasks/{id}/demo/submit` | DEMO 提交审核 |
 | POST | `/tasks/{id}/demo/review` | DEMO 审核发布（指定审核人） |

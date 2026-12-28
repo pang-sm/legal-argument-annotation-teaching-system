@@ -74,12 +74,17 @@ function roleDutyText(task: TaskView): string {
   }
 }
 
+export function canPublishDemo(task: TaskView): boolean {
+  return task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'
+    && !!task.activeSegId && !!task.demoPreparedId && task.demoPreparedRevision != null
+}
+
 function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWorkflowSummary {
   const unified = task.unifiedConfirmed
-  const preparedSubmitted = task.submittedCount > 0 || Boolean(extra.draftSubmitted)
-  const demoDraftConfirmed = Boolean(task.demoPreparedId || task.finalExists || task.publishedDemoId)
-  const published = task.demoState === 'PUBLISHED' || Boolean(task.publishedDemoId)
-  const inReview = task.demoState === 'IN_REVIEW'
+  const published = task.demoState === 'PUBLISHED' && !!task.publishedDemoId
+  const demoDraftConfirmed = published || !!task.demoPreparedId
+  const preparedSubmitted = demoDraftConfirmed || task.submittedCount > 0 || Boolean(extra.draftSubmitted)
+  const inReview = task.demoState === 'IN_REVIEW' && demoDraftConfirmed
   const rejected = task.demoState === 'REJECTED'
   const hasPendingReviews = task.pendingReviews > 0
 
@@ -117,20 +122,18 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
     ? 'done'
     : rejected
       ? 'invalidated'
-      : inReview
+      : demoDraftConfirmed
         ? 'current'
-        : demoDraftConfirmed
-          ? 'current'
-          : 'pending'
+        : 'pending'
 
   const steps: WorkflowStep[] = [
-    step('create', '创建与分配', 'done', `${task.annotatorCount} 名准备人员`),
+    step('create', '创建与分配', 'done', task.myRole === 'VIEWER' ? undefined : `${task.annotatorCount} 名准备人员`),
     step('segment', '示范切割统一', segState, unified ? '已确认统一切割' : '等待确认统一切割'),
     step(
       'annotate',
       '示范标注准备',
       annotateState,
-      unified ? `已提交 ${task.submittedCount} / ${Math.max(1, task.annotatorCount)}` : '待统一切割后开放'
+      demoDraftConfirmed ? '示范标注已完成' : unified ? `已提交 ${task.submittedCount} / ${task.annotatorCount}` : '待统一切割后开放'
     ),
     step(
       'adjudicate',
@@ -200,7 +203,8 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
     blockerReason = extra.hasProposalFeedback
       ? '切割提案已收到退修意见，需修订并重新提交。'
       : '尚未确认统一切割，要素、关系与图示阶段暂未开放。'
-    remainingSummary = '提交切割提案并由审核人确认统一切割'
+    remainingSummary = extra.proposalState === 'SUBMITTED' && !extra.hasProposalFeedback
+      ? '本人提案已提交，等待审核人确认统一切割' : '提交切割提案并由审核人确认统一切割'
   } else if (!preparedSubmitted) {
     currentStageLabel = '示范标注准备'
     statusTone = extra.staleSegmentation ? 'warn' : 'active'
@@ -215,10 +219,16 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
   }
 
   let nextAction: TaskNextActionGuide | null = null
-  if (published) {
+  if (published && task.myRole === 'VIEWER') {
+    nextAction = { label: '前往示范学习', to: '/demo', hint: '在示范学习中研读已发布示范' }
+  } else if (published) {
     nextAction = { label: '查看示范成果与导出', to: `/tasks/${task.id}/result`, hint: '已发布示范，可导出 JSON/SVG 或在教学活动建课' }
   } else if (task.canAdjudicate && hasPendingReviews) {
     nextAction = { label: '前往处理专家复核', to: `/tasks/${task.id}/adjudication`, hint: `解除 ${task.pendingReviews} 项待复核阻断` }
+  } else if (!unified && task.canAnnotate && extra.hasProposalFeedback) {
+    nextAction = { label: '修订切割提案', to: `/tasks/${task.id}/workbench`, hint: '按退修意见创建修订草稿' }
+  } else if (!unified && task.canAnnotate && extra.proposalState === 'SUBMITTED') {
+    nextAction = { label: '查看已提交的切割提案', to: `/tasks/${task.id}/workbench`, hint: '等待审核人确认统一切割' }
   } else if (!unified && task.canAnnotate) {
     nextAction = { label: '编制并提交切割提案', to: `/tasks/${task.id}/workbench`, hint: '完成段落切割后交审核人统一确认' }
   } else if (!unified && task.canAdjudicate) {
@@ -229,7 +239,7 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
     nextAction = { label: '前往核验并确认示范稿', to: `/tasks/${task.id}/adjudication`, hint: '复核要素、关系与图示后确认示范稿' }
   } else if (demoDraftConfirmed && !inReview && task.myRole === 'MANAGER') {
     nextAction = { label: '在任务列表提交审核', to: '/tasks', hint: '提交指定审核人审核并发布至 DEMO 学习' }
-  } else if (inReview && task.canAdjudicate) {
+  } else if (canPublishDemo(task)) {
     nextAction = { label: '在任务列表审核并发布', to: '/tasks', hint: '填写审核依据后发布为公开教学示范' }
   } else {
     nextAction = { label: '查看任务成果归档', to: `/tasks/${task.id}/result`, hint: demoStateLabel(task.demoState) || '查看当前已留存快照' }
@@ -248,18 +258,27 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
   }
 }
 
-export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra = {}): TaskWorkflowSummary {
+export function deriveTaskWorkflow(task: TaskView, context: WorkflowContextExtra = {}): TaskWorkflowSummary {
+  const proposalState = context.proposalState ?? task.myProposalState
+  const draftSubmitted = context.draftSubmitted ?? task.myDraftSubmitted ?? undefined
+  const extra = { ...context, proposalState, draftSubmitted,
+    hasProposalFeedback: context.hasProposalFeedback ?? proposalState === 'RETURNED' }
   if (task.kind === 'DEMO') {
     return deriveDemoWorkflow(task, extra)
   }
 
   const unified = task.unifiedConfirmed
-  const annotatorTarget = Math.max(2, task.annotatorCount || 0)
-  const enoughSubmissions = task.submittedCount >= annotatorTarget
+  // 冻结时至少两名合格作者。后续成员变化不改变已冻结的来源。
+  const annotatorTarget = 2
+  const roundBlocked = Boolean(extra.roundBlocked || task.comparisonRoundState === 'BLOCKED')
+  const frozen = !roundBlocked && (extra.hasComparisonRound ?? task.comparisonRoundState === 'FROZEN')
+  const finalized = !roundBlocked && task.finalExists && !!task.currentFinalId
+  const enoughSubmissions = frozen || finalized || task.submittedCount >= annotatorTarget
   const partialSubmissions = task.submittedCount > 0 && !enoughSubmissions
   const hasPendingReviews = task.pendingReviews > 0
-  const finalized = task.finalExists || Boolean(task.currentFinalId)
-  const roundBlocked = Boolean(extra.roundBlocked)
+  const graphConfirmed = frozen && extra.graphConfirmed
+  const graphReady = frozen && !!extra.totalSegments && extra.decidedElementCount === extra.totalSegments
+    && extra.openRelationCount === 0
 
   const segState: WorkflowStepState = unified
     ? 'done'
@@ -271,7 +290,7 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
     ? 'pending'
     : extra.staleSegmentation
       ? 'invalidated'
-      : enoughSubmissions
+      : enoughSubmissions || roundBlocked
         ? 'done'
         : 'current'
 
@@ -279,19 +298,19 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
     ? 'pending'
     : roundBlocked
       ? 'blocked'
-      : finalized
+      : finalized || graphConfirmed || graphReady
         ? 'done'
-        : enoughSubmissions || extra.hasComparisonRound
+        : enoughSubmissions
           ? 'current'
           : 'pending'
 
   const graphState: WorkflowStepState = !unified
     ? 'pending'
-    : finalized || extra.graphConfirmed
+    : finalized || graphConfirmed
       ? 'done'
       : roundBlocked
         ? 'blocked'
-        : compareAdjudicateState === 'current' && extra.openRelationCount === 0
+        : graphReady
           ? 'current'
           : 'pending'
 
@@ -305,7 +324,7 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
     ? 'done'
     : hasPendingReviews || roundBlocked
       ? 'blocked'
-      : extra.graphConfirmed
+      : graphConfirmed
         ? 'current'
         : 'pending'
 
@@ -330,18 +349,20 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
       '冻结轮与差异裁定',
       compareAdjudicateState,
       roundBlocked
-        ? '比较轮来源失效或已更新，需重建'
+        ? '比较轮来源失效，需重建'
         : finalized
           ? '已完成裁定'
-          : enoughSubmissions
-            ? '可冻结比较轮并逐项裁定'
-            : `等待至少 ${annotatorTarget} 份独立提交`
+          : frozen
+            ? '比较轮已冻结，按冻结来源逐项裁定'
+            : enoughSubmissions
+              ? '核对合格作者后冻结比较轮'
+              : `等待至少 ${annotatorTarget} 份独立提交`
     ),
     step(
       'graph',
       '图示复核',
       graphState,
-      finalized || extra.graphConfirmed ? '已确认复核图示' : '裁定后核对图示与表达式'
+      finalized || graphConfirmed ? '已确认复核图示' : '裁定后核对图示与表达式'
     ),
     step(
       'review',
@@ -375,7 +396,7 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
   } else if (roundBlocked) {
     currentStageLabel = '比较轮受阻 · 需重建'
     statusTone = 'blocked'
-    blockerReason = '当前比较轮存在来源失效或轮次更新，无法继续裁定或最终确认；请核对有效提交并创建新比较轮。'
+    blockerReason = '当前比较轮来源失效，无法继续裁定或最终确认。请核对有效提交并创建新比较轮。'
     completedSummary = `已完成统一切割，当前独立提交 ${task.submittedCount} / ${task.annotatorCount}`
     remainingSummary = '选择有效提交创建新比较轮后继续裁定'
   } else if (hasPendingReviews) {
@@ -390,7 +411,9 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
     blockerReason = extra.hasProposalFeedback
       ? '切割提案已退回修订，请依据退修意见修改后重新提交。'
       : '尚未确认统一切割，要素标注、关系标注与差异裁定暂未开放。'
-    remainingSummary = '等待标注员提交切割提案，并由裁定者检验一致率（严格 > 80%）后确认统一切割'
+    remainingSummary = proposalState === 'SUBMITTED' && !extra.hasProposalFeedback
+      ? '本人提案已提交，等待裁定者检验一致率并确认统一切割'
+      : '等待标注员提交切割提案，并由裁定者检验一致率（严格 > 80%）后确认统一切割'
   } else if (extra.staleSegmentation) {
     currentStageLabel = '切割版本更新 · 需重建草稿'
     statusTone = 'warn'
@@ -404,14 +427,19 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
     statusTone = 'active'
     completedSummary = '已确认统一切割'
     remainingSummary = `尚需 ${Math.max(0, annotatorTarget - task.submittedCount)} 位标注员完成要素与关系标注并提交独立结果`
-    if (task.myRole === 'ADJUDICATOR') {
+    if (draftSubmitted) remainingSummary = '本人已有有效提交，等待其他标注员提交'
+    if (task.canAdjudicate) {
       blockerReason = `正式任务需至少 ${annotatorTarget} 份独立提交后方可冻结比较轮（当前 ${task.submittedCount} 份）。`
     }
-  } else if (extra.graphConfirmed) {
+  } else if (graphConfirmed) {
     currentStageLabel = '图示已复核 · 待最终确认'
     statusTone = 'active'
     completedSummary = '统一切割、独立提交、差异裁定与图示复核均已就绪'
     remainingSummary = '核验清单无阻断项后执行最终确认'
+  } else if (frozen) {
+    currentStageLabel = graphReady ? '待图示复核' : '比较轮已冻结 · 差异裁定'
+    completedSummary = '已确认统一切割并冻结比较来源'
+    remainingSummary = graphReady ? '核对图示与表达式后进行最终确认' : '按冻结来源完成要素与关系裁定，再复核图示'
   } else {
     currentStageLabel = '冻结比较轮与差异裁定'
     statusTone = 'active'
@@ -422,16 +450,22 @@ export function deriveTaskWorkflow(task: TaskView, extra: WorkflowContextExtra =
   let nextAction: TaskNextActionGuide | null = null
   if (finalized) {
     nextAction = { label: '查看最终成果与导出', to: `/tasks/${task.id}/result`, hint: '查阅结构化结果、论证图及 JSON/SVG 导出' }
+  } else if (task.canAdjudicate && roundBlocked) {
+    nextAction = { label: '核对来源并重建比较轮', to: `/tasks/${task.id}/adjudication`, hint: '请从有效提交中重新选择比较来源' }
+  } else if (task.canAnnotate && !unified && extra.hasProposalFeedback) {
+    nextAction = { label: '修订切割提案', to: `/tasks/${task.id}/workbench`, hint: '按退修意见创建修订草稿' }
+  } else if (task.canAnnotate && !unified && proposalState === 'SUBMITTED') {
+    nextAction = { label: '查看已提交的切割提案', to: `/tasks/${task.id}/workbench`, hint: '等待裁定者确认统一切割' }
   } else if (task.canAnnotate && !unified) {
     nextAction = { label: '继续个人文本切割', to: `/tasks/${task.id}/workbench`, hint: '按指南 §2.3 完成切割并提交提案' }
   } else if (task.canAdjudicate && !unified) {
     nextAction = { label: '核对切割提案与一致率', to: `/tasks/${task.id}/adjudication`, hint: '登记一致率（> 80%）并确认统一切割' }
-  } else if (task.canAnnotate && !enoughSubmissions) {
+  } else if (task.canAnnotate && (extra.staleSegmentation || draftSubmitted === false || (!enoughSubmissions && !draftSubmitted))) {
     nextAction = { label: '继续独立标注与提交', to: `/tasks/${task.id}/workbench`, hint: '独立完成要素类型、关系标注并提交快照' }
   } else if (task.canAdjudicate && hasPendingReviews) {
     nextAction = { label: '处理专家复核事项', to: `/tasks/${task.id}/adjudication`, hint: `登记 ${task.pendingReviews} 项待复核意见以解除阻断` }
   } else if (task.canAdjudicate && enoughSubmissions) {
-    nextAction = { label: '前往差异比较与人工裁定', to: `/tasks/${task.id}/adjudication`, hint: '冻结比较轮、处理分歧并完成图示复核' }
+    nextAction = { label: '前往差异比较与人工裁定', to: `/tasks/${task.id}/adjudication`, hint: frozen ? '根据冻结来源处理分歧并完成图示复核' : '冻结比较轮、处理分歧并完成图示复核' }
   } else if (task.canAdjudicate) {
     nextAction = { label: '查看裁定工作台进度', to: `/tasks/${task.id}/adjudication`, hint: '查看当前提交进度与切割对比' }
   } else if (task.canAnnotate) {

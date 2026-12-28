@@ -119,3 +119,51 @@ describe('deriveTaskWorkflow', () => {
     expect(published.steps.find((s) => s.key === 'publish')?.state).toBe('done')
   })
 })
+
+describe('按任务来源与本人进度解释流程', () => {
+  it('三人中两人提交即可准备冻结，尚未冻结且要素不全时不显示图示复核已开放', () => {
+    const wf = deriveTaskWorkflow(makeTask({ unifiedConfirmed: true, annotatorCount: 3, submittedCount: 2 }),
+      { hasComparisonRound: false, totalSegments: 3, decidedElementCount: 1, openRelationCount: 0 })
+    expect(wf.steps.find(s => s.key === 'adjudicate')?.state).toBe('current')
+    expect(wf.steps.find(s => s.key === 'graph')?.state).toBe('pending')
+    expect(wf.remainingSummary).not.toContain('尚需')
+  })
+
+  it('已冻结轮不因当下作者离组倒退到待提交，只有来源失效才提示重建', () => {
+    const task = makeTask({ unifiedConfirmed: true, submittedCount: 1, comparisonRoundState: 'FROZEN' })
+    const frozen = deriveTaskWorkflow(task)
+    expect(frozen.steps.find(s => s.key === 'annotate')?.state).toBe('done')
+    expect(frozen.steps.find(s => s.key === 'adjudicate')?.detail).toContain('已冻结')
+    expect(frozen.remainingSummary).not.toContain('尚需')
+    const blocked = deriveTaskWorkflow({ ...task, comparisonRoundState: 'BLOCKED', currentFinalId: 'old', finalExists: true },
+      { graphConfirmed: true })
+    expect(blocked.statusTone).toBe('blocked')
+    expect(blocked.steps.find(s => s.key === 'graph')?.state).toBe('blocked')
+    expect(blocked.steps.find(s => s.key === 'final')?.state).toBe('blocked')
+    expect(blocked.nextAction?.label).toContain('重建')
+  })
+
+  it('本人提交后不再提示再次提交，仍未交的第三人保有独立工作入口', () => {
+    const task = makeTask({ myRole: 'ANNOTATOR', canAnnotate: true, canAdjudicate: false, myProposalState: 'SUBMITTED' })
+    expect(deriveTaskWorkflow(task).nextAction?.label).not.toContain('继续')
+    const returned = deriveTaskWorkflow({ ...task, myProposalState: 'RETURNED' })
+    expect(returned.steps.find(s => s.key === 'segment')?.state).toBe('invalidated')
+    expect(returned.blockerReason).toContain('退回')
+    const done = deriveTaskWorkflow({ ...task, unifiedConfirmed: true, submittedCount: 1, myDraftSubmitted: true })
+    expect(done.nextAction?.label).not.toContain('继续')
+    const pending = deriveTaskWorkflow({ ...task, unifiedConfirmed: true, annotatorCount: 3, submittedCount: 2, myDraftSubmitted: false })
+    expect(pending.nextAction?.label).toContain('继续')
+  })
+
+  it('DEMO 已提审不代表已确认示范稿，公开示范的隐藏计数也不表示未完成', () => {
+    const pending = deriveTaskWorkflow(makeTask({ kind: 'DEMO', demoState: 'IN_REVIEW', unifiedConfirmed: true, submittedCount: 1 }))
+    expect(pending.completedSummary).not.toContain('示范稿已确认')
+    expect(pending.steps.find(s => s.key === 'publish')?.state).not.toBe('current')
+    expect(pending.nextAction?.to).toBe('/tasks/task-1/adjudication')
+    const sample = deriveTaskWorkflow(makeTask({ kind: 'DEMO', demoState: 'PUBLISHED', publishedDemoId: 'pub', unifiedConfirmed: true,
+      finalExists: true, myRole: 'VIEWER', canAdjudicate: false, annotatorCount: 0, submittedCount: 0 }))
+    expect(sample.steps.find(s => s.key === 'annotate')?.state).toBe('done')
+    expect(sample.steps.some(s => s.detail?.includes('0 /'))).toBe(false)
+    expect(sample.nextAction?.to).toBe('/demo')
+  })
+})

@@ -416,6 +416,15 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
     // ------------------------------------------------------------ 进度
 
     @Override
+    public String myProposalState(UUID taskId) {
+        auth.requireTaskAnnotator(taskId);
+        return segmentation.findProposal(taskId, CurrentUserHolder.require().userId())
+                .map(proposal -> "SUBMITTED".equals(proposal.state()) && segmentation.feedback(proposal.id()).isPresent()
+                        ? "RETURNED" : proposal.state())
+                .orElse("NOT_STARTED");
+    }
+
+    @Override
     public TaskProgress progress(UUID taskId) {
         var ctx = taskContext.context(taskId);
         List<UUID> annotators = taskMembers.activeAnnotatorIds(taskId);

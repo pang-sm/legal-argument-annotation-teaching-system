@@ -4,7 +4,7 @@ import type { ValidationIssue } from '@/api/types'
 
 export type AdjudicationTab = 'segment' | 'element' | 'relation' | 'graph' | 'review'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   taskId: string
   taskKind: 'FORMAL' | 'DEMO'
   decidedElementCount: number
@@ -23,7 +23,7 @@ const props = defineProps<{
   currentFinalId?: string | null
   publishedDemoId?: string | null
   demoPreparedId?: string | null
-}>()
+}>(), { allowGraph: true, allowFinal: true })
 
 const emit = defineEmits<{
   (event: 'go-tab', tab: AdjudicationTab): void

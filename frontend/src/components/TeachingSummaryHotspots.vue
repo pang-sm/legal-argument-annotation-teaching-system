@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { SummaryView } from '@/api/types'
-import { teachingQuestionTitle } from '@/utils/teachingPresentation'
+import type { GuideSection, SummaryView } from '@/api/types'
+import { feedbackOutcome, teachingGuideSection, teachingQuestionTitle } from '@/utils/teachingPresentation'
 
 const props = defineProps<{
   summary: SummaryView
   guideVersionId: string
+  sections?: Pick<GuideSection, 'sectionKey' | 'title'>[]
   guideRefLabel: (refKey: string) => string
 }>()
 
@@ -17,6 +18,7 @@ interface HotspotItem {
   omitted: number
   total: number
   guideRef: string
+  hash: string
 }
 
 const stats = computed(() => {
@@ -31,23 +33,26 @@ const stats = computed(() => {
 
   for (const row of allRows) {
     for (const diff of row.differences ?? []) {
-      if (diff.answerStatus === 'UNANSWERABLE' || diff.answerStatus === 'NOT_RECORDED') continue
-      if (diff.correct !== false) continue
-      const isOmitted = diff.answerStatus === 'NOT_ANSWERED' || !diff.actual?.trim() || diff.actual === '（未标注）'
+      const outcome = feedbackOutcome(diff)
+      if (outcome !== 'omitted' && outcome !== 'wrong') continue
       if (diff.dimension === 'ELEMENT_LABEL') elementErrors++
       else relationErrors++
 
-      const mapKey = `${diff.dimension}::${diff.itemKey}`
+      // 同一片段在不同答案版本中可能有不同的标准与指南引用。
+      const version = diff.answerVersion ?? row.answerVersion
+      const mapKey = `${diff.answerKeyId ?? row.answerKeyId ?? version}::${diff.dimension}::${diff.itemKey}`
+      const section = teachingGuideSection(diff.guideRef ?? '', props.sections ?? [])
       const existing = map.get(mapKey) ?? {
         key: mapKey,
-        title: teachingQuestionTitle(diff.dimension, diff.itemKey),
+        title: (version == null ? '' : `答案 v${version} · `) + teachingQuestionTitle(diff.dimension, diff.itemKey),
         dimension: diff.dimension,
         mislabeled: 0,
         omitted: 0,
         total: 0,
-        guideRef: diff.guideRef
+        guideRef: diff.guideRef,
+        hash: section ? `#guide-${section.sectionKey}` : ''
       }
-      if (isOmitted) existing.omitted++
+      if (outcome === 'omitted') existing.omitted++
       else existing.mislabeled++
       existing.total++
       map.set(mapKey, existing)
@@ -73,7 +78,7 @@ const stats = computed(() => {
         <strong>已提交 {{ stats.submittedActive }} 人 · 未提交 {{ stats.pendingActive }} 人</strong>
       </div>
       <div class="tsh-metric">
-        <span class="tsh-label">分项差异分布</span>
+        <span class="tsh-label">分项差异分布{{ summary.formerRows?.length ? '（含已移除成员）' : '' }}</span>
         <strong>要素差异 {{ stats.elementErrors }} 人次 · 关系差异 {{ stats.relationErrors }} 人次</strong>
       </div>
     </div>
@@ -89,7 +94,7 @@ const stats = computed(() => {
           <router-link
             v-if="item.guideRef"
             class="tsh-link"
-            :to="{ path: '/guide', query: { version: guideVersionId } }"
+            :to="{ path: '/guide', query: { version: guideVersionId }, hash: item.hash }"
           >
             {{ guideRefLabel(item.guideRef) }}
           </router-link>

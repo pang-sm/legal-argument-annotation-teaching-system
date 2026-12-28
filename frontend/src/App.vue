@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { hasRole, logout, session } from '@/stores/session'
+import { hasRole, loadSession, logout, session } from '@/stores/session'
 import BrandMark from '@/components/BrandMark.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { toastError } from '@/stores/toast'
@@ -101,6 +101,20 @@ function currentTaskId(): string | null {
   const id = route.params.id
   return typeof id === 'string' ? id : null
 }
+
+// 从其他标签页或窗口返回时同步角色，不重载可能含有未保存内容的工作台。
+function refreshAccess() {
+  if (document.hidden || !showShell.value || loggingOut.value || session.loading) return
+  if (session.user || session.error) void loadSession()
+}
+onMounted(() => {
+  window.addEventListener('focus', refreshAccess)
+  document.addEventListener('visibilitychange', refreshAccess)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshAccess)
+  document.removeEventListener('visibilitychange', refreshAccess)
+})
 
 async function doLogout() {
   if (loggingOut.value || !confirmLogout()) return

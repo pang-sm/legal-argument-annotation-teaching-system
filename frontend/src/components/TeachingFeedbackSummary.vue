@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FeedbackView } from '@/api/types'
+import { feedbackOutcome } from '@/utils/teachingPresentation'
 
 export type FeedbackFilter = 'all' | 'wrong' | 'omitted' | 'element' | 'relation'
 
@@ -12,21 +13,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'update:filter', value: FeedbackFilter): void
 }>()
-
-function isUnscored(item: FeedbackView): boolean {
-  return item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED'
-}
-
-function isOmitted(item: FeedbackView): boolean {
-  if (isUnscored(item)) return false
-  if (item.answerStatus === 'NOT_ANSWERED') return true
-  const raw = (item.actual ?? '').trim()
-  return item.correct === false && (!raw || raw === '（未标注）' || raw === '（未填）')
-}
-
-function isMislabeled(item: FeedbackView): boolean {
-  return !isUnscored(item) && item.correct === false && !isOmitted(item)
-}
 
 const stats = computed(() => {
   let elementTotal = 0
@@ -42,14 +28,15 @@ const stats = computed(() => {
   let unscored = 0
 
   for (const item of props.items) {
-    if (isUnscored(item)) {
+    const outcome = feedbackOutcome(item)
+    if (outcome === 'unscored') {
       unscored++
       continue
     }
     const isElement = item.dimension === 'ELEMENT_LABEL'
-    const omitted = isOmitted(item)
-    const mislabeled = isMislabeled(item)
-    const ok = item.correct === true
+    const omitted = outcome === 'omitted'
+    const mislabeled = outcome === 'wrong'
+    const ok = outcome === 'correct'
 
     if (isElement) {
       elementTotal++
@@ -117,6 +104,7 @@ const stats = computed(() => {
           <template v-if="stats.totalWrong > 0">
             误标 {{ stats.totalMislabeled }} 项 · 漏标 {{ stats.totalOmitted }} 项
           </template>
+          <template v-else-if="stats.unscored === stats.total">无可比较项目</template>
           <template v-else>无错漏项目</template>
         </strong>
         <span class="tfs-sub">

@@ -31,7 +31,7 @@ function expired(error: unknown) {
   return (error as { status?: number } | null)?.status === 401
 }
 
-export async function loadSession(): Promise<Me | null> {
+export async function loadSession(context: 'page' | 'logout' = 'page'): Promise<Me | null> {
   const version = ++sessionVersion
   const expectedUserId = session.user?.userId ?? unverifiedUserId
   session.loading = true
@@ -46,7 +46,9 @@ export async function loadSession(): Promise<Me | null> {
     }
   } catch (error) {
     if (version === sessionVersion) {
-      updateSession(null, expired(error) ? '' : '无法确认当前会话状态，请检查网络后重试')
+      // 编辑页即便收到 401 也要记住原账号，后续重新聚焦不能把编辑交给其他账号。
+      const expiredMessage = expectedUserId && context === 'page' ? '会话已失效，请保留当前编辑并重新登录' : ''
+      updateSession(null, expired(error) ? expiredMessage : '无法确认当前会话状态，请检查网络后重试')
     }
   }
   return session.user
@@ -69,7 +71,7 @@ export async function register(loginName: string, displayName: string, password:
 export async function logout(): Promise<void> {
   // 上一次结果未明时先核验身份和令牌，不能用旧编辑页注销另一账号。
   if (!session.user) {
-    await loadSession()
+    await loadSession('logout')
     if (session.error) throw new Error(session.error)
     if (!session.user) return
   }
@@ -82,7 +84,7 @@ export async function logout(): Promise<void> {
     if (await api.post('/auth/logout') !== undefined) throw new Error('无法确认注销结果')
   } catch (error) {
     if (!expired(error)) {
-      const me = await loadSession()
+      const me = await loadSession('logout')
       if (me || session.error) throw error
     }
   }

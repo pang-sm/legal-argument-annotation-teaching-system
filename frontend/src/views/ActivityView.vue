@@ -520,6 +520,7 @@ onMounted(loadAll)
             :summary="summary"
             :guide-version-id="activity.guideVersionId"
             :guide-ref-label="guideReferenceText"
+            :sections="ruleSet?.sections"
           />
           <div v-for="group in summaryGroups" :key="group.title">
             <div v-if="group.rows.length" class="table-wrap">

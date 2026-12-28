@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reportReadError } from '@/utils/writeFeedback'
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
@@ -10,7 +10,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import TeachingFeedbackSummary, { type FeedbackFilter } from '@/components/TeachingFeedbackSummary.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
+import { feedbackOutcome, teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -62,24 +62,18 @@ function feedbackQuote(item: FeedbackView) {
 }
 const feedbackWithSections = computed(() => feedback.value.map(item => ({
   ...item,
-  section: teachingGuideSection(item.guideRef, ruleSet.value?.sections ?? [])
+  outcome: feedbackOutcome(item),
+  section: teachingGuideSection(item.guideRef ?? '', ruleSet.value?.sections ?? [])
 })))
 
-function isFeedbackOmitted(item: FeedbackView): boolean {
-  if (item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED') return false
-  if (item.answerStatus === 'NOT_ANSWERED') return true
-  const raw = (item.actual ?? '').trim()
-  return item.correct === false && (!raw || raw === '（未标注）' || raw === '（未填）')
-}
-
 const visibleFeedback = computed(() => {
-  const list = feedbackWithSections.value
-  if (feedbackFilter.value === 'all') return list
+  if (feedbackFilter.value === 'all') return feedbackWithSections.value
+  const list = feedbackWithSections.value.filter(item => item.outcome !== 'unscored')
   if (feedbackFilter.value === 'wrong') {
-    return list.filter((item) => item.correct === false && item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED')
+    return list.filter(item => item.outcome === 'wrong' || item.outcome === 'omitted')
   }
   if (feedbackFilter.value === 'omitted') {
-    return list.filter((item) => isFeedbackOmitted(item))
+    return list.filter(item => item.outcome === 'omitted')
   }
   if (feedbackFilter.value === 'element') {
     return list.filter((item) => item.dimension === 'ELEMENT_LABEL')
@@ -87,12 +81,11 @@ const visibleFeedback = computed(() => {
   return list.filter((item) => item.dimension !== 'ELEMENT_LABEL')
 })
 
-function locateSegmentInSnapshot(segmentKey: string) {
+async function locateSegmentInSnapshot(segmentKey: string) {
   highlightedSegmentKey.value = segmentKey
   snapshotDetailsOpen.value = true
-  window.setTimeout(() => {
-    document.getElementById(`attempt-seg-${segmentKey}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
-  }, 50)
+  await nextTick()
+  document.getElementById(`attempt-seg-${segmentKey}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
 }
 const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
 
@@ -126,6 +119,9 @@ async function refreshPage(saved = '') {
 }
 
 function loadPayload(view: AttemptView) {
+  feedbackFilter.value = 'all'
+  highlightedSegmentKey.value = null
+  snapshotDetailsOpen.value = false
   labels.value = {}
   for (const element of view.elements) {
     if (element.segmentKey && element.labelCode) labels.value[element.segmentKey] = element.labelCode
@@ -407,7 +403,7 @@ onMounted(loadAll)
       />
       <div v-if="feedback.length === 0" class="empty">本次答案未配置题目，仅记录提交状态。</div>
       <div v-else-if="visibleFeedback.length === 0" class="empty">当前筛选条件下没有对应题目。</div>
-      <article v-for="(item, index) in visibleFeedback" :key="index" class="feedback-card" :class="{ 'feedback-different': item.correct === false, 'feedback-unscored': item.answerStatus === 'UNANSWERABLE' || item.answerStatus === 'NOT_RECORDED' }">
+      <article v-for="(item, index) in visibleFeedback" :key="index" class="feedback-card" :class="{ 'feedback-different': item.outcome === 'omitted' || item.outcome === 'wrong', 'feedback-unscored': item.outcome === 'unscored' }">
         <div class="feedback-item-head">
           <h3>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</h3>
           <span class="chip" :class="item.correct === true ? 'chip-ok' : item.correct === false ? 'chip-bad' : 'chip-wait'">{{ teachingFeedbackStatus(item) }}</span>
@@ -416,12 +412,12 @@ onMounted(loadAll)
           <b>{{ segment.key }}</b> {{ segment.quote }}
           <button type="button" class="feedback-locate-btn" @click="locateSegmentInSnapshot(segment.key)">定位原文</button>
         </blockquote>
-        <div v-if="item.answerStatus !== 'UNANSWERABLE' && item.answerStatus !== 'NOT_RECORDED'" class="feedback-comparison">
+        <div v-if="item.outcome !== 'unscored'" class="feedback-comparison">
           <div>
             <span class="note">
               我的答案
               <span v-if="item.correct === false" class="feedback-err-kind">
-                （{{ isFeedbackOmitted(item) ? '漏标 / 未作答' : '误标' }}）
+                （{{ item.outcome === 'omitted' ? '漏标 / 未作答' : '误标' }}）
               </span>
             </span>
             <strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong>

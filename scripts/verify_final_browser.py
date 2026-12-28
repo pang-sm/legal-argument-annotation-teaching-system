@@ -192,21 +192,32 @@ def rebuild(judge, author, path, snapshot):
     print('Invalidation and rebuild passed')
 
 
-def teach(teacher, student, demo_id):
+def teach(teacher, student, early, demo_id):
     from verify_core_browser import submit_answers
 
     teacher.goto('/activities')
     teacher.get_by_placeholder('例如：劳务合同说理结构练习').fill('合成验收课堂 ' + uuid4().hex[:8])
     teacher.get_by_label('教学案例（已发布的 DEMO 示范）').select_option(demo_id)
     teacher.locator('.member-row').filter(has_text='陈同学').get_by_role('checkbox').check()
+    teacher.locator('.member-row').filter(has_text='周同学').get_by_role('checkbox').check()
     activity = send(teacher, button(teacher, '创建活动'), '/activities').json()
     teacher.wait_for_url('**/activities/' + activity['id'])
+    unscored = submit_answers(early, activity['id'])
+    expect(unscored).to_contain_text('本次提交无绑定答案版本')
+    student.goto('/attempt/' + activity['id'])
+    student.get_by_label('S1 要素类型').select_option('SF')
+    send(student, button(student, '保存草稿'), '/attempts/me', 'PUT')
+    expect(student.locator('.feedback-expected')).to_have_count(0)
     teacher.get_by_label('S1 标准要素类型').select_option('SF')
     with teacher.expect_response(lambda r: r.request.method == 'POST' and
                                  r.url.endswith(('/answer-keys', '/publish'))) as published:
         button(teacher, '生成并发布新答案版本').click()
     assert published.value.ok
-    report = submit_answers(student, activity['id'])
+    early.reload()
+    expect(unscored).to_contain_text('无可比较项目')
+    expect(unscored.locator('.feedback-expected')).to_have_count(0)
+    send(student, button(student, '确认提交'), '/attempts/submit')
+    report = student.get_by_role('region', name='本次试标反馈')
     expect(report).to_contain_text('本次答案版本 v1')
     expect(report.locator('.feedback-expected')).to_contain_text('SF')
     print('Teaching feedback', activity['id'])
@@ -235,7 +246,8 @@ def run(browser, base, fixture):
     exports(judge, path, snapshot)
     print('Final snapshot', snapshot)
     rebuild(judge, a, path, snapshot)
-    teach(judge, login(browser, base, 'student_a', errors), fixture['demo']['taskId'])
+    teach(judge, login(browser, base, 'student_a', errors), login(browser, base, 'student_b', errors),
+          fixture['demo']['taskId'])
     assert not errors, errors
 
 

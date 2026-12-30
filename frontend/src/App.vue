@@ -6,6 +6,7 @@ import BrandMark from '@/components/BrandMark.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { toastError } from '@/stores/toast'
 import { accountRoleLabel } from '@/utils/presentation'
+import { revalidateEvent } from '@/composables/usePageRevalidation'
 import { useLogoutGuard } from '@/composables/useUnsavedChanges'
 
 const route = useRoute()
@@ -103,15 +104,27 @@ function currentTaskId(): string | null {
 }
 
 // 从其他标签页或窗口返回时同步角色，不重载可能含有未保存内容的工作台。
-function refreshAccess() {
+let timer: number | undefined
+async function refreshAccess() {
   if (document.hidden || !showShell.value || loggingOut.value || session.loading) return
-  if (session.user || session.error) void loadSession()
+  if (!session.user && !session.error) return
+  const page = route.fullPath
+  const user = await loadSession()
+  if (page !== route.fullPath || loggingOut.value || session.loading) return
+  window.dispatchEvent(new CustomEvent(revalidateEvent, { detail: !!user }))
 }
 onMounted(() => {
+  // 仅业务页面在持续可见时低频兜底，隐藏窗口等待恢复可见。
+  timer = window.setInterval(() => {
+    if (/^\/(tasks|attempt|activities)(\/|$)/.test(route.path)) void refreshAccess()
+  }, 60_000)
+  window.addEventListener('online', refreshAccess)
   window.addEventListener('focus', refreshAccess)
   document.addEventListener('visibilitychange', refreshAccess)
 })
 onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  window.removeEventListener('online', refreshAccess)
   window.removeEventListener('focus', refreshAccess)
   document.removeEventListener('visibilitychange', refreshAccess)
 })

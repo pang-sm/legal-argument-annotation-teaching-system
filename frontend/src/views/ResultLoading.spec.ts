@@ -18,6 +18,20 @@ beforeEach(() => {
   })
 })
 describe('成果版本切换', () => {
+  it('跨窗口失效立即撤下导出资格，已选历史正文仍可核对', async () => {
+    const w = mount(ResultView, { global: { stubs: { RouterLink: true } } })
+    try {
+      await flushPromises()
+      vi.mocked(api.get).mockResolvedValueOnce({ id: 'task' })
+        .mockResolvedValueOnce([{ snapshotId: 'first', sourceKind: 'FINAL', valid: false }])
+      window.dispatchEvent(new Event('lawarg:revalidate'))
+      await flushPromises()
+      expect(w.text()).toContain('第一版正文')
+      expect(w.text()).toContain('历史失效')
+      expect(w.findAll('button').find(b => b.text().includes('导出 JSON'))!.attributes('disabled')).toBeDefined()
+    } finally { w.unmount() }
+  })
+
   it('加载另一版失败时不能把上一版正文继续显示为当前选中版本', async () => {
     const wrapper = mount(ResultView, { global: { stubs: { RouterLink: true } } })
     await flushPromises()

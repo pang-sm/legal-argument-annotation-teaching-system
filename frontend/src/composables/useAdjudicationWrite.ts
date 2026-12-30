@@ -14,8 +14,7 @@ interface Write {
 }
 
 /** Reuse an operation key only for the exact request whose response was lost. */
-export function useAdjudicationWrite() {
-  const busy = ref(false)
+export function useAdjudicationWrite(busy = ref(false)) {
   const error = ref('')
   const uncertain = ref(false)
   const pending = new Map<string, string>()

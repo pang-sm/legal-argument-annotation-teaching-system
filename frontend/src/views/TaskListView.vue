@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
-import { onMounted, ref } from 'vue'
+import { usePageRevalidation, versionChanged } from '@/composables/usePageRevalidation'
+import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
@@ -57,12 +58,26 @@ function resetPage() {
   void load(1)
 }
 
-const busy = ref(false)
+const { busy, blocked, writing } = usePageRevalidation(loading, async () => {
+  const edit = memberEdit.value
+  if (!edit) {
+    await load()
+    return
+  }
+  const current = await api.get<TaskView>(`/tasks/${edit.task.id}`)
+  if (current.revision !== edit.task.revision) return '任务成员已更新。' + versionChanged
+})
 type DirectoryAccount = { id: string; displayName: string }
 const memberEdit = ref<{
   task: TaskView; annotators: DirectoryAccount[]; adjudicators: DirectoryAccount[];
   annotatorIds: string[]; adjudicatorId: string
 } | null>(null)
+const membersValid = computed(() => {
+  const edit = memberEdit.value
+  if (!edit?.adjudicatorId) return false
+  const selected = new Set(edit.annotatorIds)
+  return edit.task.kind === 'DEMO' ? selected.size >= 1 : selected.size >= 2 && !selected.has(edit.adjudicatorId)
+})
 let membershipOperation: { fingerprint: string; key: string } | undefined
 
 async function editMembers(task: TaskView) {
@@ -87,7 +102,7 @@ async function editMembers(task: TaskView) {
 async function saveMembers() {
   if (busy.value) return
   const edit = memberEdit.value
-  if (!edit || !edit.adjudicatorId) return
+  if (!edit || !membersValid.value) return
   const payload = { annotatorIds: edit.annotatorIds, adjudicatorId: edit.adjudicatorId }
   const fingerprint = JSON.stringify([edit.task.id, edit.task.revision, payload])
   if (membershipOperation?.fingerprint !== fingerprint) {
@@ -155,6 +170,14 @@ async function reviewDemo(task: TaskView, approve: boolean) {
   }
 }
 
+function cancelEdit() {
+  memberEdit.value = null
+  if (blocked.value) {
+    blocked.value = ''
+    void load()
+  }
+}
+
 function primaryLink(task: TaskView): string {
   if (task.myRole === 'VIEWER' && task.kind === 'DEMO') return '/demo'
   if (task.myRole === 'ADJUDICATOR') return `/tasks/${task.id}/adjudication`
@@ -188,6 +211,7 @@ onMounted(() => load())
       <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load()">刷新</button>
     </template>
   </PageHeader>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
 
   <div class="task-filter-bar">
     <div class="tabs" style="margin: 0" role="group" aria-label="任务性质筛选">
@@ -265,7 +289,7 @@ onMounted(() => load())
       </div>
 
       <form v-if="memberEdit && memberEdit.task.id === task.id" class="mt" @submit.prevent="saveMembers">
-        <fieldset :disabled="busy">
+        <fieldset :disabled="writing">
           <legend>调整任务成员</legend>
           <label class="fld">独立标注员
             <select v-model="memberEdit.annotatorIds" multiple>
@@ -279,8 +303,8 @@ onMounted(() => load())
             </select>
           </label>
           <div class="row mt">
-            <button type="submit" class="btn btn-primary sm">保存成员</button>
-            <button type="button" class="btn sm" @click="memberEdit = null">取消</button>
+            <button type="submit" class="btn btn-primary sm" :disabled="busy || !membersValid">保存成员</button>
+            <button type="button" class="btn sm" @click="cancelEdit">取消</button>
           </div>
         </fieldset>
       </form>

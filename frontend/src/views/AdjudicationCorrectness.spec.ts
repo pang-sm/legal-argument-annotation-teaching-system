@@ -36,6 +36,22 @@ beforeEach(() => {
 })
 
 describe('B-3/B-5 adjudication state', () => {
+  it('其他窗口追加决定后保留理由并禁止按旧版本确认图示', async () => {
+    const w = mount(AdjudicationView, { global: { stubs: { RouterLink: true, GraphCanvas: true } } })
+    try {
+      await flushPromises()
+      await button(w, '图示').trigger('click')
+      await w.get('#adj-reason-input').setValue('此处理由需要保留')
+      vi.mocked(api.get).mockResolvedValueOnce({ ...task, canAdjudicate: true })
+        .mockResolvedValueOnce({ ...draft, revision: 5 })
+      window.dispatchEvent(new Event('lawarg:revalidate'))
+      await flushPromises()
+      expect(w.text()).toContain('裁定记录已更新')
+      expect((w.get('#adj-reason-input').element as HTMLTextAreaElement).value).toBe('此处理由需要保留')
+      expect(button(w, '确认已复核图示').attributes('disabled')).toBeDefined()
+    } finally { w.unmount() }
+  })
+
   it('binds graph confirmation to the revision rendered with the graph', async () => {
     const w = mount(AdjudicationView, { global: { stubs: { RouterLink: true, GraphCanvas: true } } })
     await flushPromises()

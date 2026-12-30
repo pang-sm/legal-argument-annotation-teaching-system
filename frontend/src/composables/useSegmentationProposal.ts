@@ -36,6 +36,10 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     const data = await api.get<ProposalView & { revision: number }>(
       `/tasks/${taskId}/segmentation-proposals/me`
     )
+    installProposal(data)
+  }
+
+  function installProposal(data: ProposalView) {
     proposal.value = data
     if (data.spans.length > 0) {
       spans.value = data.spans.map((span) => ({ startCp: span.startCp, endCp: span.endCp }))
@@ -190,5 +194,5 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   return { submission, submissionBlock, canSubmitProposal, canReviseProposal, saveUncertain, revisionUncertain,
     reviseProposal, saveError, saveConflict, proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
-    loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
+    loadProposal, installProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
 }

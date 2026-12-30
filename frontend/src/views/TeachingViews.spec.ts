@@ -18,6 +18,22 @@ beforeEach(() => {
   vi.mocked(api.post).mockResolvedValue({})
 })
 describe('教学试标与反馈边界', () => {
+  it('课堂关闭后保留未添加的关系参数并阻止保存', async () => {
+    const w = mount(AttemptView, { global: { stubs: { RouterLink: true } } })
+    try {
+      await flushPromises()
+      await w.findAll('.builder .row.tight button')[0].trigger('click')
+      const before = w.get('.builder').text()
+      vi.mocked(api.get).mockResolvedValueOnce({ ...activity, state: 'CLOSED' })
+      window.dispatchEvent(new Event('lawarg:revalidate'))
+      await flushPromises()
+      expect(w.text()).toContain('练习状态已变化')
+      expect(w.get('.builder').text()).toBe(before)
+      expect(w.findAll('button').find(b => b.text() === '保存草稿')!.attributes('disabled')).toBeDefined()
+      expect(api.put).not.toHaveBeenCalled()
+    } finally { w.unmount() }
+  })
+
   it('取消确认提交保留草稿，不生成试标快照', async () => {
     const wrapper = mount(AttemptView, { global: { stubs: { RouterLink: true } } })
     await flushPromises()

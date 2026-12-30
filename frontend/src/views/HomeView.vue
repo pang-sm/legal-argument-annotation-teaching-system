@@ -42,6 +42,20 @@ const pendingApplicationsCount = computed(() =>
   applications.value.filter((app) => app.state === 'PENDING').length
 )
 
+const roleLabelSummary = computed(() =>
+  session.user?.roles.length
+    ? session.user.roles.map(accountRoleLabel).join(' / ')
+    : '未授权普通账号'
+)
+
+const completedTasksCount = computed(() =>
+  tasks.value.filter((t) => Boolean(t.finalExists || t.demoState === 'PUBLISHED')).length
+)
+
+function isTaskCompleted(task: TaskView): boolean {
+  return Boolean(task.finalExists || task.demoState === 'PUBLISHED')
+}
+
 const todo = computed(() => {
   const items: { label: string; to: string; tag: string; kind: 'formal' | 'demo' }[] = []
   for (const task of tasks.value.slice(0, 8)) {
@@ -130,8 +144,17 @@ onMounted(load)
 
 <template>
   <PageHeader :title="`欢迎回来，${session.user?.displayName ?? ''}`">
-    <template v-if="!session.user?.roles.length" #meta>
-      <p class="note">当前为普通账号，可在下方申请学生或标注员角色。</p>
+    <template #meta>
+      <div class="home-identity-bar" role="status">
+        <span>当前身份：<b>{{ roleLabelSummary }}</b></span>
+        <template v-if="!loading && hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')">
+          <span class="home-sep" aria-hidden="true">·</span>
+          <span>待处理 <b :class="{ 'is-accent': todo.length > 0 }">{{ todo.length }}</b> 项</span>
+          <span class="home-sep" aria-hidden="true">·</span>
+          <span>参与任务 <b>{{ tasks.length }}</b> 项（已完成 {{ completedTasksCount }} 项）</span>
+        </template>
+        <span v-else-if="!session.user?.roles.length" class="note">可在下方申请学生或标注员角色</span>
+      </div>
     </template>
     <template v-if="hasRole('CREATOR')" #actions>
       <router-link class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
@@ -173,7 +196,7 @@ onMounted(load)
       <div v-else-if="error && !loaded" class="home-quiet">任务未能加载。</div>
       <p v-else-if="tasks.length === 0" class="home-empty">暂无任务。</p>
       <div v-else class="home-sheet">
-        <div v-for="task in tasks.slice(0, 5)" :key="task.id" class="task-row">
+        <div v-for="task in tasks.slice(0, 5)" :key="task.id" class="task-row" :class="{ 'is-completed': isTaskCompleted(task) }">
           <div class="task-row-top">
             <router-link class="task-title-link" :to="taskEntryLink(task)">{{ task.name }}</router-link>
             <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
@@ -185,7 +208,7 @@ onMounted(load)
             <div class="task-row-workflow">
               <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
             </div>
-            <router-link class="btn-mini" :to="taskEntryLink(task)">进入任务</router-link>
+            <router-link class="btn-mini" :to="taskEntryLink(task)">{{ isTaskCompleted(task) ? '查看任务' : '进入任务' }}</router-link>
           </div>
         </div>
       </div>
@@ -252,10 +275,34 @@ onMounted(load)
 </template>
 
 <style scoped>
+.home-identity-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 14px;
+  color: var(--ink-2);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-identity-bar b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.home-identity-bar b.is-accent {
+  color: var(--accent);
+}
+
+.home-sep {
+  color: var(--line-strong);
+}
+
 .home-stack {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 22px;
 }
 
 .home-section-head {
@@ -330,21 +377,30 @@ onMounted(load)
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 6px 20px;
+  padding: 4px 18px;
+}
+
+.home-sheet .task-row {
+  padding: 13px 0;
+}
+
+.home-sheet .task-row.is-completed {
+  opacity: 0.88;
 }
 
 .task-row-top {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px 10px;
   flex-wrap: wrap;
 }
 
 .task-title-link {
   font-family: var(--font-serif);
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--ink);
+  line-height: 1.4;
 }
 
 .task-title-link:hover {

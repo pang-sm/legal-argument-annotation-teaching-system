@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
@@ -16,12 +16,42 @@ const loading = ref(true)
 const error = ref('')
 const loaded = ref(false)
 const filter = ref<'ALL' | 'FORMAL' | 'DEMO'>('ALL')
-
+const searchKeyword = ref('')
 const stage = ref('')
 const page = ref(1)
 const pageSize = 20
 const total = ref(0)
 let requestNumber = 0
+
+const displayedTasks = computed(() => {
+  const q = searchKeyword.value.trim().toLowerCase()
+  if (!q) return tasks.value
+  return tasks.value.filter(
+    (t) => t.name.toLowerCase().includes(q) || (t.documentTitle ?? '').toLowerCase().includes(q)
+  )
+})
+
+const hasActiveFilter = computed(() => filter.value !== 'ALL' || Boolean(stage.value) || Boolean(searchKeyword.value.trim()))
+
+function clearFilters() {
+  searchKeyword.value = ''
+  const needReload = filter.value !== 'ALL' || Boolean(stage.value)
+  filter.value = 'ALL'
+  stage.value = ''
+  if (needReload) resetPage()
+}
+
+function isActionablePrimary(task: TaskView): boolean {
+  if (task.demoState === 'PUBLISHED' || task.finalExists) return false
+  if (task.myRole === 'VIEWER') return false
+  if (task.myRole === 'ANNOTATOR') {
+    return task.unifiedConfirmed ? !task.myDraftSubmitted : task.myProposalState !== 'SUBMITTED'
+  }
+  if (task.myRole === 'ADJUDICATOR') {
+    return true
+  }
+  return false
+}
 
 async function load(targetPage = page.value, saved = '') {
   const request = ++requestNumber
@@ -201,27 +231,41 @@ onMounted(() => load())
         示范任务
       </button>
     </div>
-    <label class="fld task-stage-filter">
-      <span>任务阶段</span>
-      <select v-model="stage" @change="resetPage">
-        <option value="">全部阶段</option>
-        <option value="SEGMENTATION">文本切割</option>
-        <option value="ANNOTATION">标注</option>
-        <option value="ADJUDICATION">裁定或审核</option>
-        <option value="COMPLETED">已完成</option>
-      </select>
-    </label>
+    <div class="task-filter-controls">
+      <label class="fld task-search-filter">
+        <span class="sr-only">搜索任务或文书名称</span>
+        <input
+          v-model="searchKeyword"
+          type="search"
+          placeholder="搜索任务或文书名称…"
+          aria-label="搜索任务或文书名称"
+        />
+      </label>
+      <label class="fld task-stage-filter">
+        <span>任务阶段</span>
+        <select v-model="stage" @change="resetPage">
+          <option value="">全部阶段</option>
+          <option value="SEGMENTATION">文本切割</option>
+          <option value="ANNOTATION">标注</option>
+          <option value="ADJUDICATION">裁定或审核</option>
+          <option value="COMPLETED">已完成</option>
+        </select>
+      </label>
+    </div>
   </div>
 
   <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load()" />
 
   <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="(!error || loaded) && tasks.length === 0" class="empty">暂无符合条件的任务。</div>
+  <div v-else-if="(!error || loaded) && displayedTasks.length === 0" class="empty">
+    <p>{{ hasActiveFilter ? '当前筛选条件下没有匹配的任务。' : '暂无任务记录。' }}</p>
+    <button v-if="hasActiveFilter" type="button" class="btn btn-ghost sm mt-sm" @click="clearFilters">重置筛选条件</button>
+  </div>
   <div v-else-if="!error || loaded" class="task-ledger">
-    <article v-for="task in tasks" :key="task.id" class="task-entry">
+    <article v-for="task in displayedTasks" :key="task.id" class="task-entry" :class="{ 'is-done': task.finalExists || task.demoState === 'PUBLISHED' }">
       <div class="task-entry-head">
         <div class="task-entry-title">
-          <h2 class="task-name">{{ task.name }}</h2>
+          <h2 class="task-name" :title="task.name">{{ task.name }}</h2>
           <div class="task-tags">
             <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
             <span v-if="task.demoState" class="task-meta-text">{{ demoStateLabel(task.demoState) }}</span>
@@ -229,13 +273,13 @@ onMounted(() => load())
             <span v-if="task.pendingReviews > 0" class="pill pill-err">待专家复核 {{ task.pendingReviews }}</span>
           </div>
         </div>
-        <router-link class="btn btn-primary sm" :to="primaryLink(task)">
+        <router-link class="btn sm task-primary-action" :class="isActionablePrimary(task) ? 'btn-primary' : 'btn-ghost'" :to="primaryLink(task)">
           {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : task.myRole === 'VIEWER' && task.kind === 'DEMO' ? '前往示范学习' : '查看成果' }}
         </router-link>
       </div>
 
       <div class="task-workflow-wrap">
-        <TaskWorkflowProgress :task="task" :show-summary="true" :hide-action-link="true" />
+        <TaskWorkflowProgress :task="task" compact :show-summary="true" :hide-action-link="true" />
       </div>
 
       <div class="task-entry-meta">
@@ -258,6 +302,7 @@ onMounted(() => load())
           <template v-if="task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'">
             <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
             <span v-if="!canPublishDemo(task)" class="note">请先在裁定工作台确认待审核示范稿。</span>
+            <span class="action-sep" aria-hidden="true"></span>
             <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
           </template>
           <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
@@ -321,9 +366,33 @@ onMounted(() => load())
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
+  gap: 10px 14px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+}
+
+.task-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.task-search-filter {
+  margin-bottom: 0;
+}
+
+.task-search-filter input {
+  margin-top: 0;
+  width: 220px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .task-stage-filter {
@@ -337,11 +406,12 @@ onMounted(() => load())
 
 .task-stage-filter select {
   width: auto;
-  min-width: 168px;
+  min-width: 152px;
+  margin-top: 0;
 }
 
 .task-workflow-wrap {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .task-ledger {
@@ -351,8 +421,13 @@ onMounted(() => load())
 }
 
 .task-entry {
-  padding: 20px 24px;
+  padding: 15px 20px;
   border-bottom: 1px solid var(--line);
+  transition: background-color 0.14s ease;
+}
+
+.task-entry.is-done {
+  background: #fcfbf8;
 }
 
 .task-entry:last-child {
@@ -363,14 +438,14 @@ onMounted(() => load())
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px 16px;
   flex-wrap: wrap;
 }
 
 .task-entry-title {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 6px 10px;
   flex-wrap: wrap;
   min-width: 0;
   flex: 1 1 320px;
@@ -379,9 +454,15 @@ onMounted(() => load())
 .task-name {
   margin: 0;
   font-family: var(--font-serif);
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.task-primary-action {
+  flex: none;
 }
 
 .task-tags {
@@ -400,9 +481,9 @@ onMounted(() => load())
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .task-sub-count {
@@ -412,9 +493,23 @@ onMounted(() => load())
 }
 
 .task-details {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+.task-entry form fieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  background: var(--surface-2);
+}
+
+.task-entry form legend {
+  font-weight: 600;
+  font-size: 15px;
+  padding: 0 6px;
+  color: var(--ink);
 }
 
 .task-details summary {
@@ -422,7 +517,7 @@ onMounted(() => load())
   font-size: 14px;
   font-weight: 500;
   color: var(--ink-3);
-  min-height: 28px;
+  min-height: 26px;
 }
 
 .task-details summary:hover {
@@ -431,7 +526,14 @@ onMounted(() => load())
 
 @media (max-width: 640px) {
   .task-entry {
-    padding: 16px;
+    padding: 14px;
+  }
+  .task-filter-controls,
+  .task-search-filter,
+  .task-search-filter input,
+  .task-stage-filter,
+  .task-stage-filter select {
+    width: 100%;
   }
 }
 </style>

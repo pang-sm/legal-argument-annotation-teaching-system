@@ -56,6 +56,25 @@ class AnnotationIT extends SupportFlows {
     }
 
     @Test
+    void malformedElementsCannotSilentlyReplaceExistingAnnotations() {
+        var flow = prepareFlow("bad-element", "SF", "SF");
+        var owner = flow.world().annotatorALogin();
+        var before = getDraft(owner, flow.taskId());
+        var elements = new ArrayList<Map<String, Object>>();
+        elements.add(null);
+        elements.add(Map.of("labelCode", "SF"));
+        for (var element : elements) {
+            var response = saveDraft(owner, flow.taskId(), java.util.Collections.singletonList(element),
+                    List.of(), List.of(), revision(before));
+            assertThat(response.getStatusCode().value()).isEqualTo(422);
+            assertThat(response.getBody()).containsEntry("code", "UNKNOWN_SEGMENT");
+            var after = getDraft(owner, flow.taskId());
+            assertThat(after).containsEntry("revision", before.get("revision"))
+                    .containsEntry("elements", before.get("elements")).containsEntry("roots", before.get("roots"));
+        }
+    }
+
+    @Test
     void submissionRequiresEverySegmentLabelled() {
         World world = worldWithText("incomplete", "甲".repeat(60));
         Map<String, Object> task = createFormalTask(world, "未标完");

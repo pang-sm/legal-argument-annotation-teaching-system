@@ -111,8 +111,8 @@ public class TaskService {
                 throw ApiException.unprocessable(ErrorCodes.ROLE_CONFLICT,
                         "正式任务中裁定者不得兼任被比较的独立标注员");
             }
-        } else if (annotators.isEmpty()) {
-            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_ANNOTATORS, "示范任务至少需要一名准备人");
+        } else {
+            requireDemoPreparer(annotators);
         }
 
         for (UUID annotator : annotators) {
@@ -133,6 +133,12 @@ public class TaskService {
         TaskView response = views.view(taskId);
         receipts.save(key, requestHash, taskId, "TASK", response);
         return response;
+    }
+
+    private static void requireDemoPreparer(Set<UUID> annotators) {
+        if (annotators.isEmpty()) {
+            throw ApiException.unprocessable(ErrorCodes.INSUFFICIENT_ANNOTATORS, "示范任务至少需要一名准备人");
+        }
     }
 
     private record TaskCreation(String name, UUID scopeId, UUID guideVersionId, String kind,
@@ -184,6 +190,8 @@ public class TaskService {
                 throw ApiException.unprocessable(ErrorCodes.ROLE_CONFLICT,
                         "正式任务中裁定者不得兼任被比较的独立标注员");
             }
+        } else {
+            requireDemoPreparer(wanted);
         }
 
         Set<UUID> current = new LinkedHashSet<>(tasks.annotatorIds(taskId));

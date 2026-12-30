@@ -185,10 +185,7 @@ public class AnnotationService implements SnapshotReadPort, AnnotationProgressPo
         List<ArgumentPayload.ElementInput> elements = new ArrayList<>();
         if (request.elements() != null) {
             for (ArgumentPayload.ElementInput e : request.elements()) {
-                if (e == null || e.segmentId() == null) {
-                    continue;
-                }
-                if (!known.contains(e.segmentId())) {
+                if (e == null || e.segmentId() == null || !known.contains(e.segmentId())) {
                     throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "要素引用了不属于当前统一切割的片段");
                 }
                 if (e.labelCode() != null && !e.labelCode().isBlank()) {

@@ -228,10 +228,13 @@ public class AnswerComparator {
                 parts.add("P:" + arg.segmentKey());
             }
         }
-        List<String> effective = "J".equals(node.kind()) || "I".equals(node.kind())
-                ? new ArrayList<>(new TreeSet<>(parts)) : parts;
         visiting.remove(id);
-        return node.kind() + "(" + String.join(",", effective) + ")";
+        var kind = RelationKind.parse(node.kind()).orElse(null);
+        if (kind == null) {
+            return "?";
+        }
+        List<String> effective = kind.ordered() ? parts : new ArrayList<>(new TreeSet<>(parts));
+        return kind.name() + "(" + String.join(",", effective) + ")";
     }
 
     /** 把试标载荷转换为可复用的关系校验输入。 */

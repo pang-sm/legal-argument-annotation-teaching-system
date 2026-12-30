@@ -988,15 +988,24 @@ public class TeachingService {
             keys.add(s.key());
         }
         Map<String, String> labels = new LinkedHashMap<>();
+        Set<String> answeredSegments = new java.util.HashSet<>();
         for (TeachingAttemptPayload.ElementAnswer e : safe(payload.elements())) {
-            if (e.segmentKey() == null || !keys.contains(e.segmentKey())) {
+            if (e == null || e.segmentKey() == null || !keys.contains(e.segmentKey())) {
                 throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "试标引用了不存在的片段键");
+            }
+            if (!answeredSegments.add(e.segmentKey())) {
+                throw ApiException.unprocessable(ErrorCodes.DUPLICATE_ELEMENT, "同一片段只能有一个要素标注");
             }
             if (e.labelCode() != null && !e.labelCode().isBlank()) {
                 if (!guide.hasLabel(e.labelCode())) {
                     throw ApiException.unprocessable(ErrorCodes.UNKNOWN_LABEL, "未知标签: " + e.labelCode());
                 }
                 labels.put(e.segmentKey(), e.labelCode());
+            }
+        }
+        for (var node : safe(payload.relationNodes())) {
+            if (node == null || safe(node.args()).stream().anyMatch(java.util.Objects::isNull)) {
+                throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "试标关系节点或参数不能为空");
             }
         }
         var argumentPayload = comparator.toArgumentPayload(payload);

@@ -707,6 +707,10 @@ onMounted(loadAll)
                 <div class="row tight">
                   <b class="mono" style="color: var(--accent)">P{{ selectedSegment.ordinal }}</b>
                   <LabelBadge :code="selectedLabel?.labelCode" />
+                  <details class="seg-tech-details">
+                    <summary>片段详情</summary>
+                    <p class="note">码点区间 {{ selectedSegment.startCp }}–{{ selectedSegment.endCp }}（共 {{ selectedSegment.endCp - selectedSegment.startCp }} 码点）</p>
+                  </details>
                   <span class="spacer"></span>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex <= 0" @click="stepSegment(-1)">上一片段</button>
                   <button type="button" class="btn-mini" :disabled="selectedSegmentIndex >= segments.length - 1" @click="stepSegment(1)">下一片段</button>
@@ -714,10 +718,6 @@ onMounted(loadAll)
                   <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini btn-mini-danger" @click="clearLabel">清除标注</button>
                 </div>
                 <p class="selected-evidence">{{ selectedSegment.quote }}</p>
-                <details class="seg-tech-details">
-                  <summary>片段详情</summary>
-                  <p class="note">码点区间 {{ selectedSegment.startCp }}–{{ selectedSegment.endCp }}（共 {{ selectedSegment.endCp - selectedSegment.startCp }} 码点）</p>
-                </details>
               </div>
 
               <div
@@ -974,16 +974,16 @@ onMounted(loadAll)
           <span>点击命题定位原文，点击关系高亮子树</span>
         </div>
         <div class="wb-body">
-          <label v-if="roots.length" class="fld">
-            根子树定位
+          <label v-if="roots.length" class="fld wb-root-filter">
+            <span>根子树定位</span>
             <select :value="highlightRelation ?? ''" aria-label="按根子树定位" @change="highlightRelation = ($event.target as HTMLSelectElement).value || null">
               <option value="">完整论证图</option>
               <option v-for="root in relations.filter(relation => roots.includes(relation.id))" :key="root.id" :value="root.id">{{ relationExpression(root) }}</option>
             </select>
           </label>
-          <section v-if="draft?.propositionRoles && Object.keys(draft.propositionRoles).length" class="info-box mb-sm">
-            <b>命题角色（按已保存的支持结构推导）</b>
-            <ul>
+          <section v-if="draft?.propositionRoles && Object.keys(draft.propositionRoles).length" class="info-box wb-prop-roles">
+            <b class="wb-prop-roles-title">命题角色（按已保存的支持结构推导）</b>
+            <ul class="wb-prop-roles-list">
               <li v-for="segment in (draft.segments ?? []).filter(item => draft?.propositionRoles?.[item.segmentId])" :key="segment.segmentId">
                 P{{ segment.ordinal }} · {{ propositionRoleLabels[draft.propositionRoles[segment.segmentId]] }}
               </li>

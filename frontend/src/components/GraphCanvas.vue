@@ -17,7 +17,34 @@ const markerId = `graph-arrow-${useId()}`
 const zoom = ref(1)
 const focused = ref(false)
 const scrollArea = ref<HTMLElement | null>(null)
+const dragging = ref(false)
+let dragStartX = 0
+let dragStartY = 0
+let dragScrollLeft = 0
+let dragScrollTop = 0
 const zoomSteps = [0.75, 1, 1.25, 1.5] as const
+
+function onCanvasPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  if ((event.target as Element | null)?.closest?.('.node')) return
+  const area = scrollArea.value
+  if (!area) return
+  dragging.value = true
+  dragStartX = event.clientX
+  dragStartY = event.clientY
+  dragScrollLeft = area.scrollLeft
+  dragScrollTop = area.scrollTop
+}
+
+function onCanvasPointerMove(event: PointerEvent) {
+  if (!dragging.value || !scrollArea.value) return
+  scrollArea.value.scrollLeft = dragScrollLeft - (event.clientX - dragStartX)
+  scrollArea.value.scrollTop = dragScrollTop - (event.clientY - dragStartY)
+}
+
+function onCanvasPointerUp() {
+  dragging.value = false
+}
 
 const emit = defineEmits<{
   (event: 'select-segment', segmentId: string): void
@@ -197,7 +224,18 @@ function clearHighlight() {
       </div>
     </div>
 
-    <div ref="scrollArea" class="svg-wrap" tabindex="0" aria-label="论证图滚动区域">
+    <div
+      ref="scrollArea"
+      class="svg-wrap"
+      :class="{ 'is-dragging': dragging }"
+      tabindex="0"
+      aria-label="论证图滚动区域"
+      @pointerdown="onCanvasPointerDown"
+      @pointermove="onCanvasPointerMove"
+      @pointerup="onCanvasPointerUp"
+      @pointerleave="onCanvasPointerUp"
+      @pointercancel="onCanvasPointerUp"
+    >
       <svg
         class="arg-svg"
         :viewBox="`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`"
@@ -358,3 +396,14 @@ function clearHighlight() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.svg-wrap {
+  cursor: grab;
+}
+
+.svg-wrap.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+</style>

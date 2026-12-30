@@ -365,6 +365,11 @@ onMounted(loadAll)
     <div v-if="editable" class="attempt-actionbar" role="region" aria-label="试标提交操作">
         <span v-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
+        <span class="note attempt-progress-note">
+          要素 {{ labeledCount }} / {{ activity.segments.length }}
+          <template v-if="activity.segments.length - labeledCount > 0">（尚缺 {{ activity.segments.length - labeledCount }} 段）</template>
+          · 关系 {{ relations.length }} 条
+        </span>
         <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
         <span v-if="relationMembers.length" class="note">有尚未添加的关系，请先添加或取消所选参数。</span>
         <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length > 0" @click="submit">确认提交</button>

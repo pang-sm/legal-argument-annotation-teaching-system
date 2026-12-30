@@ -103,21 +103,24 @@
 }
 
 .teaching-view .kind-row {
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .teaching-view .kind-btn {
-  min-width: 64px;
-  min-height: 56px;
+  min-width: 60px;
+  min-height: 46px;
+  padding: 6px 8px;
 }
 
 .teaching-view .kind-btn em {
   font-size: 14px;
+  line-height: 1.25;
 }
 
 .teaching-view .kind-btn b {
-  font-size: 16px;
+  font-size: 15px;
+  line-height: 1.25;
 }
 
 .teaching-view .relation-direction {
@@ -228,7 +231,7 @@
 .teaching-view .feedback-comparison {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px 24px;
+  gap: 12px 18px;
   padding-top: 10px;
 }
 
@@ -236,11 +239,21 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 0;
-  background: transparent;
-  border: 0;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.teaching-view .feedback-comparison .feedback-expected {
+  border-left: 3px solid var(--ok);
+}
+
+.teaching-view .feedback-different .feedback-comparison > div:first-child {
+  border-left: 3px solid var(--err);
+  background: #fdf8f7;
 }
 
 .teaching-view .feedback-comparison strong {
@@ -394,7 +407,16 @@
 }
 
 .teaching-view .attempt-actionbar > .pill:first-child {
+  margin-right: 0;
+}
+
+.teaching-view .attempt-progress-note {
   margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-view .seg-list {
+  max-height: 310px;
 }
 
 @media (max-width: 900px) {

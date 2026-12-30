@@ -184,7 +184,7 @@ onMounted(load)
       <div class="card-head">
         <h2>{{ pendingView ? '待审批角色申请' : '角色审批历史' }}</h2>
         <span class="spacer"></span>
-        <label>申请状态
+        <label class="fld inline">申请状态
           <select v-model="applicationState" @change="applicationPage = 1; load()">
             <option value="PENDING">待审批</option>
             <option value="APPROVED">已批准</option>
@@ -244,14 +244,14 @@ onMounted(load)
         <span class="spacer"></span>
         <span class="note">共 {{ userTotal }} 个账号</span>
       </div>
-      <form class="row tight mt-sm account-search" @submit.prevent="userPage = 1; load()">
-        <label>账号或姓名 <input v-model="keyword" type="search" /></label>
-        <label>角色
+      <form class="row tight mb account-search" @submit.prevent="userPage = 1; load()">
+        <label class="fld inline">账号或姓名 <input v-model="keyword" type="search" placeholder="输入账号或姓名…" /></label>
+        <label class="fld inline">角色
           <select v-model="roleFilter"><option value="">全部</option>
             <option v-for="role in roles" :key="role" :value="role">{{ accountRoleLabel(role) }}</option>
           </select>
         </label>
-        <label>账号状态
+        <label class="fld inline">账号状态
           <select v-model="statusFilter"><option value="">全部</option><option value="ACTIVE">启用</option><option value="DISABLED">已停用</option></select>
         </label>
         <button class="btn btn-ghost sm" type="submit">查询</button>
@@ -289,6 +289,8 @@ onMounted(load)
               <td>
                 <div class="row tight">
                   <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="configureRoles(user)">配置角色</button>
+                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user; resetPassword = ''">重置口令</button>
+                  <span class="action-sep" aria-hidden="true"></span>
                   <button
                     type="button"
                     class="btn-mini"
@@ -298,7 +300,6 @@ onMounted(load)
                   >
                     {{ user.status === 'ACTIVE' ? '停用' : '启用' }}
                   </button>
-                  <button type="button" class="btn-mini" :disabled="busy || loading || !!error" @click="resetTarget = user; resetPassword = ''">重置口令</button>
                 </div>
                 <div v-if="resetTarget?.id === user.id" class="row tight mt-sm">
                   <input aria-label="新口令" v-model="resetPassword" type="password" class="btn-mini" placeholder="新口令（至少 8 位）" style="width: 150px" />
@@ -325,5 +326,14 @@ onMounted(load)
   padding: 6px 0;
   font-size: 16px;
   color: var(--ink-3);
+}
+
+.account-search {
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.account-search input[type='search'] {
+  width: 200px;
 }
 </style>

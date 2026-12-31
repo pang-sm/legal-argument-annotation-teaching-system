@@ -112,6 +112,15 @@ const ordinalBySegment = computed(() => {
   return map
 })
 
+const activeSegmentObj = computed(() =>
+  activeSegmentId.value ? segments.value.find((s) => s.segmentId === activeSegmentId.value) ?? null : null
+)
+
+function jumpToSegmentRow(segmentId: string) {
+  activeSegmentId.value = segmentId
+  document.getElementById(`result-seg-row-${segmentId}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+}
+
 function exprOf(node: any, depth = 0): string {
   if (!node || depth > 30) return '…'
   const parts = (node.args ?? []).map((arg: any) => {
@@ -423,126 +432,137 @@ onMounted(loadAll)
           @click="choose(result.validity.replacementSnapshotId)">查阅替代版本</button>
       </div>
 
-      <div class="grid-2">
-        <section class="card">
-          <div class="card-head"><h2>结构化结果摘要</h2></div>
-          <dl class="kv">
-            <dt>文书类型</dt><dd>{{ documentTypeLabel(result.document?.documentType) }} · {{ result.document?.title }}</dd>
-            <template v-for="field in caseFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template>
-            <dt v-if="result.documentRevision?.revisionNo">文书修订</dt><dd v-if="result.documentRevision?.revisionNo">第 {{ result.documentRevision.revisionNo }} 版</dd>
-            <dt v-if="result.documentRevision?.redaction">脱敏记录</dt>
-            <dd v-if="result.documentRevision?.redaction">
-              {{ result.documentRevision.redaction.applied ? result.documentRevision.redaction.scope : '未登记脱敏处理' }}
-              <p v-if="result.documentRevision.redaction.applied">{{ result.documentRevision.redaction.note }}</p>
-            </dd>
-            <dt>片段数</dt><dd>{{ segments.length }}</dd>
-            <dt>要素数</dt><dd>{{ elements.length }}</dd>
-            <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
-            <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
-            <dt>来源</dt><dd>{{ sourceLabel(result.provenance?.sourceKind) }} · {{ selectedSnapshot?.ownerName }}</dd>
-          </dl>
-
-          <details class="ref-box technical-details mt">
-            <summary>溯源与哈希校验信息</summary>
-            <p v-if="result.validity?.basisId">失效依据：<code>{{ result.validity.basisId }}</code></p>
-            <p>快照：<code>{{ selected }}</code></p>
-            <p>文书修订：<code>{{ result.documentRevision?.revisionId }}</code></p>
-            <p>范围版本：<code>{{ result.reasonScope?.scopeId }}</code></p>
-            <p>切割版本：<code>{{ result.segmentation?.segVersionId }}</code></p>
-            <p v-for="proposal in result.segmentation?.proposalSources" :key="proposal.proposalId">
-              切割提案 <code>{{ proposal.proposalId }}</code> · 提交人 <code>{{ proposal.ownerId }}</code> · 修订 {{ proposal.revision }}
-            </p>
-            <p>指南版本：<code>{{ result.guide?.versionId }}</code></p>
-            <p v-if="result.provenance?.comparisonRound">
-              比较轮 v{{ result.provenance.comparisonRound.revision }} · {{ result.provenance.comparisonRound.sourceCount }} 份冻结来源
-            </p>
-            <p v-else-if="result.provenance?.sourceKind === 'FINAL' && result.provenance?.taskKind === 'FORMAL'" class="note">
-              本版在比较轮启用前形成，来源以已留存的裁定记录为准。
-            </p>
-            <p v-if="result.provenance?.decisionIds?.length">本版采用的裁定决定：
-              <code v-for="decisionId in result.provenance.decisionIds" :key="decisionId">{{ decisionId }} </code>
-            </p>
-            <p v-if="result.provenance?.finalizedBy">最终确认人：<code>{{ result.provenance.finalizedBy }}</code></p>
-            <p>内容哈希：<code>{{ result.provenance?.contentHash }}</code></p>
-            <p>理由范围：{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</p>
-            <button type="button" class="btn-mini" @click="copyProvenance">复制溯源信息</button>
-          </details>
-          <details v-if="bundle?.valid && result.provenance?.sourceKind === 'PERSONAL' &&
-            result.provenance?.ownerId === session.user?.userId && task?.canAnnotate" class="ref-box technical-details mt">
-            <summary>撤回本人独立提交</summary>
-            <form @submit.prevent="withdrawOwnSnapshot">
-              <label class="fld mt">撤回理由<textarea v-model="withdrawalReason" required rows="2"></textarea></label>
-              <button class="btn btn-ghost sm" type="submit" :disabled="busy || !withdrawalReason.trim()">确认撤回</button>
-            </form>
-          </details>
-          <details v-if="result.provenance?.comparisonRound?.sources" class="ref-box technical-details mt">
-            <summary>比较轮冻结来源（{{ result.provenance.comparisonRound.sourceCount }}）</summary>
-            <p>轮次编号 <code>{{ result.provenance.comparisonRound.id }}</code></p>
-            <div v-for="source in result.provenance.comparisonRound.sources" :key="source.snapshotId" class="mt">
-              <p>快照 <code>{{ source.snapshotId }}</code></p>
-              <p>作者 <code>{{ source.ownerId }}</code> · {{ formatDate(source.submittedAt) }}</p>
-              <p>内容哈希 <code>{{ source.contentHash }}</code></p>
-            </div>
-          </details>
-          <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
-            <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>
-            <p v-if="result.provenance.historyCaptured === false" class="note">本版只留存已绑定决定，可追溯范围以现有记录为准。</p>
-            <ol class="provenance-timeline mt-sm">
-              <li v-for="decision in result.provenance.decisions" :key="decision.id" class="provenance-step">
-                <div class="row tight">
-                  <span class="pill pill-formal">{{ decisionActions[decision.action] ?? decision.action }}</span>
-                  <span v-if="decision.appliedToFinal" class="pill pill-ok">已用于本版</span>
-                  <span class="spacer"></span>
-                  <span class="note">{{ formatDate(decision.createdAt) }}</span>
-                </div>
-                <p class="mt-sm">{{ decision.reason }}</p>
-                <p class="note">决定 <code>{{ decision.id }}</code></p>
-                <p v-if="decision.sourceSnapshotId" class="note">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
-                <p v-if="decision.previousDecisionId" class="note">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
-              </li>
-            </ol>
-          </details>
-          <details v-if="result.provenance && 'reviews' in result.provenance" class="ref-box technical-details mt">
-            <summary>最终确认时的专家复核</summary>
-            <p v-if="result.provenance.reviews == null">历史版本未留存复核绑定。</p>
-            <p v-else-if="!result.provenance.reviews.length">本次确认时没有已登记的复核意见。</p>
-            <div v-for="review in result.provenance.reviews ?? []" :key="review.id" class="mt">
-              <b>{{ review.question }}</b><p>{{ review.opinion }}</p>
-              <p>确认人 {{ review.confirmedPerson }} · {{ formatDate(review.resolvedAt) }}</p>
-              <p>依据 {{ review.evidence }}</p>
-            </div>
-          </details>
-          <h4 class="mt">形式化表达式</h4>
-          <div class="expr-panel">
-            <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
-            <div v-if="expressions.length === 0" class="note">当前无根关系。</div>
+      <section class="card result-graph-showcase">
+        <div class="card-head">
+          <h2>论证图示</h2>
+          <span class="spacer"></span>
+          <span class="note">可拖动画布或缩放；点击命题节点查看完整原文，点击关系节点高亮子树</span>
+        </div>
+        <GraphCanvas
+          :graph="graph"
+          :highlight="highlightRelation"
+          :selected-segment-id="activeSegmentId"
+          @select-segment="(id) => (activeSegmentId = id)"
+          @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
+        />
+        <div class="legend">
+          <span class="legend-item"><span class="legend-dot sym-S">●</span><b>S</b>支持</span>
+          <span class="legend-item"><span class="legend-dot sym-A">○</span><b>A</b>反对</span>
+          <span class="legend-item"><span class="legend-dot sym-J">+</span><b>J</b>组合</span>
+          <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
+          <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
+        </div>
+        <div v-if="activeSegmentObj" class="info-box mt-sm result-selected-seg">
+          <div class="row tight">
+            <b class="mono" style="color: var(--accent)">所选命题 · P{{ activeSegmentObj.ordinal }}</b>
+            <LabelBadge :code="labelBySegment.get(activeSegmentObj.segmentId)" />
+            <span class="spacer"></span>
+            <button type="button" class="btn-mini" @click="jumpToSegmentRow(activeSegmentObj.segmentId)">定位到明细表</button>
           </div>
+          <p class="reading-evidence mt-sm">{{ activeSegmentObj.quote }}</p>
+        </div>
+      </section>
 
-          <div v-if="bundle.warnings.length" class="mt">
-            <div v-for="(warning, index) in bundle.warnings" :key="index" class="alert alert-warn">
-              <b>{{ warning.code }}</b>{{ warning.message }}
-            </div>
-          </div>
-        </section>
+      <section class="card">
+        <div class="card-head"><h2>结构化结果摘要</h2></div>
+        <dl class="kv">
+          <dt>文书类型</dt><dd>{{ documentTypeLabel(result.document?.documentType) }} · {{ result.document?.title }}</dd>
+          <template v-for="field in caseFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template>
+          <dt v-if="result.documentRevision?.revisionNo">文书修订</dt><dd v-if="result.documentRevision?.revisionNo">第 {{ result.documentRevision.revisionNo }} 版</dd>
+          <dt v-if="result.documentRevision?.redaction">脱敏记录</dt>
+          <dd v-if="result.documentRevision?.redaction">
+            {{ result.documentRevision.redaction.applied ? result.documentRevision.redaction.scope : '未登记脱敏处理' }}
+            <p v-if="result.documentRevision.redaction.applied">{{ result.documentRevision.redaction.note }}</p>
+          </dd>
+          <dt>片段数</dt><dd>{{ segments.length }}</dd>
+          <dt>要素数</dt><dd>{{ elements.length }}</dd>
+          <dt>关系节点</dt><dd>{{ relationNodes.length }}</dd>
+          <dt>指南版本</dt><dd>{{ result.guide?.versionCode }}</dd>
+          <dt>来源</dt><dd>{{ sourceLabel(result.provenance?.sourceKind) }} · {{ selectedSnapshot?.ownerName }}</dd>
+        </dl>
 
-        <section class="card">
-          <div class="card-head"><h2>论证图示</h2></div>
-          <GraphCanvas
-            :graph="graph"
-            :highlight="highlightRelation"
-            :selected-segment-id="activeSegmentId"
-            @select-segment="(id) => (activeSegmentId = id)"
-            @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
-          />
-          <div class="legend">
-            <span class="legend-item"><span class="legend-dot sym-S">●</span><b>S</b>支持</span>
-            <span class="legend-item"><span class="legend-dot sym-A">○</span><b>A</b>反对</span>
-            <span class="legend-item"><span class="legend-dot sym-J">+</span><b>J</b>组合</span>
-            <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
-            <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
+        <details class="ref-box technical-details mt">
+          <summary>溯源与哈希校验信息</summary>
+          <p v-if="result.validity?.basisId">失效依据：<code>{{ result.validity.basisId }}</code></p>
+          <p>快照：<code>{{ selected }}</code></p>
+          <p>文书修订：<code>{{ result.documentRevision?.revisionId }}</code></p>
+          <p>范围版本：<code>{{ result.reasonScope?.scopeId }}</code></p>
+          <p>切割版本：<code>{{ result.segmentation?.segVersionId }}</code></p>
+          <p v-for="proposal in result.segmentation?.proposalSources" :key="proposal.proposalId">
+            切割提案 <code>{{ proposal.proposalId }}</code> · 提交人 <code>{{ proposal.ownerId }}</code> · 修订 {{ proposal.revision }}
+          </p>
+          <p>指南版本：<code>{{ result.guide?.versionId }}</code></p>
+          <p v-if="result.provenance?.comparisonRound">
+            比较轮 v{{ result.provenance.comparisonRound.revision }} · {{ result.provenance.comparisonRound.sourceCount }} 份冻结来源
+          </p>
+          <p v-else-if="result.provenance?.sourceKind === 'FINAL' && result.provenance?.taskKind === 'FORMAL'" class="note">
+            本版在比较轮启用前形成，来源以已留存的裁定记录为准。
+          </p>
+          <p v-if="result.provenance?.decisionIds?.length">本版采用的裁定决定：
+            <code v-for="decisionId in result.provenance.decisionIds" :key="decisionId">{{ decisionId }} </code>
+          </p>
+          <p v-if="result.provenance?.finalizedBy">最终确认人：<code>{{ result.provenance.finalizedBy }}</code></p>
+          <p>内容哈希：<code>{{ result.provenance?.contentHash }}</code></p>
+          <p>理由范围：{{ result.reasonScope?.startCp }}–{{ result.reasonScope?.endCp }}（码点）</p>
+          <button type="button" class="btn-mini" @click="copyProvenance">复制溯源信息</button>
+        </details>
+        <details v-if="bundle?.valid && result.provenance?.sourceKind === 'PERSONAL' &&
+          result.provenance?.ownerId === session.user?.userId && task?.canAnnotate" class="ref-box technical-details mt">
+          <summary>撤回本人独立提交</summary>
+          <form @submit.prevent="withdrawOwnSnapshot">
+            <label class="fld mt">撤回理由<textarea v-model="withdrawalReason" required rows="2"></textarea></label>
+            <button class="btn btn-danger sm" type="submit" :disabled="busy || !withdrawalReason.trim()">确认撤回</button>
+          </form>
+        </details>
+        <details v-if="result.provenance?.comparisonRound?.sources" class="ref-box technical-details mt">
+          <summary>比较轮冻结来源（{{ result.provenance.comparisonRound.sourceCount }}）</summary>
+          <p>轮次编号 <code>{{ result.provenance.comparisonRound.id }}</code></p>
+          <div v-for="source in result.provenance.comparisonRound.sources" :key="source.snapshotId" class="mt">
+            <p>快照 <code>{{ source.snapshotId }}</code></p>
+            <p>作者 <code>{{ source.ownerId }}</code> · {{ formatDate(source.submittedAt) }}</p>
+            <p>内容哈希 <code>{{ source.contentHash }}</code></p>
           </div>
-        </section>
-      </div>
+        </details>
+        <details v-if="result.provenance?.decisions" class="ref-box technical-details mt">
+          <summary>人工裁定与独立提交来源（{{ result.provenance.decisions.length }}）</summary>
+          <p v-if="result.provenance.historyCaptured === false" class="note">本版只留存已绑定决定，可追溯范围以现有记录为准。</p>
+          <ol class="provenance-timeline mt-sm">
+            <li v-for="decision in result.provenance.decisions" :key="decision.id" class="provenance-step">
+              <div class="row tight">
+                <span class="pill pill-formal">{{ decisionActions[decision.action] ?? decision.action }}</span>
+                <span v-if="decision.appliedToFinal" class="pill pill-ok">已用于本版</span>
+                <span class="spacer"></span>
+                <span class="note">{{ formatDate(decision.createdAt) }}</span>
+              </div>
+              <p class="mt-sm">{{ decision.reason }}</p>
+              <p class="note">决定 <code>{{ decision.id }}</code></p>
+              <p v-if="decision.sourceSnapshotId" class="note">独立快照 <code>{{ decision.sourceSnapshotId }}</code> · 来源条目 <code>{{ decision.sourceItemId }}</code></p>
+              <p v-if="decision.previousDecisionId" class="note">前序决定 <code>{{ decision.previousDecisionId }}</code></p>
+            </li>
+          </ol>
+        </details>
+        <details v-if="result.provenance && 'reviews' in result.provenance" class="ref-box technical-details mt">
+          <summary>最终确认时的专家复核</summary>
+          <p v-if="result.provenance.reviews == null">历史版本未留存复核绑定。</p>
+          <p v-else-if="!result.provenance.reviews.length">本次确认时没有已登记的复核意见。</p>
+          <div v-for="review in result.provenance.reviews ?? []" :key="review.id" class="mt">
+            <b>{{ review.question }}</b><p>{{ review.opinion }}</p>
+            <p>确认人 {{ review.confirmedPerson }} · {{ formatDate(review.resolvedAt) }}</p>
+            <p>依据 {{ review.evidence }}</p>
+          </div>
+        </details>
+        <h4 class="mt">形式化表达式</h4>
+        <div class="expr-panel">
+          <code v-for="(expression, index) in expressions" :key="index">{{ expression }}</code>
+          <div v-if="expressions.length === 0" class="note">当前无根关系。</div>
+        </div>
+
+        <div v-if="bundle.warnings.length" class="mt">
+          <div v-for="(warning, index) in bundle.warnings" :key="index" class="alert alert-warn">
+            <b>{{ warning.code }}</b>{{ warning.message }}
+          </div>
+        </div>
+      </section>
 
       <section class="card">
         <div class="card-head"><h2>片段与要素明细</h2></div>
@@ -554,6 +574,7 @@ onMounted(loadAll)
             <tbody>
               <tr
                 v-for="segment in segments"
+                :id="`result-seg-row-${segment.segmentId}`"
                 :key="segment.segmentId"
                 :class="{ 'row-diff': activeSegmentId === segment.segmentId }"
                 tabindex="0"
@@ -605,8 +626,11 @@ onMounted(loadAll)
 
 <style scoped>
 .result-workflow-card {
-  padding: 14px 20px;
-  margin-bottom: 18px;
+  padding: 10px 16px;
+  margin-bottom: 14px;
+}
+.result-selected-seg p {
+  margin: 0;
 }
 .provenance-timeline {
   list-style: none;

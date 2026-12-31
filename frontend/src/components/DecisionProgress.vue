@@ -90,10 +90,10 @@ function toggleUndecided() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
+  gap: 8px 14px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  margin-bottom: 14px;
+  padding: 7px 12px;
+  margin-bottom: 10px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);

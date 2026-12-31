@@ -98,7 +98,7 @@ const toneClass = computed(() => {
 .twp {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .twp-track {
@@ -108,15 +108,15 @@ const toneClass = computed(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 4px;
+  gap: 4px 3px;
 }
 
 .twp-step {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.4;
   color: var(--ink-3);
 }
 
@@ -127,7 +127,7 @@ const toneClass = computed(() => {
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 700;
   border: 1px solid var(--line-2);
   background: var(--surface);
@@ -292,7 +292,16 @@ const toneClass = computed(() => {
   min-height: 34px;
 }
 
+.twp-compact {
+  gap: 5px;
+}
+
 .twp-compact .twp-summary {
-  padding: 8px 12px;
+  padding: 6px 12px;
+  gap: 4px;
+}
+
+.twp-compact .twp-summary-main {
+  gap: 4px 12px;
 }
 </style>

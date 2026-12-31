@@ -1337,8 +1337,11 @@ onMounted(loadAll)
                   </div>
                 </td>
                 <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
-                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell">
-                  <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
+                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell" :class="{ 'is-adopted-source': elementDecision(segment.segmentId)?.sourceSnapshotId === source.snapshotId }">
+                  <div class="source-label-row">
+                    <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
+                    <span v-if="elementDecision(segment.segmentId)?.sourceSnapshotId === source.snapshotId" class="adopted-mark">✓ 已采纳</span>
+                  </div>
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
                     @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>
                 </td>
@@ -1347,6 +1350,9 @@ onMounted(loadAll)
                   <div v-if="elementDecision(segment.segmentId)" class="note mt-sm">
                     {{ elementSourceText(segment.segmentId) }}
                   </div>
+                  <p v-if="elementDecision(segment.segmentId)?.reason" class="decision-reason-note" :title="elementDecision(segment.segmentId)?.reason">
+                    理由：{{ elementDecision(segment.segmentId)?.reason }}
+                  </p>
                 </td>
                 <td>
                   <div class="row tight">
@@ -1794,24 +1800,41 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.adjudication-page .wb-toolbar {
+  position: static;
+  padding: 8px 14px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.adjudication-page .wb-toolbar-bottom {
+  padding-top: 6px;
+}
 .adj-context-strip {
+  position: sticky;
+  top: var(--shell-offset, 54px);
+  z-index: 25;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
+  gap: 8px 14px;
   flex-wrap: wrap;
-  padding: 8px 14px;
-  margin-bottom: 10px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-xs);
 }
 .adj-reason-inline {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 1 1 360px;
   min-width: 0;
+}
+.adj-reason-inline input {
+  min-height: 36px;
+  padding: 5px 10px;
 }
 .adj-reason-inline label {
   font-size: 14px;
@@ -1826,7 +1849,7 @@ onMounted(loadAll)
 }
 .adj-technical summary {
   cursor: pointer;
-  padding-block: 4px;
+  padding-block: 2px;
   white-space: nowrap;
 }
 .adj-technical-body {
@@ -1838,8 +1861,8 @@ onMounted(loadAll)
 .adj-technical p { margin: 6px 0; }
 
 .round-strip {
-  margin-bottom: 10px;
-  padding: 9px 14px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1848,24 +1871,24 @@ onMounted(loadAll)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
+  gap: 8px 14px;
   flex-wrap: wrap;
 }
 .round-strip-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .round-strip-title h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
 }
 .round-strip-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .inline-disclosure {
@@ -1874,21 +1897,21 @@ onMounted(loadAll)
 }
 .inline-disclosure > summary {
   cursor: pointer;
-  padding-block: 4px;
+  padding-block: 2px;
   color: var(--accent);
   font-weight: 500;
 }
 .disclosure-body {
   margin-top: 8px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
 }
 
 .source-summary-strip {
-  margin-bottom: 10px;
-  padding: 8px 14px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
@@ -1917,18 +1940,24 @@ onMounted(loadAll)
 .round-source-list li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .round-source-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .round-source-list code, .relation-target-key { overflow-wrap: anywhere; white-space: normal; }
-.element-source-cell { min-width: 136px; }
-.element-source-cell button { display: block; margin-top: 8px; }
+.element-source-cell { min-width: 132px; }
+.element-source-cell.is-adopted-source { background: rgba(29, 102, 71, 0.055); }
+.source-label-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.adopted-mark { font-size: 13.5px; font-weight: 600; color: var(--ok); white-space: nowrap; }
+.decision-reason-note { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-3); line-height: 1.45; max-width: 180px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.element-source-cell button { display: block; margin-top: 6px; }
 .adjudication-page { min-width: 0; font-size: 16px; }
+.adjudication-page :deep(.card) { padding: 16px 18px; margin-bottom: 14px; }
+.adjudication-page :deep(.card-head) { padding-bottom: 8px; margin-bottom: 12px; }
 .adjudication-page :deep(.small), .adjudication-page :deep(.note), .adjudication-page :deep(.snap),
 .adjudication-page :deep(.pill), .adjudication-page :deep(.chip), .adjudication-page :deep(.lbl),
 .adjudication-page :deep(.len), .adjudication-page :deep(.legend) { font-size: 14px; }
 .adjudication-page :deep(button), .adjudication-page :deep(summary) { font-size: 14px; }
-.adjudication-page :deep(input), .adjudication-page :deep(select), .adjudication-page :deep(textarea) { font-size: 16px; min-width: 0; max-width: 100%; }
-.adjudication-page :deep(.btn-mini), .adjudication-page :deep(.relabel-select) { min-height: 36px; padding: 6px 11px; }
+.adjudication-page :deep(input), .adjudication-page :deep(select), .adjudication-page :deep(textarea) { font-size: 15px; min-width: 0; max-width: 100%; }
+.adjudication-page :deep(.btn-mini), .adjudication-page :deep(.relabel-select) { min-height: 34px; padding: 4px 10px; }
 .adjudication-page :deep(.tbl) { font-size: 15px; }
-.adjudication-page :deep(.tbl th) { font-size: 14px; }
-.adjudication-page :deep(.tbl td) { vertical-align: top; }
+.adjudication-page :deep(.tbl th) { font-size: 14px; padding: 7px 10px; }
+.adjudication-page :deep(.tbl td) { vertical-align: top; padding: 9px 10px; }
 .adjudication-page :deep(.card), .adjudication-page :deep(.row), .adjudication-page :deep(.fld) { min-width: 0; }
 .adjudication-page :deep(.card-head) { flex-wrap: wrap; gap: 12px; }
 .adjudication-page :deep(.card-head h2) { font-size: 18px; }
@@ -1937,20 +1966,20 @@ onMounted(loadAll)
 .adjudication-page :deep(button:focus-visible), .adjudication-page :deep(select:focus-visible),
 .adjudication-page :deep(summary:focus-visible), .adjudication-page :deep(a:focus-visible) { outline: none; box-shadow: var(--focus-ring); }
 .wb-title-line { flex-wrap: wrap; }
-.wb-title h1 { font-family: var(--font-serif); font-size: 20px; font-weight: 600; line-height: 1.4; margin: 0; }
-.wb-title em { font-size: 14px; font-style: normal; line-height: 1.6; }
+.wb-title h1 { font-family: var(--font-serif); font-size: 18px; font-weight: 600; line-height: 1.35; margin: 0; }
+.wb-title em { font-size: 14px; font-style: normal; line-height: 1.45; }
 .tabs { margin: 0; display: inline-flex; flex-wrap: nowrap; gap: 4px; max-width: 100%; overflow-x: auto; }
-.tabs .tab { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; font-size: 15px; min-height: 38px; white-space: nowrap; }
+.tabs .tab { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; font-size: 14px; min-height: 34px; padding: 4px 11px; white-space: nowrap; }
 .tabs .pill { padding: 1px 6px; }
-.source-detail { padding: 14px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.source-detail { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .source-detail:last-child { border-bottom: 0; }
 .source-detail h3 { font-size: 16px; margin: 0 0 4px; }
 .source-labels { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
 .source-labels > span { display: inline-flex; align-items: center; gap: 6px; }
 .element-comparison table { width: 100%; }
-.element-comparison .segment-quote { font-family: var(--font-serif); font-size: 17px; line-height: 1.9; min-width: 200px; white-space: pre-wrap; color: var(--ink); }
-.element-comparison .row-diff { border-left: 3px solid var(--warn); background: #fdfbf6; }
-.element-comparison .row-agreed td { opacity: 0.92; }
+.element-comparison .segment-quote { font-family: var(--font-serif); font-size: 16px; line-height: 1.75; min-width: 200px; white-space: pre-wrap; color: var(--ink); }
+.element-comparison .row-diff { border-left: 4px solid var(--warn); background: #fdf8ec; }
+.element-comparison .row-agreed td { opacity: 0.9; }
 .element-comparison .row-active { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-bg); }
 .element-comparison .row-active td { opacity: 1; }
 .relation-target-item.is-open { border-left: 3px solid var(--warn); padding-left: 14px; }
@@ -2001,26 +2030,26 @@ onMounted(loadAll)
 .adjudication-page :deep(.expr-panel code) { font-size: 15px; }
 .adjudication-page :deep(.checklist) { font-size: 15px; line-height: 1.75; }
 .relation-target-item {
-  padding: 18px 0;
+  padding: 12px 0;
   border-top: 1px solid var(--line);
 }
 .relation-target-item:first-of-type {
   border-top: 0;
-  padding-top: 4px;
+  padding-top: 2px;
 }
 .relation-target-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .relation-meaning {
   margin: 0;
   font-family: var(--font-serif);
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--ink);
-  line-height: 1.45;
+  line-height: 1.4;
 }
 .relation-meaning-inline {
   margin: 0;
@@ -2028,24 +2057,24 @@ onMounted(loadAll)
   font-size: 16px;
   font-weight: 600;
   color: var(--ink);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 .relation-evidence-list {
   list-style: none;
-  margin: 12px 0 10px;
-  padding: 2px 0 2px 14px;
+  margin: 7px 0 6px;
+  padding: 2px 0 2px 12px;
   border-left: 2px solid var(--line-2);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .relation-evidence-list li {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--font-serif);
-  font-size: 17px;
-  line-height: 1.8;
+  font-size: 16px;
+  line-height: 1.65;
   color: var(--ink);
 }
 .relation-evidence-list li b {
@@ -2195,7 +2224,7 @@ onMounted(loadAll)
   .adjudication-split, .graph-final-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
-  .wb-toolbar { position: static; }
+  .wb-toolbar, .adj-context-strip { position: static; }
   .wb-toolbar-top { flex-wrap: wrap; }
   .wb-title { width: 100%; }
   .wb-title h1 { font-size: 19px; }

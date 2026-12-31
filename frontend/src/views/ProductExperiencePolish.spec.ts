@@ -27,14 +27,16 @@ describe('产品体验与交互精修回归', () => {
       kind: 'FORMAL', myRole: 'ANNOTATOR', canAnnotate: true, canAdjudicate: false,
       members: [], annotatorCount: 2, submittedCount: 0, unifiedConfirmed: true, pendingReviews: 0
     }
-    vi.mocked(api.get).mockResolvedValueOnce({
+    const firstPage = {
       items: [
         { ...base, id: 'active-1', name: '买卖合同纠纷待标注', documentTitle: '甲诉乙', myDraftSubmitted: false, finalExists: false },
         { ...base, id: 'done-1', name: '已完结示范任务', kind: 'DEMO', demoState: 'PUBLISHED', documentTitle: '劳务合同', myDraftSubmitted: true, finalExists: true }
       ],
       page: 1,
       total: 2
-    })
+    }
+    vi.mocked(api.get).mockImplementation(async path =>
+      path.includes('keyword=') ? { items: [], page: 1, total: 0 } : firstPage)
     const w = mount(TaskListView, { global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
     const actions = w.findAll('.task-primary-action')
@@ -42,10 +44,15 @@ describe('产品体验与交互精修回归', () => {
     expect(actions[1].classes()).toContain('btn-ghost')
 
     await w.get('input[type="search"]').setValue('不存在的文书名')
+    await vi.waitFor(() => expect(w.text()).toContain('当前筛选条件下没有匹配的任务'))
+    expect(api.get).toHaveBeenCalledWith('/tasks?page=1&pageSize=20&keyword=' + encodeURIComponent('不存在的文书名'))
     expect(w.findAll('.task-entry')).toHaveLength(0)
-    await w.get('button', ).trigger('click')
+    await w.get('button').trigger('click')
+    await flushPromises()
     const resetBtn = w.findAll('button').find((b) => b.text() === '重置筛选条件')!
     await resetBtn.trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenLastCalledWith('/tasks?page=1&pageSize=20')
     expect(w.findAll('.task-entry')).toHaveLength(2)
     w.unmount()
   })

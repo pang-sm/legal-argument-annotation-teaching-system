@@ -10,7 +10,7 @@ import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
 import { toastOk } from '@/stores/toast'
 import { demoStateLabel, formatDate, roleLabel, taskKindLabel } from '@/utils/task'
-import { canPublishDemo } from '@/utils/taskWorkflow'
+import { canPublishDemo, isTaskCompleted } from '@/utils/taskWorkflow'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 
 const tasks = ref<TaskView[]>([])
@@ -48,17 +48,15 @@ const roleLabelSummary = computed(() =>
     : '未授权普通账号'
 )
 
-const completedTasksCount = computed(() =>
-  tasks.value.filter((t) => Boolean(t.finalExists || t.demoState === 'PUBLISHED')).length
-)
-
-function isTaskCompleted(task: TaskView): boolean {
-  return Boolean(task.finalExists || task.demoState === 'PUBLISHED')
-}
+const totalTasks = ref(0)
+const completedTasksCount = ref(0)
+const pendingPage = ref<PageView<TaskView> | null>(null)
+const pendingCount = computed(() => pendingPage.value?.total ?? todo.value.length)
 
 const todo = computed(() => {
   const items: { label: string; to: string; tag: string; kind: 'formal' | 'demo' }[] = []
-  for (const task of tasks.value.slice(0, 8)) {
+  for (const task of pendingPage.value?.items ?? tasks.value) {
+    if (isTaskCompleted(task)) continue
     const mine = task.myRole
     const kind = task.kind === 'DEMO' ? 'demo' : 'formal'
     if (mine === 'ANNOTATOR' && (task.finalExists || (task.unifiedConfirmed
@@ -108,10 +106,17 @@ function taskEntryLink(task: TaskView): string {
 async function load(saved = '') {
   loading.value = true
   try {
-    const loadedTasks = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')
-      ? (await api.get<PageView<TaskView>>('/tasks')).items : []
+    const first = hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')
+      ? await api.get<PageView<TaskView>>('/tasks') : { items: [], total: 0 }
+    const [pending, completed] = first.total > first.items.length ? await Promise.all([
+      api.get<PageView<TaskView>>('/tasks?pending=true&pageSize=8'),
+      api.get<PageView<TaskView>>('/tasks?stage=COMPLETED&pageSize=1')
+    ]) : [null, null]
     const loadedApplications = await api.get<RoleApplication[]>('/role-applications/me')
-    tasks.value = loadedTasks
+    tasks.value = first.items
+    totalTasks.value = first.total
+    pendingPage.value = pending
+    completedTasksCount.value = completed?.total ?? first.items.filter(isTaskCompleted).length
     applications.value = loadedApplications
     loaded.value = true
     error.value = ''
@@ -147,11 +152,11 @@ onMounted(load)
     <template #meta>
       <div class="home-identity-bar" role="status">
         <span>当前身份：<b>{{ roleLabelSummary }}</b></span>
-        <template v-if="!loading && hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')">
+        <template v-if="!loading && !error && hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')">
           <span class="home-sep" aria-hidden="true">·</span>
-          <span>待处理 <b :class="{ 'is-accent': todo.length > 0 }">{{ todo.length }}</b> 项</span>
+          <span>待处理 <b :class="{ 'is-accent': todo.length > 0 }">{{ pendingCount }}</b> 项</span>
           <span class="home-sep" aria-hidden="true">·</span>
-          <span>参与任务 <b>{{ tasks.length }}</b> 项（已完成 {{ completedTasksCount }} 项）</span>
+          <span>可见任务 <b>{{ totalTasks }}</b> 项（已完成 {{ completedTasksCount }} 项）</span>
         </template>
         <span v-else-if="!session.user?.roles.length" class="note">可在下方申请学生或标注员角色</span>
       </div>
@@ -167,7 +172,7 @@ onMounted(load)
     <section class="home-section">
       <div class="home-section-head">
         <h2>待处理事项</h2>
-        <span v-if="!loading && todo.length" class="home-count">{{ todo.length }} 项</span>
+        <span v-if="!loading && todo.length" class="home-count">{{ pendingCount }} 项{{ pendingCount > 8 ? '（展示最近 8 项）' : '' }}</span>
       </div>
 
       <div v-if="loading" class="home-quiet">正在同步工作区…</div>
@@ -176,7 +181,7 @@ onMounted(load)
         当前没有待处理事项。
       </p>
       <ul v-else class="stage-list home-todo-list">
-        <li v-for="(item, index) in todo" :key="index">
+        <li v-for="(item, index) in todo.slice(0, 8)" :key="index">
           <span class="dot" aria-hidden="true"></span>
           <span :class="item.kind === 'demo' ? 'pill pill-demo' : 'pill pill-formal'">{{ item.tag }}</span>
           <router-link class="todo-link" :to="item.to">{{ item.label }}</router-link>

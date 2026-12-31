@@ -62,7 +62,18 @@ const resultError = ref('')
 const activeSegmentId = ref<string | null>(null)
 const highlightRelation = ref<string | null>(null)
 
-const withdrawalReason = ref('')
+const withdrawalDrafts = ref(new Map<string, { text: string; revision: number | undefined }>())
+const withdrawalReason = computed({
+  get: () => withdrawalDrafts.value.get(selected.value)?.text ?? '',
+  set: (text: string) => {
+    if (!text.trim()) withdrawalDrafts.value.delete(selected.value)
+    else withdrawalDrafts.value.set(selected.value, {
+      text, revision: withdrawalDrafts.value.get(selected.value)?.revision ?? task.value?.revision
+    })
+  }
+})
+const withdrawalStale = computed(() => withdrawalReason.value !== '' &&
+  withdrawalDrafts.value.get(selected.value)?.revision !== task.value?.revision)
 
 const selectedSnapshot = computed(() => snapshots.value.find((s) => s.snapshotId === selected.value) ?? null)
 const result = computed<Record<string, any> | null>(() => (bundle.value?.result as Record<string, any>) ?? null)
@@ -76,6 +87,7 @@ const currentFinal = computed(() => Boolean(bundle.value?.valid && selected.valu
   && (result.value?.provenance?.sourceKind ?? selectedSnapshot.value?.sourceKind) === 'FINAL'))
 const exportStatus = computed(() => {
   if (!bundle.value?.valid) return '历史失效 · 禁止导出'
+  if (blocked.value) return '状态待核实 · 暂停导出'
   if (currentFinal.value) return '当前有效最终成果 · 允许导出'
   if (selected.value === task.value?.publishedDemoId) return '已发布示范 · 允许导出'
   return '有效个人提交 · 允许导出'
@@ -164,7 +176,11 @@ async function refreshPage(saved = '') {
 function markInvalid(snapshotId: string) {
   const row = snapshots.value.find(snapshot => snapshot.snapshotId === snapshotId)
   if (row) row.valid = false
-  if (selected.value === snapshotId && bundle.value) bundle.value.valid = false
+  if (selected.value === snapshotId && bundle.value?.valid) {
+    bundle.value.valid = false
+    activeSegmentId.value = null
+    highlightRelation.value = null
+  }
   if (task.value?.currentFinalId === snapshotId) {
     task.value.currentFinalId = null
     task.value.finalExists = false
@@ -187,8 +203,8 @@ async function loadResult(snapshotId: string) {
     const data = await api.get<ResultBundle>(`/tasks/${taskId}/results/${snapshotId}`)
     if (request !== resultRequest) return
     bundle.value = data
-    if (!data.valid) markInvalid(snapshotId)
-    else if (selectedSnapshot.value) selectedSnapshot.value.valid = true
+    // 详情请求在途时，跨窗口核验可能已撤下该版本的导出资格。
+    if (!data.valid || selectedSnapshot.value?.valid === false) markInvalid(snapshotId)
   } catch (e) {
     if (request !== resultRequest) return
     resultError.value = errorMessage(e)
@@ -247,7 +263,9 @@ async function exportAs(format: 'JSON' | 'SVG') {
       snapshotId: selected.value, format
     }, { idempotencyKey: pendingExport.key })
     pendingExport = undefined
-    window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
+    if (selected.value === snapshotId && bundle.value?.valid && !blocked.value) {
+      window.open(`/api/v1/files/${res.fileId}/download`, '_blank')
+    }
     await refreshExports(1, `${format} 已生成`)
     if (!exportsError.value) toastOk(`${format} 已生成`)
   } catch (e) {
@@ -264,7 +282,7 @@ async function withdrawOwnSnapshot() {
   const snapshotId = selected.value
   const revision = task.value?.revision
   const reason = withdrawalReason.value.trim()
-  if (!snapshotId || revision == null || !reason || busy.value) return
+  if (!snapshotId || revision == null || !reason || busy.value || withdrawalStale.value || !bundle.value?.valid) return
   if (!window.confirm('撤回作品会阻断依赖此来源的比较轮与最终成果。确认继续？')) return
   const fingerprint = JSON.stringify([snapshotId, revision, reason])
   if (pendingWithdrawal?.fingerprint !== fingerprint) {
@@ -275,7 +293,7 @@ async function withdrawOwnSnapshot() {
     await api.post(`/tasks/${taskId}/snapshots/${snapshotId}/withdrawal`, { reason },
       { ifMatch: revision, idempotencyKey: pendingWithdrawal.key })
     pendingWithdrawal = undefined
-    if (withdrawalReason.value.trim() === reason) withdrawalReason.value = ''
+    if (withdrawalDrafts.value.get(snapshotId)?.text.trim() === reason) withdrawalDrafts.value.delete(snapshotId)
     bundle.value = null
     await refreshPage('已撤回独立提交')
     if (!error.value) toastOk('已撤回独立提交，历史快照仍可追溯')
@@ -290,7 +308,7 @@ async function withdrawOwnSnapshot() {
 }
 
 async function copyJson() {
-  if (!result.value) return
+  if (!result.value || !bundle.value?.valid || busy.value) return
   try {
     await navigator.clipboard.writeText(JSON.stringify(result.value, null, 2))
     toastOk('结构化 JSON 已复制到剪贴板')
@@ -300,15 +318,22 @@ async function copyJson() {
 }
 
 async function checkPage() {
-  if (!task.value || resultLoading.value) return
+  if (!task.value) return
   const path = `/tasks/${taskId}`
   const next = await api.get<TaskView>(path)
   const rows = await api.get<SnapshotSummary[]>(path + '/snapshots')
-  if (withdrawalReason.value.trim() && next.revision !== task.value.revision) return versionChanged
   return () => {
     task.value = next
     snapshots.value = rows
-    if (selected.value && !rows.some(row => row.snapshotId === selected.value && row.valid)) markInvalid(selected.value)
+    if (selected.value && !selectedSnapshot.value) {
+      // 已退出授权归档，不能继续展示或接收在途详情。
+      resultRequest++
+      resultLoading.value = false
+      bundle.value = null
+      activeSegmentId.value = null
+      highlightRelation.value = null
+      resultError.value = '当前快照已不可访问，请选择其他版本。'
+    } else if (selectedSnapshot.value && !selectedSnapshot.value.valid) markInvalid(selected.value)
   }
 }
 
@@ -378,7 +403,7 @@ onMounted(loadAll)
           <button type="button" class="btn btn-ghost" :disabled="busy || !selected || !canExportSvg" @click="exportAs('SVG')">
             导出 SVG
           </button>
-          <button type="button" class="btn btn-ghost" :disabled="!result" @click="copyJson">复制结构化 JSON</button>
+          <button type="button" class="btn btn-ghost" :disabled="busy || !result || !bundle?.valid" @click="copyJson">复制结构化 JSON</button>
         </div>
         <p class="note mt">
           支持 JSON 与 SVG 同源导出。无关系结构时无法生成 SVG。本版暂不支持 Excel 或 PNG。
@@ -410,7 +435,9 @@ onMounted(loadAll)
                     <p>记录 <code>{{ record.id }}</code> · {{ record.state }}</p>
                     <p v-if="record.requestedBy">导出人 <code>{{ record.requestedBy }}</code></p>
                     <p v-if="record.contentHash">文件摘要 <code>{{ record.contentHash }}</code></p>
-                    <a v-if="record.fileId && ['SUCCESS', 'SUCCEEDED'].includes(record.state)" :href="`/api/v1/files/${record.fileId}/download`">下载当时生成的文件</a>
+                    <a v-if="record.fileId && ['SUCCESS', 'SUCCEEDED'].includes(record.state) && !blocked &&
+                      snapshots.some(s => s.snapshotId === record.snapshotId && s.valid)"
+                      :href="`/api/v1/files/${record.fileId}/download`">下载当时生成的文件</a>
                   </details>
                 </td>
                 <td><button type="button" class="btn-mini" @click="choose(record.snapshotId)">查阅快照</button></td>
@@ -439,6 +466,7 @@ onMounted(loadAll)
           <span class="note">可拖动画布或缩放；点击命题节点查看完整原文，点击关系节点高亮子树</span>
         </div>
         <GraphCanvas
+          :key="`${selected}-${bundle.valid}`"
           :graph="graph"
           :highlight="highlightRelation"
           :selected-segment-id="activeSegmentId"
@@ -511,7 +539,8 @@ onMounted(loadAll)
           <summary>撤回本人独立提交</summary>
           <form @submit.prevent="withdrawOwnSnapshot">
             <label class="fld mt">撤回理由<textarea v-model="withdrawalReason" required rows="2"></textarea></label>
-            <button class="btn btn-danger sm" type="submit" :disabled="busy || !withdrawalReason.trim()">确认撤回</button>
+            <p v-if="withdrawalStale" class="alert alert-warn" role="alert">{{ versionChanged }}</p>
+            <button class="btn btn-danger sm" type="submit" :disabled="busy || withdrawalStale || !withdrawalReason.trim()">确认撤回</button>
           </form>
         </details>
         <details v-if="result.provenance?.comparisonRound?.sources" class="ref-box technical-details mt">

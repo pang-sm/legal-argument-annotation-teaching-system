@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import type { GraphEdge, GraphNode, GraphView } from '@/api/types'
 import { edgeEndpoints } from '@/utils/graphGeometry'
 
@@ -18,6 +18,8 @@ const zoom = ref(1)
 const focused = ref(false)
 const scrollArea = ref<HTMLElement | null>(null)
 const dragging = ref(false)
+let dragPointer: number | null = null
+let moved = false
 let dragStartX = 0
 let dragStartY = 0
 let dragScrollLeft = 0
@@ -25,10 +27,13 @@ let dragScrollTop = 0
 const zoomSteps = [0.75, 1, 1.25, 1.5] as const
 
 function onCanvasPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return
+  if (event.button !== 0 || dragPointer !== null) return
+  moved = false
   if ((event.target as Element | null)?.closest?.('.node')) return
   const area = scrollArea.value
   if (!area) return
+  dragPointer = event.pointerId
+  area.setPointerCapture?.(event.pointerId)
   dragging.value = true
   dragStartX = event.clientX
   dragStartY = event.clientY
@@ -37,13 +42,18 @@ function onCanvasPointerDown(event: PointerEvent) {
 }
 
 function onCanvasPointerMove(event: PointerEvent) {
-  if (!dragging.value || !scrollArea.value) return
+  if (!dragging.value || dragPointer !== event.pointerId || !scrollArea.value) return
+  if (Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY) > 4) moved = true
   scrollArea.value.scrollLeft = dragScrollLeft - (event.clientX - dragStartX)
   scrollArea.value.scrollTop = dragScrollTop - (event.clientY - dragStartY)
 }
 
-function onCanvasPointerUp() {
+function onCanvasPointerUp(event: PointerEvent) {
+  if (event.pointerId !== dragPointer) return
+  const area = scrollArea.value
+  dragPointer = null
   dragging.value = false
+  if (area?.hasPointerCapture?.(event.pointerId)) area.releasePointerCapture(event.pointerId)
 }
 
 const emit = defineEmits<{
@@ -94,12 +104,20 @@ function fitView() {
   zoom.value = area ? Math.max(1, Math.min(1.5, (area.clientWidth - 24) / width.value)) : 1
   area?.scrollTo?.({ left: 0, top: 0 })
 }
-function locateSelected() {
-  const node = nodes.value.find(n => props.selectedSegmentId && n.segmentIds.includes(props.selectedSegmentId))
-  if (!node || !scrollArea.value) return
+async function locateSelected() {
   focused.value = false
-  zoom.value = 1
-  scrollArea.value.scrollTo?.({ left: Math.max(0, node.x - scrollArea.value.clientWidth / 2), top: Math.max(0, node.y - scrollArea.value.clientHeight / 2), behavior: 'smooth' })
+  await nextTick()
+  const area = scrollArea.value
+  const node = area?.querySelector('.node.prop-on')
+  if (!area || !node) return
+  // 使用实际图元边界，计入缩放、居中留白与当前滚动量。
+  const target = node.getBoundingClientRect()
+  const viewport = area.getBoundingClientRect()
+  area.scrollTo?.({
+    left: Math.max(0, area.scrollLeft + target.left + target.width / 2 - viewport.left - area.clientLeft - area.clientWidth / 2),
+    top: Math.max(0, area.scrollTop + target.top + target.height / 2 - viewport.top - area.clientTop - area.clientHeight / 2),
+    behavior: 'smooth'
+  })
 }
 const displayWidth = computed(() => Math.round(bounds.value.width * zoom.value))
 const displayHeight = computed(() => Math.round(bounds.value.height * zoom.value))
@@ -178,7 +196,8 @@ function nodeTitle(node: GraphNode): string {
   return `${node.relation ?? ''} ${name}关系节点（点击高亮关联结构）`
 }
 
-function clickNode(node: GraphNode) {
+function clickNode(node: GraphNode, event?: MouseEvent) {
+  if (event?.detail && moved) return
   if (node.kind === 'PROP' && node.segmentIds.length > 0) {
     emit('select-segment', node.segmentIds[0])
   } else if (node.kind === 'REL') {
@@ -233,7 +252,7 @@ function clearHighlight() {
       @pointerdown="onCanvasPointerDown"
       @pointermove="onCanvasPointerMove"
       @pointerup="onCanvasPointerUp"
-      @pointerleave="onCanvasPointerUp"
+      @lostpointercapture="onCanvasPointerUp"
       @pointercancel="onCanvasPointerUp"
     >
       <svg
@@ -319,7 +338,7 @@ function clearHighlight() {
               role="button"
               :aria-label="nodeTitle(node)"
               style="cursor: pointer"
-              @click="clickNode(node)"
+              @click="clickNode(node, $event)"
               @keydown.enter.prevent="clickNode(node)"
               @keydown.space.prevent="clickNode(node)"
             >
@@ -400,6 +419,11 @@ function clearHighlight() {
 <style scoped>
 .svg-wrap {
   cursor: grab;
+  touch-action: pinch-zoom;
+}
+
+.arg-svg {
+  transition: none;
 }
 
 .svg-wrap.is-dragging {

@@ -37,6 +37,9 @@ it('示范任务调整成员不可清空准备人，允许直接替换', async (
     await flushPromises()
     await w.findAll('button').find(b => b.text() === '调整成员')!.trigger('click')
     await flushPromises()
+    for (const control of w.findAll('.task-filter-bar button, .task-filter-bar select, input[type=search], .task-secondary-actions button')) {
+      expect(control.attributes('disabled')).toBeDefined()
+    }
     await w.get('select[multiple]').setValue([])
     expect(w.get('button[type=submit]').attributes('disabled')).toBeDefined()
     await w.get('form').trigger('submit')

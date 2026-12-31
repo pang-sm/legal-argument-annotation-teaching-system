@@ -121,7 +121,18 @@ describe('教学视觉重构的信息边界', () => {
     expect(w.findAll('.feedback-different')).toHaveLength(1)
   })
 
+  it('具备全局学生资格的任课教师不能在自己的活动中作答', async () => {
+    const w = await render(AttemptView)
+    expect(w.find('.attempt-actionbar').exists()).toBe(false)
+    expect(w.get('select[aria-label="S1 要素类型"]').attributes('disabled')).toBeDefined()
+    expect(w.find('.builder').exists()).toBe(false)
+  })
+  function useLearner() {
+    vi.mocked(api.get).mockImplementation(async path => structuredClone(
+      path.includes('/guides/') ? guide : path.endsWith('/attempts/me') ? attempt : { ...activity, myRole: 'LEARNER' }))
+  }
   it('作答态只有一组保存提交动作，标签展示绑定字典完整中文名', async () => {
+    useLearner()
     const w = await render(AttemptView)
     expect(w.findAll('button').filter(b => b.text() === '保存草稿')).toHaveLength(1)
     expect(w.findAll('button').filter(b => b.text() === '确认提交')).toHaveLength(1)
@@ -132,6 +143,7 @@ describe('教学视觉重构的信息边界', () => {
     { status: undefined, message: '网络连接中断', prefix: '草稿保存结果待确认' },
     { status: 409, message: '修订已变化', prefix: '版本冲突' }
   ])('$prefix 持久提示并保留本地内容，重试沿用原修订且成功后清除提示', async ({ status, message, prefix }) => {
+    useLearner()
     const w = await render(AttemptView)
     await w.find('select[aria-label="S1 要素类型"]').setValue('SF')
     await w.find('.builder .row.tight button').trigger('click')

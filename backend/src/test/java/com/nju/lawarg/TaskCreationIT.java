@@ -21,6 +21,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TaskCreationIT extends AbstractFlowIT {
 
     @Test
+    void wrongComparisonMethodReturnsAllowedMethodInsteadOfServerError() {
+        var world = world("method");
+        var response = api().get(login(world.adjudicatorLogin()), "/api/v1/tasks/" + UUID.randomUUID()
+                + "/comparisons", Map.class);
+        assertThat(response.getStatusCode().value()).isEqualTo(405);
+        assertThat(response.getHeaders().getAllow()).contains(org.springframework.http.HttpMethod.POST);
+        assertThat(response.getBody().get("code")).isEqualTo("METHOD_NOT_ALLOWED");
+    }
+
+    @Test
+    void searchAndPendingCountsRespectVisibilityBeforePagination() {
+        World world = world("search");
+        var first = createFormalTask(world, "Archive_A");
+        createFormalTask(world, "ArchiveBA");
+        var creator = login(world.creatorLogin());
+        String tasks = "/api/v1/tasks?pageSize=1&keyword=";
+        var result = api().get(creator, tasks + "archive_a&kind=FORMAL&stage=SEGMENTATION", Map.class).getBody();
+        assertThat(result.get("total")).isEqualTo(1);
+        assertThat(((Map) ((List) result.get("items")).getFirst()).get("id")).isEqualTo(first.get("id"));
+        assertThat(api().get(creator, tasks + "案例&page=2", Map.class).getBody().get("total")).isEqualTo(2);
+        assertThat(api().get(creator, tasks + "archive&pending=true", Map.class).getBody().get("total")).isEqualTo(0);
+        assertThat(api().get(login(world.annotatorALogin()), tasks + "archive&pending=true", Map.class)
+                .getBody().get("total")).isEqualTo(2);
+        assertThat(api().get(login(world("outside").creatorLogin()), tasks + "archive", Map.class)
+                .getBody().get("total")).isEqualTo(0);
+    }
+
+    @Test
     void formalTaskRequiresTwoDistinctAnnotators() {
         World world = world("one-ann");
         TestApi.Session creator = login(world.creatorLogin());

@@ -58,6 +58,23 @@ it('首页按有效比较轮、本人提交和已确认示范稿显示待办', a
   view.unmount()
 })
 
+it('首页使用全量统计，待办可来自最近一页以外，待审示范稿不计为完成', async () => {
+  const demo = { id: 'd', name: '待审核', kind: 'DEMO', demoState: 'PREPARING',
+    myRole: 'MANAGER', finalExists: true, demoPreparedId: 'p', members: [] }
+  vi.mocked(api.get).mockImplementation(async path => {
+    if (path === '/tasks') return { items: [demo], total: 27 }
+    if (path.includes('pending=true')) return { items: [{ ...demo, name: '跨页待办' }], total: 22 }
+    if (path.includes('stage=COMPLETED')) return { items: [], total: 3 }
+    return []
+  })
+  const view = mount(HomeView, options)
+  await flushPromises()
+  expect(view.get('.home-identity-bar').text()).toMatch(/待处理 22 项.*27 项（已完成 3 项）/)
+  expect(view.get('.home-todo-list').text()).toContain('跨页待办')
+  expect(view.find('.task-row.is-completed').exists()).toBe(false)
+  view.unmount()
+})
+
 it('图示核验通过后仍需完整要素与有效比较轮', async () => {
   const panel = mount(ReviewStatusPanel, { ...options, props: {
     taskId: 't', taskKind: 'FORMAL', totalSegments: 2, decidedElementCount: 1,

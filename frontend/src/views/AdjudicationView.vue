@@ -234,7 +234,9 @@ function relationRootKind(raw: string) {
 function elementSourceText(segmentId: string) {
   const decision = elementDecision(segmentId)
   if (!decision) return '待裁定'
-  return decision.sourceSnapshotId ? `采纳 ${sourceName(decision.sourceSnapshotId)}` : '裁定者独立重标'
+  if (decision.action === 'RELABEL') return '裁定者独立重标'
+  const source = adoptedSource(segmentId)
+  return source ? `采纳 ${source.ownerName}` : '采纳来源待核对'
 }
 
 function boundaryDescription(position: number) {
@@ -373,12 +375,21 @@ const proposalAuthor = (id: string) => proposals.value.find(proposal => proposal
 const currentElement = (segmentId: string) =>
   draft.value?.elements.find((element) => element.segmentId === segmentId) ?? null
 
-const elementDecisionId = (segmentId: string) => draft.value?.elementSources?.[segmentId] ?? null
+const elementDecisions = computed(() => {
+  const current = draft.value
+  return new Map((current?.decisions ?? [])
+    .filter(d => d.targetKind === 'ELEMENT' && current?.elementSources?.[d.targetKey] === d.id
+      && d.effective !== false && !revokedIds.value.has(d.id))
+    .map(d => [d.targetKey, d]))
+})
+const elementDecision = (segmentId: string) => elementDecisions.value.get(segmentId)
+const elementDecisionId = (segmentId: string) => elementDecision(segmentId)?.id
 
-const elementDecision = (segmentId: string) => {
-  const id = elementDecisionId(segmentId)
-  if (!id) return null
-  return draft.value?.decisions.find((d) => d.id === id) ?? null
+function adoptedSource(segmentId: string) {
+  const decision = elementDecision(segmentId)
+  // 旧版独立重标记录可能夹带来源字段，不能据此标记为采纳。
+  if (decision?.action !== 'ADOPT' || decision.sourceInvalid || decision.sourceItemId !== segmentId) return
+  return draft.value?.submissions.find(source => source.valid && source.snapshotId === decision.sourceSnapshotId)
 }
 
 const unresolved = computed(() => draft.value?.pendingReviews
@@ -718,6 +729,15 @@ async function reloadDraft() {
       || nextDraft.comparisonRoundId !== draft.value?.comparisonRoundId
       || (nextTask.activeSegId && nextTask.activeSegId !== nextDraft.segVersionId)) {
     throw new Error('切割或比较轮已更新，请重新加载')
+  }
+  // 撤销或改判可使旧成果失效，并同步推进任务版本。下一次核验和来源操作必须使用同一版本。
+  if (rounds.value && rounds.value.taskRevision !== nextTask.revision) {
+    const workspace = await api.get<ComparisonRoundWorkspace>(`/tasks/${taskId}/comparison-rounds`)
+    if (workspace.taskRevision !== nextTask.revision || workspace.currentRound?.id !== nextDraft.comparisonRoundId
+      || nextDraft.taskRevision !== nextTask.revision) {
+      throw new Error('任务或比较轮已更新，请重新加载')
+    }
+    rounds.value = workspace
   }
   task.value = nextTask
   draft.value = nextDraft
@@ -1337,10 +1357,11 @@ onMounted(loadAll)
                   </div>
                 </td>
                 <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
-                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell" :class="{ 'is-adopted-source': elementDecision(segment.segmentId)?.sourceSnapshotId === source.snapshotId }">
+                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName"
+                  class="element-source-cell" :class="{ 'is-adopted-source': adoptedSource(segment.segmentId)?.snapshotId === source.snapshotId }">
                   <div class="source-label-row">
                     <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
-                    <span v-if="elementDecision(segment.segmentId)?.sourceSnapshotId === source.snapshotId" class="adopted-mark">✓ 已采纳</span>
+                    <span v-if="adoptedSource(segment.segmentId)?.snapshotId === source.snapshotId" class="adopted-mark">✓ 已采纳</span>
                   </div>
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
                     @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>

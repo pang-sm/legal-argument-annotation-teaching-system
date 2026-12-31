@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { usePageRevalidation, versionChanged } from '@/composables/usePageRevalidation'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, onBeforeUnmount } from 'vue'
 import { api, errorMessage } from '@/api/client'
 import type { TaskView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
-import { canPublishDemo } from '@/utils/taskWorkflow'
+import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
+import { canPublishDemo, isTaskCompleted } from '@/utils/taskWorkflow'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
@@ -24,26 +25,30 @@ const pageSize = 20
 const total = ref(0)
 let requestNumber = 0
 
-const displayedTasks = computed(() => {
-  const q = searchKeyword.value.trim().toLowerCase()
-  if (!q) return tasks.value
-  return tasks.value.filter(
-    (t) => t.name.toLowerCase().includes(q) || (t.documentTitle ?? '').toLowerCase().includes(q)
-  )
-})
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleSearch() {
+  clearTimeout(searchTimer)
+  ++requestNumber
+  loading.value = true
+  loaded.value = false
+  page.value = 1
+  searchTimer = setTimeout(resetPage, 250)
+}
+onBeforeUnmount(() => clearTimeout(searchTimer))
 
 const hasActiveFilter = computed(() => filter.value !== 'ALL' || Boolean(stage.value) || Boolean(searchKeyword.value.trim()))
 
 function clearFilters() {
   searchKeyword.value = ''
-  const needReload = filter.value !== 'ALL' || Boolean(stage.value)
   filter.value = 'ALL'
   stage.value = ''
-  if (needReload) resetPage()
+  resetPage()
 }
 
 function isActionablePrimary(task: TaskView): boolean {
-  if (task.demoState === 'PUBLISHED' || task.finalExists) return false
+  if (isTaskCompleted(task)) return false
+  if (canPublishDemo(task)) return true
+  if (task.demoPreparedId) return false
   if (task.myRole === 'VIEWER') return false
   if (task.myRole === 'ANNOTATOR') {
     return task.unifiedConfirmed ? !task.myDraftSubmitted : task.myProposalState !== 'SUBMITTED'
@@ -55,14 +60,18 @@ function isActionablePrimary(task: TaskView): boolean {
 }
 
 async function load(targetPage = page.value, saved = '') {
+  clearTimeout(searchTimer)
   const request = ++requestNumber
   const query = new URLSearchParams({ page: String(targetPage), pageSize: String(pageSize) })
   if (filter.value !== 'ALL') query.set('kind', filter.value)
+  if (searchKeyword.value.trim()) query.set('keyword', searchKeyword.value.trim())
   if (stage.value) query.set('stage', stage.value)
   loading.value = true
   try {
     const result = await api.get<{ items: TaskView[]; page: number; total: number }>(`/tasks?${query}`)
     if (request !== requestNumber) return
+    const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+    if (targetPage > lastPage) return await load(lastPage, saved)
     tasks.value = result.items
     page.value = result.page
     total.value = result.total
@@ -102,6 +111,8 @@ const memberEdit = ref<{
   task: TaskView; annotators: DirectoryAccount[]; adjudicators: DirectoryAccount[];
   annotatorIds: string[]; adjudicatorId: string
 } | null>(null)
+const editing = computed(() => !!memberEdit.value || writing.value)
+useUnsavedChanges(computed(() => !!memberEdit.value))
 const membersValid = computed(() => {
   const edit = memberEdit.value
   if (!edit?.adjudicatorId) return false
@@ -111,6 +122,7 @@ const membersValid = computed(() => {
 let membershipOperation: { fingerprint: string; key: string } | undefined
 
 async function editMembers(task: TaskView) {
+  if (busy.value || loading.value || memberEdit.value || error.value) return
   busy.value = true
   try {
     const [annotators, adjudicators] = await Promise.all([
@@ -210,6 +222,7 @@ function cancelEdit() {
 
 function primaryLink(task: TaskView): string {
   if (task.myRole === 'VIEWER' && task.kind === 'DEMO') return '/demo'
+  if (isTaskCompleted(task)) return `/tasks/${task.id}/result`
   if (task.myRole === 'ADJUDICATOR') return `/tasks/${task.id}/adjudication`
   if (task.myRole === 'ANNOTATOR') return `/tasks/${task.id}/workbench`
   return `/tasks/${task.id}/result`
@@ -238,20 +251,20 @@ onMounted(() => load())
   >
     <template #actions>
       <router-link v-if="hasRole('CREATOR')" class="btn btn-primary sm" to="/documents">导入文书并创建任务</router-link>
-      <button type="button" class="btn btn-ghost sm" :disabled="loading" @click="load()">刷新</button>
+      <button type="button" class="btn btn-ghost sm" :disabled="editing || loading" @click="load()">刷新</button>
     </template>
   </PageHeader>
   <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
 
   <div class="task-filter-bar">
     <div class="tabs" style="margin: 0" role="group" aria-label="任务性质筛选">
-      <button type="button" class="tab" :aria-pressed="filter === 'ALL'" :class="{ on: filter === 'ALL' }" @click="selectKind('ALL')">
+      <button type="button" class="tab" :disabled="editing" :aria-pressed="filter === 'ALL'" :class="{ on: filter === 'ALL' }" @click="selectKind('ALL')">
         全部
       </button>
-      <button type="button" class="tab" :aria-pressed="filter === 'FORMAL'" :class="{ on: filter === 'FORMAL' }" @click="selectKind('FORMAL')">
+      <button type="button" class="tab" :disabled="editing" :aria-pressed="filter === 'FORMAL'" :class="{ on: filter === 'FORMAL' }" @click="selectKind('FORMAL')">
         正式任务
       </button>
-      <button type="button" class="tab" :aria-pressed="filter === 'DEMO'" :class="{ on: filter === 'DEMO' }" @click="selectKind('DEMO')">
+      <button type="button" class="tab" :disabled="editing" :aria-pressed="filter === 'DEMO'" :class="{ on: filter === 'DEMO' }" @click="selectKind('DEMO')">
         示范任务
       </button>
     </div>
@@ -261,13 +274,15 @@ onMounted(() => load())
         <input
           v-model="searchKeyword"
           type="search"
+          :disabled="editing"
+          @input="scheduleSearch"
           placeholder="搜索任务或文书名称…"
           aria-label="搜索任务或文书名称"
         />
       </label>
       <label class="fld task-stage-filter">
         <span>任务阶段</span>
-        <select v-model="stage" @change="resetPage">
+        <select v-model="stage" :disabled="editing" @change="resetPage">
           <option value="">全部阶段</option>
           <option value="SEGMENTATION">文本切割</option>
           <option value="ANNOTATION">标注</option>
@@ -281,12 +296,12 @@ onMounted(() => load())
   <LoadError :error="error" :stale="loaded" :loading="loading" @retry="load()" />
 
   <div v-if="loading" class="empty">加载中…</div>
-  <div v-else-if="(!error || loaded) && displayedTasks.length === 0" class="empty">
+  <div v-else-if="(!error || loaded) && tasks.length === 0" class="empty">
     <p>{{ hasActiveFilter ? '当前筛选条件下没有匹配的任务。' : '暂无任务记录。' }}</p>
     <button v-if="hasActiveFilter" type="button" class="btn btn-ghost sm mt-sm" @click="clearFilters">重置筛选条件</button>
   </div>
   <div v-else-if="!error || loaded" class="task-ledger">
-    <article v-for="task in displayedTasks" :key="task.id" class="task-entry" :class="{ 'is-done': task.finalExists || task.demoState === 'PUBLISHED' }">
+    <article v-for="task in tasks" :key="task.id" class="task-entry" :class="{ 'is-done': isTaskCompleted(task) }">
       <div class="task-entry-head">
         <div class="task-entry-title">
           <h2 class="task-name" :title="task.name">{{ task.name }}</h2>
@@ -298,7 +313,7 @@ onMounted(() => load())
           </div>
         </div>
         <router-link class="btn sm task-primary-action" :class="isActionablePrimary(task) ? 'btn-primary' : 'btn-ghost'" :to="primaryLink(task)">
-          {{ task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : task.myRole === 'VIEWER' && task.kind === 'DEMO' ? '前往示范学习' : '查看成果' }}
+          {{ isTaskCompleted(task) && task.myRole !== 'VIEWER' ? '查看成果' : task.myRole === 'ANNOTATOR' ? '进入标注工作台' : task.myRole === 'ADJUDICATOR' ? '进入裁定工作台' : task.myRole === 'VIEWER' && task.kind === 'DEMO' ? '前往示范学习' : '查看成果' }}
         </router-link>
       </div>
 
@@ -310,26 +325,26 @@ onMounted(() => load())
         <span v-if="task.myRole !== 'VIEWER'" class="task-sub-count">独立提交 {{ task.submittedCount }} / {{ task.annotatorCount }} · 本人身份：{{ roleLabel(task.myRole) }}</span>
 
         <div class="row tight task-secondary-actions">
-          <button v-if="task.myRole === 'MANAGER'" type="button" class="btn-mini" :disabled="busy || loading || !!error"
+          <button v-if="task.myRole === 'MANAGER'" type="button" class="btn-mini" :disabled="!!memberEdit || busy || loading || !!error"
             @click="editMembers(task)">调整成员</button>
-          <router-link v-if="task.canAnnotate && task.myRole !== 'ANNOTATOR'" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
-          <router-link v-if="task.canAdjudicate && task.myRole !== 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
+          <router-link v-if="task.canAnnotate && (task.myRole !== 'ANNOTATOR' || isTaskCompleted(task))" class="btn-mini" :to="`/tasks/${task.id}/workbench`">标注工作台</router-link>
+          <router-link v-if="task.canAdjudicate && (task.myRole !== 'ADJUDICATOR' || isTaskCompleted(task))" class="btn-mini" :to="`/tasks/${task.id}/adjudication`">裁定工作台</router-link>
           <button
             v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
             type="button"
             class="btn-mini btn-mini-warn"
-            :disabled="busy || loading || !!error"
+            :disabled="!!memberEdit || busy || loading || !!error"
             @click="submitDemo(task)"
           >
             提交审核
           </button>
           <template v-if="task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'">
-            <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
+            <button type="button" class="btn-mini btn-mini-ok" :disabled="!!memberEdit || busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
             <span v-if="!canPublishDemo(task)" class="note">请先在裁定工作台确认待审核示范稿。</span>
             <span class="action-sep" aria-hidden="true"></span>
-            <button type="button" class="btn-mini btn-mini-danger" :disabled="busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
+            <button type="button" class="btn-mini btn-mini-danger" :disabled="!!memberEdit || busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
           </template>
-          <router-link v-if="task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR'" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
+          <router-link v-if="!isTaskCompleted(task) && (task.myRole === 'ANNOTATOR' || task.myRole === 'ADJUDICATOR')" class="btn-mini" :to="`/tasks/${task.id}/result`">成果与导出</router-link>
         </div>
       </div>
 
@@ -380,8 +395,8 @@ onMounted(() => load())
   </div>
   <nav v-if="loaded && total > 0" class="row mt" aria-label="任务分页">
     <span>共 {{ total }} 项 · 第 {{ page }} 页</span>
-    <button type="button" class="btn-mini" :disabled="loading || page === 1" @click="load(page - 1)">上一页</button>
-    <button type="button" class="btn-mini" :disabled="loading || page * pageSize >= total" @click="load(page + 1)">下一页</button>
+    <button type="button" class="btn-mini" :disabled="editing || loading || page === 1" @click="load(page - 1)">上一页</button>
+    <button type="button" class="btn-mini" :disabled="editing || loading || page * pageSize >= total" @click="load(page + 1)">下一页</button>
   </nav>
 </template>
 

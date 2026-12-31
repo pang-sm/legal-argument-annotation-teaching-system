@@ -74,6 +74,11 @@ function roleDutyText(task: TaskView): string {
   }
 }
 
+export function isTaskCompleted(task: TaskView): boolean {
+  return task.kind === 'DEMO' ? task.demoState === 'PUBLISHED'
+    : !!task.currentFinalId && task.finalExists && task.comparisonRoundState !== 'BLOCKED'
+}
+
 export function canPublishDemo(task: TaskView): boolean {
   return task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'
     && !!task.activeSegId && !!task.demoPreparedId && task.demoPreparedRevision != null

@@ -48,12 +48,11 @@ interface RequestOptions {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const sessionCheck = path === '/auth/logout' || path === '/auth/me'
-  const write = options.method && options.method !== 'GET' && !(options.body instanceof FormData)
-  if (!sessionCheck && !write) return sendRequest<T>(path, options)
+  if (options.body instanceof FormData) return sendRequest<T>(path, options)
 
   // 中止本地等待不能撤销服务器的写入。计时覆盖响应正文，调用方核实后再决定是否重试。
   const controller = new AbortController()
-  const timeout = new DOMException('请求超时，请核实操作结果后再重试', 'TimeoutError')
+  const timeout = new DOMException(options.method ? '请求超时，请核实操作结果后再重试' : '读取超时，请重试', 'TimeoutError')
   const timer = setTimeout(() => controller.abort(timeout), sessionCheck ? 12_000 : 60_000)
   try {
     return await sendRequest<T>(path, options, controller.signal)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageRevalidation, permissionChanged, versionChanged } from '@/composables/usePageRevalidation'
 import { reportReadError } from '@/utils/writeFeedback'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -29,8 +30,8 @@ const relationMembers = ref<string[]>([])
 const relations = ref<{ id: string; kind: string; args: { segmentKey?: string | null; relationId?: string | null }[] }[]>([])
 const roots = ref<string[]>([])
 const dirty = ref(false)
-const busy = ref(false)
 const loading = ref(true)
+const { busy, blocked } = usePageRevalidation(loading, checkPage)
 const error = ref('')
 const pendingSubmit = ref<{ revision: number; key: string } | null>(null)
 const submitUncertain = ref(false)
@@ -327,10 +328,26 @@ async function submit() {
   }
 }
 
+async function checkPage() {
+  if (!activity.value || !attempt.value || viewingHistory.value) return
+  const path = `/activities/${activityId}`
+  const next = await api.get<ActivityView>(path)
+  if (next.myRole !== activity.value.myRole) return permissionChanged
+  if (next.state !== activity.value.state || next.standardSegVersionId !== activity.value.standardSegVersionId)
+    return '练习状态已变化。' + versionChanged
+  const saved = await api.get<AttemptView>(path + '/attempts/me')
+  if (!submitUncertain.value && (saved.revision !== attempt.value.revision ||
+    saved.attemptNo !== attempt.value.attemptNo || saved.submitted !== attempt.value.submitted))
+    return '试标记录已更新。' + versionChanged
+  // 发布新答案不会改变学生已保存的作答或历史反馈。
+  return () => { activity.value = next }
+}
+
 onMounted(loadAll)
 </script>
 
 <template>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
   <div v-if="loading" class="empty">加载独立试标…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <div v-else-if="activity && attempt" class="teaching-view attempt-view">

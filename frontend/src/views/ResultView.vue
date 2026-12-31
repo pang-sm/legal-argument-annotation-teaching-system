@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageRevalidation, versionChanged } from '@/composables/usePageRevalidation'
 import { reportReadError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -52,8 +53,8 @@ const exportPage = ref(1)
 const exportTotal = ref(0)
 let pendingExport: { snapshotId: string; format: string; key: string } | undefined
 let pendingWithdrawal: { fingerprint: string; key: string } | undefined
-const busy = ref(false)
 const loading = ref(true)
+const { busy, blocked } = usePageRevalidation(loading, checkPage)
 const error = ref('')
 const resultLoading = ref(false)
 let resultRequest = 0
@@ -289,10 +290,24 @@ async function copyJson() {
   }
 }
 
+async function checkPage() {
+  if (!task.value || resultLoading.value) return
+  const path = `/tasks/${taskId}`
+  const next = await api.get<TaskView>(path)
+  const rows = await api.get<SnapshotSummary[]>(path + '/snapshots')
+  if (withdrawalReason.value.trim() && next.revision !== task.value.revision) return versionChanged
+  return () => {
+    task.value = next
+    snapshots.value = rows
+    if (selected.value && !rows.some(row => row.snapshotId === selected.value && row.valid)) markInvalid(selected.value)
+  }
+}
+
 onMounted(loadAll)
 </script>
 
 <template>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
   <div v-if="loading" class="empty">加载成果与导出…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <template v-else-if="task">

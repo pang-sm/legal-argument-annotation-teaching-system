@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageRevalidation, permissionChanged, versionChanged } from '@/composables/usePageRevalidation'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import SegmentationMigrationAdvice from '@/components/SegmentationMigrationAdvice.vue'
 import StructuredMetricsPanel from '@/components/StructuredMetricsPanel.vue'
@@ -57,7 +58,10 @@ const selectedRoundSources = ref<string[]>([])
 const showRoundSelection = ref(false)
 const onlyOpenRelations = ref(false)
 const segments = ref<UnifiedSegment[]>([])
-const writes = useAdjudicationWrite()
+const loading = ref(false)
+const guard = usePageRevalidation(loading, checkPage)
+const { blocked, writing } = guard
+const writes = useAdjudicationWrite(guard.busy)
 const { busy, error, uncertain, write } = writes
 const { reviewPage, reviews, reviewFilters, reviewLoading, reviewQuestion, reviewTarget,
   relationReviewTarget, reviewDirty, canCreateReview, createReview, opinionOf, canResolve,
@@ -70,7 +74,6 @@ const proposals = computed(() => segmentationComparison.value?.proposals ?? [])
 const manualBoundary = ref<number | null>(null)
 const definitions = ref<MetricDefinition[]>([])
 const tab = ref<Tab>('element')
-const loading = ref(false)
 const onlyDiffSegments = ref(false)
 const elementFilterMode = ref<ElementFilterMode>('all')
 const activeRelationTargetKey = ref<string | null>(null)
@@ -427,9 +430,12 @@ function decisionTargetText(targetKind: string, targetKey: string): string {
 }
 
 async function loadAll() {
-  if (busy.value || loading.value) return
+  if (writing.value || loading.value) return
+  if ((segmentationDirty.value || returnNote.value.trim() || metricEvidence.value.trim() !== savedEvidence.value)
+    && !window.confirm('重新加载将替换当前切割编辑，是否继续？')) return
   try {
     await refreshAll()
+    blocked.value = ''
     uncertain.value = false
   } catch (e) {
     error.value = errorMessage(e)
@@ -843,10 +849,49 @@ const segmentLabel = (segmentId: string) => {
 
 const segmentQuote = (segmentId: string) => segmentsById.value.get(segmentId)?.quote ?? ''
 
+async function checkPage() {
+  if (!task.value) return
+  const path = `/tasks/${taskId}`
+  const next = await api.get<TaskView>(path)
+  if (!next.canAdjudicate) return permissionChanged
+  if (uncertain.value) return
+  if (next.revision !== task.value.revision || next.activeSegId !== task.value.activeSegId ||
+    next.comparisonRoundState !== task.value.comparisonRoundState ||
+    next.currentFinalId !== task.value.currentFinalId || next.demoState !== task.value.demoState)
+    return '任务阶段已变化。' + versionChanged
+  if (!next.unifiedConfirmed) {
+    const cuts = await api.get<SegmentationComparison>(path + '/segmentation-comparison')
+    if (cuts.confirmed) return versionChanged
+    return () => {
+      task.value = next
+      restoreSegmentation(cuts)
+    }
+  }
+  if (draft.value) {
+    const saved = await api.get<AdjudicationDraft>(path + '/adjudication-draft')
+    if (saved.revision !== draft.value.revision || saved.comparisonRoundId !== draft.value.comparisonRoundId ||
+      saved.roundBlocked !== draft.value.roundBlocked) return '裁定记录已更新。' + versionChanged
+  }
+  if (rounds.value) {
+    const workspace = await api.get<ComparisonRoundWorkspace>(path + '/comparison-rounds')
+    if (workspace.currentRound?.id !== rounds.value.currentRound?.id ||
+      workspace.taskRevision !== rounds.value.taskRevision) return versionChanged
+    const candidates = workspace.candidates.flatMap(row => row.snapshotId ? [row.snapshotId] : [])
+    if (selectedRoundSources.value.some(id => !candidates.includes(id)) && showRoundSelection.value)
+      return '候选来源已变化。' + versionChanged
+    return () => {
+      task.value = next
+      rounds.value = workspace
+    }
+  }
+  return () => { task.value = next }
+}
+
 onMounted(loadAll)
 </script>
 
 <template>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
   <div class="adjudication-page">
   <div v-if="loading" class="empty">加载裁定工作台…</div>
   <div v-else-if="error" class="alert alert-error" role="alert">
@@ -870,7 +915,7 @@ onMounted(loadAll)
         </div>
         <span class="spacer"></span>
         <span class="pill" :class="adjudicationStatusBadge.cls">{{ adjudicationStatusBadge.text }}</span>
-        <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="loadAll">刷新</button>
+        <button type="button" class="btn btn-ghost sm" :disabled="writing" @click="loadAll">刷新</button>
       </div>
 
       <div class="wb-toolbar-bottom">

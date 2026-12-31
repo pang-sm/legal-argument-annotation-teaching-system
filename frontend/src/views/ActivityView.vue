@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageRevalidation, permissionChanged, versionChanged } from '@/composables/usePageRevalidation'
 import { reportReadError, reportWriteError } from '@/utils/writeFeedback'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -39,7 +40,7 @@ const example = ref<{ elements: { segmentId: string; labelCode: string }[]; expr
 const exampleError = ref('')
 const exampleLoading = ref(false)
 const loading = ref(true)
-const busy = ref(false)
+const { busy, blocked } = usePageRevalidation(loading, checkPage)
 const error = ref('')
 const summaryError = ref('')
 const notesError = ref('')
@@ -403,10 +404,19 @@ async function closeActivity() {
   }
 }
 
+async function checkPage() {
+  if (!activity.value) return
+  const next = await api.get<ActivityView>(`/activities/${activityId}`)
+  if (next.myRole !== activity.value.myRole) return permissionChanged
+  if (next.revision !== activity.value.revision || next.state !== activity.value.state ||
+    next.answerKeyId !== activity.value.answerKeyId) return '教学活动已更新。' + versionChanged
+}
+
 onMounted(loadAll)
 </script>
 
 <template>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
   <div v-if="loading" class="empty">加载活动详情…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <div v-else-if="activity" class="teaching-view activity-view">

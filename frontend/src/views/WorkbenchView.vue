@@ -2,7 +2,8 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
-import type { RuleSet, TaskView } from '@/api/types'
+import { usePageRevalidation, permissionChanged, versionChanged } from '@/composables/usePageRevalidation'
+import type { RuleSet, TaskView, ProposalView, DraftView } from '@/api/types'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LoadError from '@/components/LoadError.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
@@ -30,7 +31,7 @@ const segmentationGuideLink = computed(() => {
 })
 const onlyUnlabeled = ref(false)
 const loading = ref(true)
-const busy = ref(false)
+const { busy, blocked } = usePageRevalidation(loading, checkWorkbench)
 const error = ref('')
 
 const {
@@ -49,7 +50,7 @@ const {
   proposalDirty,
   canEditProposal,
   splitCandidates,
-  loadProposal,
+  loadProposal, installProposal,
   spanText,
   spanLength,
   selectSpan,
@@ -90,7 +91,7 @@ const {
   labelHelp,
   validityBanner,
   canEdit,
-  loadDraft,
+  loadDraft, installDraft,
   setLabel,
   clearLabel,
   setPropositionText,
@@ -388,6 +389,33 @@ async function copyLocalBackup(kind: 'proposal' | 'draft') {
   }
 }
 
+async function checkWorkbench() {
+  if (!task.value) return
+  const next = await api.get<TaskView>(`/tasks/${taskId}`)
+  if (!next.canAnnotate) return permissionChanged
+  // 回执不明时仍须保留原修订号和原操作键，不能用查询结果替换重试上下文。
+  if (proposalSubmission.pending.value || draftSubmission.pending.value || revisionUncertain.value) return
+  const [cut, saved] = await Promise.all([
+    api.get<ProposalView>(`/tasks/${taskId}/segmentation-proposals/me`),
+    next.unifiedConfirmed ? api.get<DraftView>(`/tasks/${taskId}/drafts/me`) : null
+  ])
+  const cutChanged = cut.revision !== proposal.value?.revision || cut.segVersionId !== proposal.value?.segVersionId ||
+    cut.state !== proposal.value?.state || cut.feedback?.recordedAt !== proposal.value?.feedback?.recordedAt
+  const draftChanged = saved && (saved.revision !== draft.value?.revision || saved.segVersionId !== draft.value?.segVersionId ||
+    saved.staleSegmentation !== draft.value?.staleSegmentation || saved.validity !== draft.value?.validity)
+  if (cutChanged && (proposalDirty.value || proposalSaveError.value))
+    return '切割提案已更新。' + versionChanged
+  if (draftChanged && (draftDirty.value || hasPendingRelation.value || draftSaveError.value))
+    return '草稿已更新。' + versionChanged
+  if (draft.value && !saved) return versionChanged
+  return () => {
+    if (cutChanged) installProposal(cut)
+    if (draftChanged && saved) installDraft(saved)
+    else if (saved && draft.value) draft.value.submitted = saved.submitted
+    task.value = next
+  }
+}
+
 async function refreshTask() {
   task.value = await api.get<TaskView>(`/tasks/${taskId}`)
   if (task.value.unifiedConfirmed && !draft.value) await loadDraft()
@@ -477,6 +505,11 @@ onMounted(loadAll)
       </div>
     </section>
 
+    <div v-if="blocked" class="alert alert-warn" role="alert">
+      {{ blocked }}
+      <button v-if="proposalDirty" type="button" class="btn btn-ghost sm" @click="copyLocalBackup('proposal')">复制本地切割备份</button>
+      <button v-if="draftDirty || hasPendingRelation" type="button" class="btn btn-ghost sm" @click="copyLocalBackup('draft')">复制本地草稿备份</button>
+    </div>
     <template v-for="item in submissions" :key="item.name">
       <div v-if="item.refreshError" class="alert alert-warn" role="alert">
         {{ item.name }}已提交，刷新失败。{{ item.refreshError }}

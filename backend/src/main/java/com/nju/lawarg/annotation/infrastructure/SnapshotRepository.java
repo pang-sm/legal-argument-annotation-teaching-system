@@ -108,7 +108,7 @@ public class SnapshotRepository {
                         from annotation_snapshot
                         where task_id = ? and seg_version_id = ?
                           and owner_id is not null and source_kind in ('PERSONAL','DEMO')
-                        order by submitted_at
+                        order by submission_order, submitted_at, id
                         """,
                 (rs, i) -> new SnapshotRow(
                         rs.getObject("id", UUID.class),

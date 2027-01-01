@@ -73,7 +73,7 @@ public class SegmentationService {
                              String numerator, String denominator, String evidence, List<String> inputIds,
                              String minimumValue, Integer pairCount, List<MetricRecord.Pair> pairs,
                              String scopeHash, Instant createdAt, UUID basisSegVersionId,
-                             boolean passesFormalGate) {
+                             boolean passesFormalGate, boolean currentContextValid) {
     }
 
     public record UnifiedResult(String unifiedId, int segmentCount, int staleObjects, String contentHash, Long revision) {
@@ -447,13 +447,63 @@ public class SegmentationService {
                 .map(r -> metricView(r, metrics.findDefinition(r.definitionId()).orElseThrow(), ctx)).toList();
     }
 
-    private static MetricView metricView(MetricRecord r, MetricDefinition definition, TaskContext ctx) {
-        boolean eligible = "FORMAL".equals(ctx.kind()) && r.confirmed() && definition.confirmed()
-                && definition.supportsBoundaryAgreement() && metricBasisMatches(r, ctx) && r.exceedsThreshold();
+    private MetricView metricView(MetricRecord r, MetricDefinition definition, TaskContext ctx) {
+        boolean validContext = "FORMAL".equals(ctx.kind()) && r.confirmed() && definition.confirmed()
+                && definition.supportsBoundaryAgreement() && metricBasisMatches(r, ctx)
+                && hasCurrentValidMetricInputs(ctx, r.inputIds());
+        boolean eligible = validContext && r.exceedsThreshold();
         return new MetricView(r.id().toString(), r.definitionId().toString(), definition.versionCode(),
                 decimal(r.value()), decimal(r.numerator()), decimal(r.denominator()), r.evidence(), r.inputIds(),
                 decimal(r.minimumValue()), r.pairCount(), r.pairs(), r.scopeHash(), r.createdAt(),
-                r.basisSegVersionId(), eligible);
+                r.basisSegVersionId(), eligible, validContext);
+    }
+
+    private boolean hasCurrentValidMetricInputs(TaskContext ctx, List<String> inputIds) {
+        if (inputIds == null || inputIds.size() < 2) {
+            return false;
+        }
+        Set<UUID> seenIds = new HashSet<>();
+        Set<UUID> seenOwners = new HashSet<>();
+        Set<UUID> assigned = Set.copyOf(taskMembers.activeAnnotatorIds(ctx.taskId()));
+        int reasonLength = CodePoints.length(ctx.reasonText());
+        for (String rawId : inputIds) {
+            if (rawId == null) {
+                return false;
+            }
+            final UUID id;
+            try {
+                id = UUID.fromString(rawId);
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+            if (!seenIds.add(id)) {
+                return false;
+            }
+            SegmentationVersion proposal = segmentation.find(id).orElse(null);
+            if (proposal == null || !proposal.proposal() || !"SUBMITTED".equals(proposal.state())
+                    || !proposal.taskId().equals(ctx.taskId()) || !proposal.scopeId().equals(ctx.scopeId())) {
+                return false;
+            }
+            if (segmentation.feedback(id).isPresent()) {
+                return false;
+            }
+            if (!seenOwners.add(proposal.ownerId())) {
+                return false;
+            }
+            if (segmentation.findProposal(ctx.taskId(), proposal.ownerId())
+                    .filter(latest -> latest.id().equals(id)).isEmpty()) {
+                return false;
+            }
+            if (!assigned.contains(proposal.ownerId()) || users.find(proposal.ownerId())
+                    .filter(user -> user.active() && user.roles().contains("ANNOTATOR")).isEmpty()) {
+                return false;
+            }
+            List<Integer> ends = segmentation.boundaryEnds(id);
+            if (ends.isEmpty() || ends.getLast() != reasonLength) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String decimal(BigDecimal value) {
@@ -464,7 +514,7 @@ public class SegmentationService {
         MetricDefinition definition = metrics.findDefinition(id)
                 .orElseThrow(() -> ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "找不到一致性指标口径"));
         if (!definition.supportsBoundaryAgreement() || !definition.confirmed()) {
-            throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "指标口径待确认（TBD-01），需要书面批准依据");
+            throw ApiException.conflict(ErrorCodes.METRIC_NOT_READY, "当前一致性计算口径尚未确认，需要登记书面批准依据");
         }
         return definition;
     }

@@ -85,6 +85,7 @@ const selectedProposals = ref<string[]>([])
 const returningProposal = ref<{ id: string; revision: number } | null>(null)
 const returnNote = ref('')
 const selectedDefinition = ref('')
+const persistedMetrics = ref<MetricView[]>([])
 const metricRecord = ref<MetricView | null>(null)
 const unifiedSpans = ref<{ startCp: number; endCp: number }[]>([])
 const splitPositions = ref<Record<number, string>>({})
@@ -133,8 +134,72 @@ const effectiveRelationDecisions = computed(() =>
   )
 )
 
+interface SubmissionVersionMeta {
+  seq: number
+  totalForAuthor: number
+  hasNewerValidSameAuthor: boolean
+}
+
+const submissionMetaById = computed(() => {
+  const map = new Map<string, SubmissionVersionMeta>()
+  const list = draft.value?.submissions ?? []
+  const byAuthor = new Map<string, typeof list>()
+  for (const item of list) {
+    const key = item.ownerId || item.ownerName
+    const group = byAuthor.get(key) ?? []
+    group.push(item)
+    byAuthor.set(key, group)
+  }
+  for (const group of byAuthor.values()) {
+    const ordered = [...group].sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''))
+    let lastValidIndex = -1
+    ordered.forEach((item, idx) => {
+      if (item.valid) lastValidIndex = idx
+    })
+    ordered.forEach((item, idx) => {
+      map.set(item.snapshotId, {
+        seq: idx + 1,
+        totalForAuthor: ordered.length,
+        hasNewerValidSameAuthor: item.valid && lastValidIndex > idx
+      })
+    })
+  }
+  return map
+})
+
+const hasSupersededSameAuthorSnapshots = computed(() =>
+  Array.from(submissionMetaById.value.values()).some((meta) => meta.hasNewerValidSameAuthor)
+)
+
+function sourceVersionStateLabel(source: { snapshotId: string; valid: boolean }): string {
+  if (!source.valid) return '历史失效'
+  const meta = submissionMetaById.value.get(source.snapshotId)
+  return meta?.hasNewerValidSameAuthor ? '同人旧版' : '当前最新'
+}
+
+function sourceColumnLabel(source: { snapshotId: string; ownerName: string; valid: boolean }): string {
+  const meta = submissionMetaById.value.get(source.snapshotId)
+  if (!meta || meta.totalForAuthor <= 1) return source.ownerName
+  return `${source.ownerName}（第 ${meta.seq} 次提交 · ${sourceVersionStateLabel(source)}）`
+}
+
+function snapshotOwnerKey(snapshotId: string): string | null {
+  const found = draft.value?.submissions.find((s) => s.snapshotId === snapshotId)
+    ?? comparison.value?.submissions?.find((s) => s.snapshotId === snapshotId)
+    ?? rounds.value?.historicalSubmissions?.find((s) => s.snapshotId === snapshotId)
+  if (!found) return null
+  return found.ownerId || found.ownerName || null
+}
+
 const comparisonPairs = computed(() => comparison.value?.differences ?? [])
-const diffSegmentIds = computed(() => new Set(comparisonPairs.value.flatMap(pair =>
+const interAnnotatorComparisonPairs = computed(() =>
+  comparisonPairs.value.filter((pair) => {
+    const ownerA = snapshotOwnerKey(pair.snapshotA)
+    const ownerB = snapshotOwnerKey(pair.snapshotB)
+    return !ownerA || !ownerB || ownerA !== ownerB
+  })
+)
+const diffSegmentIds = computed(() => new Set(interAnnotatorComparisonPairs.value.flatMap(pair =>
   (pair.report.elementDiffs ?? []).map(diff => diff.segmentId)
 )))
 const relationPairs = computed(() => comparisonPairs.value.filter(pair => pair.report.relationDiffs?.length))
@@ -207,8 +272,15 @@ function navigateStage(event: KeyboardEvent) {
 }
 
 function sourceName(id: string) {
-  return draft.value?.submissions.find(s => s.snapshotId === id)?.ownerName
-    ?? comparison.value?.submissions?.find(s => s.snapshotId === id)?.ownerName
+  const found = draft.value?.submissions.find(s => s.snapshotId === id)
+  if (found) {
+    const meta = submissionMetaById.value.get(id)
+    if (meta && meta.totalForAuthor > 1) {
+      return `${found.ownerName}（第 ${meta.seq} 次提交 · ${sourceVersionStateLabel(found)}）`
+    }
+    return found.ownerName
+  }
+  return comparison.value?.submissions?.find(s => s.snapshotId === id)?.ownerName
     ?? rounds.value?.historicalSubmissions?.find(s => s.snapshotId === id)?.ownerName
     ?? '来源信息未返回'
 }
@@ -236,7 +308,7 @@ function elementSourceText(segmentId: string) {
   if (!decision) return '待裁定'
   if (decision.action === 'RELABEL') return '裁定者独立重标'
   const source = adoptedSource(segmentId)
-  return source ? `采纳 ${source.ownerName}` : '采纳来源待核对'
+  return source ? `采纳 ${sourceName(source.snapshotId)}` : '采纳来源待核对'
 }
 
 function boundaryDescription(position: number) {
@@ -361,13 +433,57 @@ const submittedProposals = computed(() => proposals.value.filter((proposal) => p
 const approvedMetric = (definition: MetricDefinition) =>
   definition.state === 'CONFIRMED' && definition.algorithmCode === 'BOUNDARY_JACCARD_V1' && !!definition.approvalEvidence
 const confirmedDefinitions = computed(() => definitions.value.filter(approvedMetric))
-const canRecordMetric = computed(() => !staleSegmentation.value && task.value?.kind === 'FORMAL' &&
-  confirmedDefinitions.value.some(definition => definition.id === selectedDefinition.value) && selectedProposals.value.length >= 2)
+const canRecordMetric = computed(() => !staleSegmentation.value && task.value?.kind === 'FORMAL'
+  && task.value.canAdjudicate !== false
+  && confirmedDefinitions.value.some(definition => definition.id === selectedDefinition.value)
+  && selectedProposals.value.length >= 2)
 const metricPasses = computed(() => canRecordMetric.value && selectedProposals.value.length === 2
+  && metricRecord.value?.currentContextValid !== false
   && !!metricRecord.value?.passesFormalGate
   && metricRecord.value.definitionId === selectedDefinition.value
   && metricRecord.value.inputIds.length === selectedProposals.value.length
   && metricRecord.value.inputIds.every(id => selectedProposals.value.includes(id)))
+
+function resolveMatchingMetric(definitionId: string, proposalIds: string[]): MetricView | null {
+  if (!definitionId || staleSegmentation.value || task.value?.kind !== 'FORMAL' || task.value.canAdjudicate === false) {
+    return null
+  }
+  if (!confirmedDefinitions.value.some((definition) => definition.id === definitionId)) {
+    return null
+  }
+  if (proposalIds.length < 2) {
+    return null
+  }
+  const submittedIds = new Set(submittedProposals.value.map((proposal) => proposal.segVersionId))
+  if (!proposalIds.every((id) => submittedIds.has(id))) {
+    return null
+  }
+  const currentScopeHash = segmentationComparison.value?.scopeHash ?? null
+  const activeSegId = task.value?.activeSegId ?? null
+  for (const record of persistedMetrics.value) {
+    if (record.currentContextValid === false) continue
+    if (record.definitionId !== definitionId) continue
+    if (currentScopeHash && record.scopeHash && record.scopeHash !== currentScopeHash) continue
+    if ((record.basisSegVersionId ?? null) !== activeSegId) continue
+    if (!Array.isArray(record.inputIds) || record.inputIds.length !== proposalIds.length) continue
+    const inputSet = new Set(record.inputIds)
+    if (inputSet.size !== proposalIds.length) continue
+    if (proposalIds.every((id) => inputSet.has(id))) {
+      return record
+    }
+  }
+  return null
+}
+
+function syncPersistedMetric() {
+  const matched = resolveMatchingMetric(selectedDefinition.value, selectedProposals.value)
+  metricRecord.value = matched
+  const restoredEvidence = matched?.evidence?.trim()
+  if (restoredEvidence && metricEvidence.value.trim() === savedEvidence.value) {
+    metricEvidence.value = restoredEvidence
+    savedEvidence.value = restoredEvidence
+  }
+}
 const canConfirmUnified = computed(() => !staleSegmentation.value && unifiedSpans.value.length > 0
   && (task.value?.kind === 'DEMO' || metricPasses.value))
 const proposalAuthor = (id: string) => proposals.value.find(proposal => proposal.segVersionId === id)?.ownerName ?? id
@@ -459,15 +575,17 @@ async function refreshAll() {
   error.value = ''
   try {
     const nextTask = await api.get<TaskView>(`/tasks/${taskId}`)
-    const [guide, segmentation, metrics] = await Promise.all([
+    const [guide, segmentation, metrics, recordedMetrics] = await Promise.all([
       api.get<RuleSet>(`/guides/${nextTask.guideVersionId}`),
       api.get<SegmentationComparison>(`/tasks/${taskId}/segmentation-comparison`),
       api.get<MetricDefinition[]>(`/tasks/${taskId}/metric-definitions`),
+      nextTask.kind === 'FORMAL' ? api.get<MetricView[]>(`/tasks/${taskId}/metrics`) : Promise.resolve([] as MetricView[]),
       readReviews()
     ])
     task.value = nextTask
     ruleSet.value = guide
     definitions.value = metrics
+    persistedMetrics.value = Array.isArray(recordedMetrics) ? recordedMetrics : []
     if (nextTask.unifiedConfirmed) {
       const [nextSegments, nextDraft, workspace] = await Promise.all([
         api.get<UnifiedSegment[]>(`/tasks/${taskId}/unified-segments`),
@@ -496,8 +614,12 @@ async function refreshAll() {
     }
     restoreSegmentation(segmentation)
     if (!selectedDefinition.value && confirmedDefinitions.value.length > 0) {
-      selectedDefinition.value = confirmedDefinitions.value[0].id
+      const matchedDef = confirmedDefinitions.value.find((def) =>
+        Boolean(resolveMatchingMetric(def.id, selectedProposals.value))
+      )
+      selectedDefinition.value = (matchedDef ?? confirmedDefinitions.value[0]).id
     }
+    syncPersistedMetric()
   } finally {
     loading.value = false
   }
@@ -580,7 +702,7 @@ function resetSegmentation() {
   selectedProposals.value = next.confirmed ? [...next.confirmed.proposalIds] : available
   const manualDemo = task.value?.kind === 'DEMO' && sourceCodePoints.value.length > 0 ? [sourceCodePoints.value.length] : []
   setDraftBoundaries(next.confirmed?.boundaryEnds ?? submittedProposals.value[0]?.boundaryEnds ?? manualDemo)
-  metricRecord.value = null
+  syncPersistedMetric()
   savedSegmentation.value = segmentationState.value
 }
 
@@ -624,7 +746,7 @@ function toggleProposal(id: string) {
   const index = selectedProposals.value.indexOf(id)
   if (index >= 0) selectedProposals.value.splice(index, 1)
   else selectedProposals.value.push(id)
-  metricRecord.value = null
+  syncPersistedMetric()
   if (index >= 0 && unifiedSpans.value.length) {
     setDraftBoundaries([])
     toastWarn('提案已移出来源，请从所选提案重新生成统一草案')
@@ -666,7 +788,12 @@ async function recordMetric() {
       evidence
     })
     savedEvidence.value = evidence
-    metricRecord.value = record
+    const normalizedRecord: MetricView = { ...record, currentContextValid: record.currentContextValid ?? true }
+    persistedMetrics.value = [
+      normalizedRecord,
+      ...persistedMetrics.value.filter((item) => item.id !== normalizedRecord.id)
+    ]
+    metricRecord.value = normalizedRecord
     if (record.pairCount && record.pairCount > 1) {
       toastOk('已登记各对一致率。多人正式通过口径待批准')
     } else if (record.passesFormalGate) {
@@ -880,11 +1007,16 @@ async function checkPage() {
     next.currentFinalId !== task.value.currentFinalId || next.demoState !== task.value.demoState)
     return '任务阶段已变化。' + versionChanged
   if (!next.unifiedConfirmed) {
-    const cuts = await api.get<SegmentationComparison>(path + '/segmentation-comparison')
+    const [cuts, nextMetrics] = await Promise.all([
+      api.get<SegmentationComparison>(path + '/segmentation-comparison'),
+      next.kind === 'FORMAL' ? api.get<MetricView[]>(path + '/metrics') : Promise.resolve([] as MetricView[])
+    ])
     if (cuts.confirmed) return versionChanged
     return () => {
       task.value = next
+      persistedMetrics.value = Array.isArray(nextMetrics) ? nextMetrics : []
       restoreSegmentation(cuts)
+      syncPersistedMetric()
     }
   }
   if (draft.value) {
@@ -1135,14 +1267,14 @@ onMounted(loadAll)
             <span class="note">门槛：严格大于 0.80</span>
           </div>
           <div v-if="confirmedDefinitions.length === 0" class="alert alert-warn">
-            指标口径待确认（TBD-01）。正式统一需要领域负责人书面批准。
+            当前尚无已批准的一致性计算口径。正式统一切割须先由领域负责人书面批准口径并在「一致性口径」中登记。
           </div>
           <p v-if="selectedProposals.length > 2" class="alert alert-warn">
             多人正式通过口径待批准。已获批准的双人公式可按不同作者逐对计算，结果仅供核对。
           </p>
           <label class="fld">
             指标口径
-            <select v-model="selectedDefinition" :disabled="busy" @change="metricRecord = null">
+            <select v-model="selectedDefinition" :disabled="busy" @change="syncPersistedMetric">
               <option value="">请选择</option>
               <option v-for="definition in definitions" :key="definition.id" :value="definition.id">
                 {{ definition.versionCode }}（{{ approvedMetric(definition) ? '已批准' : '候选口径待批准' }}）
@@ -1282,7 +1414,13 @@ onMounted(loadAll)
             <summary>查看全部 {{ draft?.submissions.length ?? 0 }} 份快照、来源与标注详情</summary>
             <div class="disclosure-body">
               <div v-for="submission in draft?.submissions" :key="submission.snapshotId" class="source-detail">
-                <h3>{{ submission.ownerName }} · {{ submission.valid ? '有效' : '历史失效' }}</h3>
+                <h3>
+                  {{ submission.ownerName }}
+                  <template v-if="(submissionMetaById.get(submission.snapshotId)?.totalForAuthor ?? 1) > 1">
+                    · 第 {{ submissionMetaById.get(submission.snapshotId)?.seq }} 次提交（{{ sourceVersionStateLabel(submission) }}）
+                  </template>
+                  <template v-else> · {{ submission.valid ? '有效' : '历史失效' }}</template>
+                </h3>
                 <p>{{ formatDate(submission.submittedAt) }}</p>
                 <p>快照：<code>{{ submission.snapshotId }}</code></p>
                 <p>内容哈希：<code>{{ submission.contentHash }}</code></p>
@@ -1292,6 +1430,9 @@ onMounted(loadAll)
             </div>
           </details>
         </div>
+        <p v-if="hasSupersededSameAuthorSnapshots" class="note mt-sm" style="margin-bottom: 0">
+          当前快照列表包含同一标注员的多次提交：仅「当前最新」代表其最新独立标注，「同人旧版」仅作历史留痕核对。
+        </p>
       </section>
 
       <StructuredMetricsPanel
@@ -1333,7 +1474,17 @@ onMounted(loadAll)
               <tr>
                 <th style="width: 96px">片段</th>
                 <th>原文</th>
-                <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">{{ source.ownerName }}</th>
+                <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">
+                  <div>{{ source.ownerName }}</div>
+                  <div v-if="(submissionMetaById.get(source.snapshotId)?.totalForAuthor ?? 1) > 1" class="source-version-meta">
+                    <span
+                      class="chip"
+                      :class="!source.valid || submissionMetaById.get(source.snapshotId)?.hasNewerValidSameAuthor ? 'chip-wait' : 'chip-ok'"
+                    >
+                      第 {{ submissionMetaById.get(source.snapshotId)?.seq }} 次提交 · {{ sourceVersionStateLabel(source) }}
+                    </span>
+                  </div>
+                </th>
                 <th style="width: 140px">当前裁定</th>
                 <th style="width: 300px">裁定操作（采纳 / 重标 / 撤销）</th>
               </tr>
@@ -1357,14 +1508,14 @@ onMounted(loadAll)
                   </div>
                 </td>
                 <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
-                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName"
+                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="sourceColumnLabel(source)"
                   class="element-source-cell" :class="{ 'is-adopted-source': adoptedSource(segment.segmentId)?.snapshotId === source.snapshotId }">
                   <div class="source-label-row">
                     <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
                     <span v-if="adoptedSource(segment.segmentId)?.snapshotId === source.snapshotId" class="adopted-mark">✓ 已采纳</span>
                   </div>
                   <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
-                    @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>
+                    @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}<template v-if="(submissionMetaById.get(source.snapshotId)?.totalForAuthor ?? 1) > 1">（第 {{ submissionMetaById.get(source.snapshotId)?.seq }} 次）</template></button>
                 </td>
                 <td data-column="当前裁定">
                   <LabelBadge :code="currentElement(segment.segmentId)?.labelCode" />
@@ -1531,8 +1682,17 @@ onMounted(loadAll)
           <div v-for="submission in draft.submissions" :key="submission.snapshotId" class="adj-card">
             <h4>
               {{ submission.ownerName }}
-              <span v-if="submission.valid" class="pill pill-ok">有效</span>
-              <span v-else class="pill pill-off">历史失效</span>
+              <span
+                v-if="(submissionMetaById.get(submission.snapshotId)?.totalForAuthor ?? 1) > 1"
+                class="chip"
+                :class="!submission.valid || submissionMetaById.get(submission.snapshotId)?.hasNewerValidSameAuthor ? 'chip-wait' : 'chip-ok'"
+              >
+                第 {{ submissionMetaById.get(submission.snapshotId)?.seq }} 次提交
+              </span>
+              <span v-if="!submission.valid" class="pill pill-off">历史失效</span>
+              <span v-else-if="submissionMetaById.get(submission.snapshotId)?.hasNewerValidSameAuthor" class="pill pill-demo">同人旧版</span>
+              <span v-else-if="(submissionMetaById.get(submission.snapshotId)?.totalForAuthor ?? 1) > 1" class="pill pill-ok">当前最新</span>
+              <span v-else class="pill pill-ok">有效</span>
             </h4>
             <div class="snap">{{ formatDate(submission.submittedAt) }}</div>
             <details class="snapshot-details">
@@ -1962,6 +2122,7 @@ onMounted(loadAll)
 .round-source-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .round-source-list code, .relation-target-key { overflow-wrap: anywhere; white-space: normal; }
 .element-source-cell { min-width: 132px; }
+.source-version-meta { margin-top: 4px; font-weight: 400; }
 .element-source-cell.is-adopted-source { background: rgba(29, 102, 71, 0.055); }
 .source-label-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .adopted-mark { font-size: 13.5px; font-weight: 600; color: var(--ok); white-space: nowrap; }

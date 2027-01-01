@@ -11,7 +11,7 @@ import { canPublishDemo, isTaskCompleted } from '@/utils/taskWorkflow'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { hasRole } from '@/stores/session'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { demoStateLabel, roleLabel, taskKindLabel } from '@/utils/task'
+import { demoReviewStageLabel, roleLabel, taskKindLabel } from '@/utils/task'
 
 const tasks = ref<TaskView[]>([])
 const loading = ref(true)
@@ -168,10 +168,16 @@ let pendingPublication: { signature: string; key: string } | undefined
 
 async function submitDemo(task: TaskView) {
   if (busy.value) return
+  if (!task.demoPreparedId) {
+    const promptMsg = !task.unifiedConfirmed
+      ? '当前尚未完成统一切割与示范稿最终确认（后续确认统一切割时审核状态会重置为准备中）。确认仍要提前提交审核（进入审核中）？'
+      : '当前尚未在裁定工作台完成「确认待审核示范稿」（最终确认）。提前进入「审核中」后，仍须由指定审核人先完成示范稿最终确认，方可「审核通过并发布」。确认继续提交审核？'
+    if (!window.confirm(promptMsg)) return
+  }
   busy.value = true
   try {
     await api.post(`/tasks/${task.id}/demo/submit`, {})
-    await load(page.value, '已提交指定审核人审核')
+    await load(page.value, task.demoPreparedId ? '已提交指定审核人进行发布审核' : '已进入审核中状态，待审核人完成示范稿最终确认后可发布')
   } catch (e) {
     reportWriteError(e)
   } finally {
@@ -307,7 +313,7 @@ onMounted(() => load())
           <h2 class="task-name" :title="task.name">{{ task.name }}</h2>
           <div class="task-tags">
             <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
-            <span v-if="task.demoState" class="task-meta-text">{{ demoStateLabel(task.demoState) }}</span>
+            <span v-if="task.demoState" class="task-meta-text">{{ demoReviewStageLabel(task) }}</span>
             <span v-if="task.answerPublic" class="task-meta-text">公开答案</span>
             <span v-if="task.pendingReviews > 0" class="pill pill-err">待专家复核 {{ task.pendingReviews }}</span>
           </div>
@@ -332,7 +338,9 @@ onMounted(() => load())
           <button
             v-if="task.kind === 'DEMO' && task.myRole === 'MANAGER' && (task.demoState === 'PREPARING' || task.demoState === 'REJECTED')"
             type="button"
-            class="btn-mini btn-mini-warn"
+            class="btn-mini"
+            :class="{ 'btn-mini-warn': Boolean(task.demoPreparedId) }"
+            :title="task.demoPreparedId ? '示范稿已最终确认，提交指定审核人执行发布审核' : '建议待审核人完成示范稿最终确认后再提交发布审核'"
             :disabled="!!memberEdit || busy || loading || !!error"
             @click="submitDemo(task)"
           >
@@ -340,7 +348,7 @@ onMounted(() => load())
           </button>
           <template v-if="task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'">
             <button type="button" class="btn-mini btn-mini-ok" :disabled="!!memberEdit || busy || loading || !!error || !canPublishDemo(task)" @click="reviewDemo(task, true)">审核通过并发布</button>
-            <span v-if="!canPublishDemo(task)" class="note">请先在裁定工作台确认待审核示范稿。</span>
+            <span v-if="!canPublishDemo(task)" class="note">审核中：请先在裁定工作台完成「确认待审核示范稿」（最终确认）后再发布，或点击退回。</span>
             <span class="action-sep" aria-hidden="true"></span>
             <button type="button" class="btn-mini btn-mini-danger" :disabled="!!memberEdit || busy || loading || !!error" @click="reviewDemo(task, false)">退回</button>
           </template>

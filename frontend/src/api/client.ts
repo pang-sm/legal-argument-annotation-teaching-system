@@ -148,7 +148,9 @@ export function errorMessage(error: unknown): string {
     } else if (error.code === 'CSRF_FAILED') {
       message = '会话校验失败，请重新登录'
     } else if (error.status === 401) {
-      message = `${message}；请重新登录后重试`
+      if (!/不正确|已停用|重新登录/.test(message)) {
+        message = `${message}；请重新登录后重试`
+      }
     } else if (error.status === 403) {
       message = `${message}；请检查当前角色权限及资源归属`
     }

@@ -10,7 +10,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import TeachingSummaryHotspots from '@/components/TeachingSummaryHotspots.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { teachingCandidates, teachingEligibilityLabel, canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { teachingCandidates, teachingEligibilityLabel, canonicalTeachingRelation, readableTeachingRelation, teachingAnswerText, teachingFeedbackActualText, teachingDimension, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { formatDate } from '@/utils/task'
 import { documentTypeLabel } from '@/utils/presentation'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
@@ -550,7 +550,7 @@ onMounted(loadAll)
                         <section v-for="item in row.differences" :key="item.feedbackId ?? item.itemKey" class="mt-sm">
                           <b>{{ teachingQuestionTitle(item.dimension, item.itemKey) }}</b>
                           <p>{{ teachingFeedbackStatus(item) }}</p>
-                          <p>作答：{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</p>
+                          <p>作答：{{ teachingFeedbackActualText(item, labelOptions) }}</p>
                           <p>标准：{{ teachingAnswerText(item.expected, item.dimension, labelOptions) }}</p>
                           <p>{{ item.difference }}<span v-if="item.guideRef"> · {{ guideReferenceText(item.guideRef) }}</span></p>
                           <label v-if="item.feedbackId" class="note">

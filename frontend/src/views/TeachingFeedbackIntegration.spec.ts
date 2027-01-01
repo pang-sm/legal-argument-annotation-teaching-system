@@ -54,6 +54,22 @@ describe('试标反馈与教师汇总共用计分口径', () => {
     expect(wrapper.findAll('.feedback-card')).toHaveLength(5)
   })
 
+  it('历史或异常漏标关系记录即使携带其他已建关系，我的答案仍明确显示未建立该关系', async () => {
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.includes('/guides/')) return guide
+      if (path.endsWith('/attempts/me')) return submitted
+      if (path.endsWith('/feedback')) return [
+        { ...relation, answerStatus: 'NOT_ANSWERED', actual: 'J(P:S2,P:S4)', difference: '未建立该题要求的片段关系' }
+      ]
+      return activity
+    })
+    await render(AttemptView)
+    const card = wrapper.get('.feedback-card')
+    expect(card.text()).toContain('漏标 / 未作答')
+    expect(card.text()).toContain('（未建立该关系）')
+    expect(card.text()).not.toContain('组合关系')
+  })
+
   it('定位同文片段按键打开原文，切换历史后清除旧高亮与筛选', async () => {
     await render(AttemptView)
     await button('仅看差异').trigger('click')

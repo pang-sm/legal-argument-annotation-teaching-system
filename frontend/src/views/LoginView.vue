@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { accountRoleLabel } from '@/utils/presentation'
+import { accountRoleLabel, splitDiagnosticMessage } from '@/utils/presentation'
 import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '@/stores/session'
 import { errorMessage } from '@/api/client'
@@ -139,7 +139,12 @@ async function submit() {
           <span aria-hidden="true">⟶</span>
         </button>
         <div class="feedback">
-          <p v-if="error" role="alert">{{ error }}</p>
+          <p
+            v-if="error"
+            role="alert"
+            :title="splitDiagnosticMessage(error).requestId ? `诊断请求编号：${splitDiagnosticMessage(error).requestId}` : undefined"
+            :data-request-id="splitDiagnosticMessage(error).requestId"
+          >{{ splitDiagnosticMessage(error).message }}</p>
           <p v-else-if="signup">注册后可在首页申请学生或标注员角色，经管理员审批生效。</p>
         </div>
       </form>

@@ -209,4 +209,79 @@ class DemoReviewIT extends SupportFlows {
         assertThat(approved.getStatusCode().value()).isEqualTo(409);
         assertThat(approved.getBody().get("code")).isEqualTo("NO_FINAL_RESULT");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void demoAutomaticComparisonDoesNotMistakeSameAnnotatorHistoryForIndependentDisagreement() {
+        String creator = uniqueLogin("demo3-creator");
+        String annotatorA = uniqueLogin("demo3-anna");
+        String annotatorB = uniqueLogin("demo3-annb");
+        String reviewer = uniqueLogin("demo3-reviewer");
+        UUID creatorId = fixtures.user(creator, "CREATOR");
+        UUID annotatorAId = fixtures.user(annotatorA, "ANNOTATOR");
+        UUID annotatorBId = fixtures.user(annotatorB, "ANNOTATOR");
+        UUID reviewerId = fixtures.user(reviewer, "ADJUDICATOR");
+        UUID guideId = fixtures.guide(creatorId);
+        var document = fixtures.document(creatorId, "丙".repeat(40), true);
+
+        TestApi.Session creatorSession = login(creator);
+        ResponseEntity<Map> created = api().post(creatorSession, "/api/v1/tasks", Map.of(
+                "name", "DEMO 多版本来源核对",
+                "scopeId", document.scopeId().toString(),
+                "guideVersionId", guideId.toString(),
+                "kind", "DEMO",
+                "annotatorIds", List.of(annotatorAId.toString(), annotatorBId.toString()),
+                "adjudicatorId", reviewerId.toString()), Map.class);
+        UUID taskId = UUID.fromString(String.valueOf(created.getBody().get("id")));
+        List<Map<String, Object>> spans = spans(20, 40);
+        saveProposal(annotatorA, taskId, spans, 0);
+        long propRev = ((Number) getProposal(annotatorA, taskId).get("revision")).longValue();
+        submitProposal(annotatorA, taskId, propRev);
+        String proposalId = String.valueOf(getProposal(annotatorA, taskId).get("segVersionId"));
+
+        TestApi.Session reviewerSession = login(reviewer);
+        var unified = confirmUnified(reviewerSession, taskId, List.of(proposalId), spans, UUID.randomUUID());
+        UUID segVersionId = UUID.fromString(String.valueOf(unified.getBody().get("unifiedId")));
+
+        List<Map<String, Object>> segments = (List<Map<String, Object>>) getDraft(annotatorA, taskId).get("segments");
+        String seg1 = String.valueOf(segments.get(0).get("segmentId"));
+        String seg2 = String.valueOf(segments.get(1).get("segmentId"));
+
+        var savedV1 = saveDraft(annotatorA, taskId, List.of(
+                Map.of("segmentId", seg1, "labelCode", "SF"),
+                Map.of("segmentId", seg2, "labelCode", "SF")), List.of(), List.of(), 0);
+        var subV1 = submitAnnotation(annotatorA, taskId, ((Number) savedV1.getBody().get("revision")).longValue(), segVersionId);
+        String snapA1 = String.valueOf(subV1.getBody().get("snapshotId"));
+
+        var savedV2 = saveDraft(annotatorA, taskId, List.of(
+                Map.of("segmentId", seg1, "labelCode", "GF"),
+                Map.of("segmentId", seg2, "labelCode", "SF")), List.of(), List.of(),
+                ((Number) savedV1.getBody().get("revision")).longValue());
+        var subV2 = submitAnnotation(annotatorA, taskId, ((Number) savedV2.getBody().get("revision")).longValue(), segVersionId);
+        String snapA2 = String.valueOf(subV2.getBody().get("snapshotId"));
+
+        // 仅有同一准备人的两次提交时，默认自动对比不得将旧版误判为独立人员分歧
+        var singleAuthorCmp = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/comparisons",
+                Map.of("segVersionId", segVersionId), Map.class).getBody();
+        assertThat((List<?>) singleAuthorCmp.get("differences")).isEmpty();
+
+        // 显式指定两个历史快照时，仍保留版本间差异比对能力
+        var explicitHistoryCmp = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/comparisons",
+                Map.of("segVersionId", segVersionId, "snapshotIds", List.of(snapA1, snapA2)), Map.class).getBody();
+        assertThat((List<?>) explicitHistoryCmp.get("differences")).hasSize(1);
+
+        // 第二位人员提交与 A 最新版一致的结果时，旧快照 snapA1 不应制造虚假分歧
+        var savedB = saveDraft(annotatorB, taskId, List.of(
+                Map.of("segmentId", seg1, "labelCode", "GF"),
+                Map.of("segmentId", seg2, "labelCode", "SF")), List.of(), List.of(), 0);
+        String snapB1 = String.valueOf(submitAnnotation(annotatorB, taskId,
+                ((Number) savedB.getBody().get("revision")).longValue(), segVersionId).getBody().get("snapshotId"));
+        var twoAuthorCmp = api().post(reviewerSession, "/api/v1/tasks/" + taskId + "/comparisons",
+                Map.of("segVersionId", segVersionId), Map.class).getBody();
+        List<Map<String, Object>> pairs = (List<Map<String, Object>>) twoAuthorCmp.get("differences");
+        assertThat(pairs).hasSize(1);
+        assertThat(List.of(pairs.getFirst().get("snapshotA"), pairs.getFirst().get("snapshotB")))
+                .containsExactlyInAnyOrder(snapA2, snapB1);
+        assertThat(((Map<?, ?>) pairs.getFirst().get("report")).get("totalDifferences")).isEqualTo(0);
+    }
 }

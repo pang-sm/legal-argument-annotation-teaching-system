@@ -25,6 +25,21 @@ let dragStartY = 0
 let dragScrollLeft = 0
 let dragScrollTop = 0
 const zoomSteps = [0.75, 1, 1.25, 1.5] as const
+const MIN_FIT_ZOOM = 0.35
+const MAX_FIT_ZOOM = 1.5
+const CONTENT_PAD = 24
+
+function nodeHalfWidth(node: GraphNode): number {
+  if (node.kind === 'PROP') return (node.width || 78) / 2
+  if (node.relation === 'I') return 17
+  return Math.max(14, (node.width || 28) / 2)
+}
+
+function nodeHalfHeight(node: GraphNode): number {
+  if (node.kind === 'PROP') return (node.height || 42) / 2
+  if (node.relation === 'I') return 13
+  return Math.max(14, (node.height || 28) / 2)
+}
 
 function onCanvasPointerDown(event: PointerEvent) {
   if (event.button !== 0 || dragPointer !== null) return
@@ -96,13 +111,69 @@ const bounds = computed(() => {
   const y = Math.max(0, Math.min(...selected.map(n => n.y - n.height / 2)) - 32)
   return { x, y, width: Math.max(...selected.map(n => n.x + n.width / 2)) + 32 - x, height: Math.max(...selected.map(n => n.y + n.height / 2)) + 32 - y }
 })
+const contentBounds = computed(() => {
+  if (!nodes.value.length) {
+    return {
+      minX: 0,
+      minY: 0,
+      maxX: width.value,
+      maxY: height.value,
+      centerX: width.value / 2,
+      centerY: height.value / 2
+    }
+  }
+  const minX = Math.max(0, Math.min(...nodes.value.map(n => n.x - nodeHalfWidth(n))) - CONTENT_PAD)
+  const minY = Math.max(0, Math.min(...nodes.value.map(n => n.y - nodeHalfHeight(n))) - CONTENT_PAD)
+  const maxX = Math.max(...nodes.value.map(n => n.x + nodeHalfWidth(n))) + CONTENT_PAD
+  const maxY = Math.max(...nodes.value.map(n => n.y + nodeHalfHeight(n))) + CONTENT_PAD
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2
+  }
+})
 function setZoom(value: number) { focused.value = false; zoom.value = value }
-function fitView() {
+async function fitView() {
   focused.value = false
   const area = scrollArea.value
-  // Fit width without shrinking default text below the 14px readability floor.
-  zoom.value = area ? Math.max(1, Math.min(1.5, (area.clientWidth - 24) / width.value)) : 1
-  area?.scrollTo?.({ left: 0, top: 0 })
+  if (!area || area.clientWidth <= 0) {
+    zoom.value = 1
+    return
+  }
+  const style = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(area) : null
+  const padX = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0
+  const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0
+  const insetX = padX > 0 ? padX + 8 : 24
+  const insetY = padY > 0 ? padY + 8 : 24
+  const availW = Math.max(120, area.clientWidth - insetX)
+
+  const maxH = style ? parseFloat(style.maxHeight || '') : NaN
+  const rawH = area.scrollHeight <= area.clientHeight + 1 && Number.isFinite(maxH) && maxH > area.clientHeight
+    ? maxH
+    : area.clientHeight
+  const availH = rawH > 0 ? Math.max(100, rawH - insetY) : Number.POSITIVE_INFINITY
+
+  const targetW = Math.max(width.value, contentBounds.value.maxX)
+  const targetH = Math.max(height.value, contentBounds.value.maxY)
+  const fitted = Math.min(availW / targetW, availH / targetH)
+  const clamped = Math.max(MIN_FIT_ZOOM, Math.min(MAX_FIT_ZOOM, fitted))
+  zoom.value = Math.floor(clamped * 1000) / 1000
+
+  await nextTick()
+  const currentArea = scrollArea.value
+  if (!currentArea) return
+  const scaledW = Math.round(bounds.value.width * zoom.value)
+  const scaledH = Math.round(bounds.value.height * zoom.value)
+  const left = scaledW > availW
+    ? Math.max(0, Math.round((contentBounds.value.centerX - bounds.value.x) * zoom.value - currentArea.clientWidth / 2))
+    : 0
+  const top = scaledH > availH
+    ? Math.max(0, Math.round((contentBounds.value.centerY - bounds.value.y) * zoom.value - currentArea.clientHeight / 2))
+    : 0
+  currentArea.scrollTo?.({ left, top })
 }
 async function locateSelected() {
   focused.value = false
@@ -240,6 +311,13 @@ function clearHighlight() {
         >
           {{ Math.round(step * 100) }}%
         </button>
+        <span
+          v-if="!zoomSteps.includes(zoom as (typeof zoomSteps)[number])"
+          class="graph-zoom-current"
+          aria-live="polite"
+        >
+          {{ Math.round(zoom * 100) }}%
+        </span>
       </div>
     </div>
 

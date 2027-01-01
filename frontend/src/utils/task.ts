@@ -19,6 +19,25 @@ export function demoStateLabel(state?: string | null): string {
   }
 }
 
+export function demoReviewStageLabel(
+  task: Pick<TaskView, 'demoState' | 'demoPreparedId' | 'publishedDemoId' | 'unifiedConfirmed'>
+): string {
+  switch (task.demoState) {
+    case 'PUBLISHED':
+      return '已审核发布'
+    case 'REJECTED':
+      return '审核已退回'
+    case 'IN_REVIEW':
+      if (task.demoPreparedId) return '审核中 · 待审核发布'
+      if (!task.unifiedConfirmed) return '审核中 · 待统一切割与最终确认'
+      return '审核中 · 待最终确认示范稿'
+    case 'PREPARING':
+      return task.demoPreparedId ? '已最终确认 · 待提交审核' : '准备中'
+    default:
+      return ''
+  }
+}
+
 export function roleLabel(role: string): string {
   switch (role) {
     case 'MANAGER':

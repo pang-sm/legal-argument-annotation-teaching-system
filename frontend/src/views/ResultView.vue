@@ -13,7 +13,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import TaskWorkflowProgress from '@/components/TaskWorkflowProgress.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { documentTypeLabel } from '@/utils/presentation'
+import { documentTypeLabel, exportErrorCodeLabel, validationIssueCodeLabel } from '@/utils/presentation'
 import { formatDate, taskKindLabel } from '@/utils/task'
 
 interface SnapshotSummary {
@@ -106,7 +106,8 @@ const caseFields = computed(() => Object.entries(result.value?.document?.caseMet
   .map(([key, value]) => ({ label: metadataLabels[key] ?? key, value })))
 const validityReasons: Record<string, string> = {
   ADJUDICATION_CHANGED: '人工裁定已更新', SEGMENTATION_REPLACED: '统一切割已更换', FINAL_REPLACED: '后续最终版已确认',
-  COMPARISON_ROUND_REPLACED: '比较轮已更换', COMPARISON_SOURCE_INVALID: '冻结来源已失效'
+  DEMO_REPLACED: '后续示范稿已更新替代', COMPARISON_ROUND_REPLACED: '比较轮已更换', COMPARISON_SOURCE_INVALID: '冻结来源已失效',
+  SOURCE_WITHDRAWN: '标注员已撤回该次提交', SOURCE_INVALIDATED: '裁定者已判定该来源失效'
 }
 const decisionActions: Record<string, string> = {
   ADOPT: '采纳', RELABEL: '重新标注', EXCLUDE: '明确不采纳', KEEP_CURRENT: '保留当前结构', REVOKE: '撤销', CONFIRM_GRAPH: '确认图示'
@@ -428,11 +429,11 @@ onMounted(loadAll)
                 <td><b>{{ record.format }}</b></td>
                 <td>
                   <span :class="['SUCCESS', 'SUCCEEDED'].includes(record.state) ? 'chip chip-ok' : 'chip chip-bad'">
-                    {{ ['SUCCESS', 'SUCCEEDED'].includes(record.state) ? '成功' : '失败' }}{{ record.errorCode ? ' · ' + record.errorCode : '' }}
+                    {{ ['SUCCESS', 'SUCCEEDED'].includes(record.state) ? '成功' : '失败' }}{{ record.errorCode ? ' · ' + exportErrorCodeLabel(record.errorCode) : '' }}
                   </span>
                   <details class="technical-details">
                     <summary>导出记录详情</summary>
-                    <p>记录 <code>{{ record.id }}</code> · {{ record.state }}</p>
+                    <p>记录 <code>{{ record.id }}</code> · {{ ['SUCCESS', 'SUCCEEDED'].includes(record.state) ? '已生成' : '未生成' }}（<code>{{ record.errorCode ?? record.state }}</code>）</p>
                     <p v-if="record.requestedBy">导出人 <code>{{ record.requestedBy }}</code></p>
                     <p v-if="record.contentHash">文件摘要 <code>{{ record.contentHash }}</code></p>
                     <a v-if="record.fileId && ['SUCCESS', 'SUCCEEDED'].includes(record.state) && !blocked &&
@@ -588,7 +589,7 @@ onMounted(loadAll)
 
         <div v-if="bundle.warnings.length" class="mt">
           <div v-for="(warning, index) in bundle.warnings" :key="index" class="alert alert-warn">
-            <b>{{ warning.code }}</b>{{ warning.message }}
+            <b :title="warning.code">{{ validationIssueCodeLabel(warning.code) }}</b>{{ warning.message }}
           </div>
         </div>
       </section>

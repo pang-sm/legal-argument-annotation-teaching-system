@@ -2036,7 +2036,19 @@ textarea.fld:focus {
   flex-wrap: wrap;
 }
 
+.graph-zoom-current {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-xs);
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
 .svg-wrap {
+  display: flex;
   background: #fcfbf8;
   background-image: radial-gradient(#dfd9cc 0.9px, transparent 0.9px);
   background-size: 20px 20px;
@@ -2050,7 +2062,7 @@ textarea.fld:focus {
 
 .arg-svg {
   display: block;
-  margin: 0 auto;
+  margin: auto;
   flex: none;
   max-width: none;
   height: auto;
@@ -2719,21 +2731,26 @@ textarea.fld:focus {
  * ========================================================================= */
 .toast-host {
   position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
+  right: 20px;
+  bottom: 20px;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
   z-index: 120;
   pointer-events: none;
-  max-width: min(520px, 92vw);
+  max-width: min(440px, calc(100vw - 32px));
+}
+
+.shell-auth .toast-host {
+  top: 20px;
+  bottom: auto;
 }
 
 .toast {
   background: var(--ink-action);
   color: #fffefc;
-  padding: 11px 18px;
+  padding: 10px 14px 10px 16px;
   border-radius: var(--radius-sm);
   font-size: 14px;
   box-shadow: var(--shadow-lg);
@@ -2742,6 +2759,40 @@ textarea.fld:focus {
   gap: 10px;
   line-height: 1.45;
   border: 1px solid rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+}
+
+.toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-count {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fffefc;
+}
+
+.toast-close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 254, 252, 0.72);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.toast-close:hover {
+  color: #fffefc;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .toast-dot {

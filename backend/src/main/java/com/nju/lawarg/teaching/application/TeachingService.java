@@ -727,6 +727,7 @@ public class TeachingService {
         int archivedComparable = 0;
         for (var row : rows) {
             var expectedValue = Json.readTree(row.expectedValue());
+            String expectedText = AnswerComparator.expectedText(row.dimension(), expectedValue);
             var actualValue = row.actualValue() == null ? null : Json.readTree(row.actualValue());
             String actual = actualValue == null ? "" : actualValue.path("actual").asText("");
             String status;
@@ -763,8 +764,9 @@ public class TeachingService {
                                     submittedRelations = comparator.canonicalKeys(
                                             Json.read(snapshot.payload(), TeachingAttemptPayload.class));
                                 }
-                                if (!submittedRelations.isEmpty()) {
-                                    actual = String.join("；", submittedRelations);
+                                List<String> matching = comparator.matchingAttemptedRelations(expectedText, submittedRelations);
+                                if (!matching.isEmpty()) {
+                                    actual = String.join("；", matching);
                                 }
                             }
                             status = actual.isEmpty() || actual.startsWith("（未") ? "NOT_ANSWERED" : "ANSWERED";
@@ -777,7 +779,7 @@ public class TeachingService {
                     }
                 }
             }
-            items.add(new FeedbackView(row.feedbackId(), row.itemKey(), row.dimension(), AnswerComparator.expectedText(row.dimension(), expectedValue),
+            items.add(new FeedbackView(row.feedbackId(), row.itemKey(), row.dimension(), expectedText,
                     actual, itemCorrect, difference, row.guideRef(), snapshot.answerKeyId(), snapshot.answerVersion(), status));
         }
         var historicalScore = archivedComparable == comparable ? null : new Score(archivedCorrect, archivedComparable);

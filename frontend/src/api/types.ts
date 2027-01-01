@@ -664,6 +664,7 @@ export interface MetricView {
   createdAt?: string
   basisSegVersionId?: string | null
   passesFormalGate?: boolean
+  currentContextValid?: boolean
   pairs?: {
     leftOwnerId: string
     rightOwnerId: string

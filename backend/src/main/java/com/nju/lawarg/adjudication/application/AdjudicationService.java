@@ -143,7 +143,13 @@ public class AdjudicationService implements ReviewProgressPort {
                     members.forEach(member -> views.add(annotations.load(taskId, member.snapshotId())));
                 }
             } else {
-                views.addAll(annotations.personalSnapshots(taskId, ctx.activeSegId()));
+                Map<UUID, SnapshotReadPort.SnapshotView> latestValidByOwner = new LinkedHashMap<>();
+                for (var candidate : annotations.personalSnapshots(taskId, ctx.activeSegId())) {
+                    if (candidate.valid() && candidate.ownerId() != null) {
+                        latestValidByOwner.put(candidate.ownerId(), candidate);
+                    }
+                }
+                views.addAll(latestValidByOwner.values());
             }
         } else {
             for (UUID id : new LinkedHashSet<>(snapshotIds)) {

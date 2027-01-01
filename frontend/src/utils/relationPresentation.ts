@@ -14,6 +14,9 @@ export const relationDiffKindLabels: Record<string, string> = {
   EXTRA: '多出结构',
   DIFFERENT: '结构差异',
   MEMBER: '成员不同',
+  MEMBERS: '成员或结构不同',
+  ONLY_A: '仅第一份包含',
+  ONLY_B: '仅第二份包含',
   KIND: '类型不同',
   NESTING: '嵌套层级不同'
 }

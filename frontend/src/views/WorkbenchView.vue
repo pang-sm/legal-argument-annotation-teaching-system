@@ -13,6 +13,7 @@ import { useSegmentationProposal } from '@/composables/useSegmentationProposal'
 import { useAnnotationDraft } from '@/composables/useAnnotationDraft'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { extractLabelName, groupLabelsByGuide, resolveSectionTitle } from '@/utils/labelGuide'
+import { validationIssueCodeLabel } from '@/utils/presentation'
 import { roleLabel } from '@/utils/task'
 
 type Stage = 'segment' | 'element' | 'relation' | 'graph'
@@ -972,7 +973,7 @@ onMounted(loadAll)
 
             <div v-if="draft?.warnings?.length" class="mt-sm">
               <div v-for="(warning, index) in draft.warnings" :key="index" class="alert alert-warn">
-                <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
+                <b :title="warning.code">{{ validationIssueCodeLabel(warning.code) }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
                 {{ warning.message }}
               </div>
             </div>

@@ -11,7 +11,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import TeachingFeedbackSummary, { type FeedbackFilter } from '@/components/TeachingFeedbackSummary.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { canonicalTeachingRelation, feedbackOutcome, teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
+import { canonicalTeachingRelation, feedbackOutcome, teachingAnswerText, teachingFeedbackActualText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -490,7 +490,7 @@ onMounted(loadAll)
                 （{{ item.outcome === 'omitted' ? '漏标 / 未作答' : '误标' }}）
               </span>
             </span>
-            <strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong>
+            <strong>{{ teachingFeedbackActualText(item, labelOptions) }}</strong>
           </div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
           <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南' }}</router-link></div>

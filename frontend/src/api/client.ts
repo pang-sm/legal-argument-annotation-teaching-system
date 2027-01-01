@@ -48,12 +48,11 @@ interface RequestOptions {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const sessionCheck = path === '/auth/logout' || path === '/auth/me'
-  const write = options.method && options.method !== 'GET' && !(options.body instanceof FormData)
-  if (!sessionCheck && !write) return sendRequest<T>(path, options)
+  if (options.body instanceof FormData) return sendRequest<T>(path, options)
 
   // 中止本地等待不能撤销服务器的写入。计时覆盖响应正文，调用方核实后再决定是否重试。
   const controller = new AbortController()
-  const timeout = new DOMException('请求超时，请核实操作结果后再重试', 'TimeoutError')
+  const timeout = new DOMException(options.method ? '请求超时，请核实操作结果后再重试' : '读取超时，请重试', 'TimeoutError')
   const timer = setTimeout(() => controller.abort(timeout), sessionCheck ? 12_000 : 60_000)
   try {
     return await sendRequest<T>(path, options, controller.signal)
@@ -149,7 +148,9 @@ export function errorMessage(error: unknown): string {
     } else if (error.code === 'CSRF_FAILED') {
       message = '会话校验失败，请重新登录'
     } else if (error.status === 401) {
-      message = `${message}；请重新登录后重试`
+      if (!/不正确|已停用|重新登录/.test(message)) {
+        message = `${message}；请重新登录后重试`
+      }
     } else if (error.status === 403) {
       message = `${message}；请检查当前角色权限及资源归属`
     }

@@ -203,7 +203,7 @@ onMounted(load)
       <div class="card-head">
         <h2>已登记版本</h2>
         <span class="spacer"></span>
-        <label>状态
+        <label class="fld inline">状态
           <select v-model="state" @change="page = 1; load()">
             <option value="">全部</option><option value="ACTIVE">当前生效</option>
             <option value="DRAFT">待启用草稿</option><option value="ARCHIVED">历史归档</option>

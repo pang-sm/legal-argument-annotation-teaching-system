@@ -207,6 +207,8 @@ def teach(teacher, student, early, demo_id):
     student.goto('/attempt/' + activity['id'])
     student.get_by_label('S1 要素类型').select_option('SF')
     send(student, button(student, '保存草稿'), '/attempts/me', 'PUT')
+    student.reload()
+    expect(student.get_by_label('S1 要素类型')).to_have_value('SF')
     expect(student.locator('.feedback-expected')).to_have_count(0)
     teacher.get_by_label('S1 标准要素类型').select_option('SF')
     with teacher.expect_response(lambda r: r.request.method == 'POST' and
@@ -220,6 +222,9 @@ def teach(teacher, student, early, demo_id):
     report = student.get_by_role('region', name='本次试标反馈')
     expect(report).to_contain_text('本次答案版本 v1')
     expect(report.locator('.feedback-expected')).to_contain_text('SF')
+    teacher.reload()
+    expect(teacher.locator('main')).to_contain_text('当前成员 2 人，已提交 2 人')
+    assert read(teacher, '/activities/' + activity['id'] + '/summary')['submittedCount'] == 2
     print('Teaching feedback', activity['id'])
 
 

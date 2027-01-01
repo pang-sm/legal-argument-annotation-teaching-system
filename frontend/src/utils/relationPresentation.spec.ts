@@ -32,5 +32,8 @@ describe('关系裁定中文语义与原文证据解析', () => {
     expect(extractRelationRootKind('M(P1, P2)')).toBe('M')
     expect(relationDiffKindLabel('DIRECTION')).toBe('方向不同')
     expect(relationDiffKindLabel('MISSING')).toBe('单方缺失')
+    expect(relationDiffKindLabel('MEMBERS')).toBe('成员或结构不同')
+    expect(relationDiffKindLabel('ONLY_A')).toBe('仅第一份包含')
+    expect(relationDiffKindLabel('ONLY_B')).toBe('仅第二份包含')
   })
 })

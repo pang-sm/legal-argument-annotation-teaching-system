@@ -65,6 +65,124 @@ describe('正式切割的一致率显示与确认', () => {
       expect.objectContaining({ metricId: 'metric' }), expect.objectContaining({ ifMatch: 7 }))
     w.unmount()
   })
+
+  it('重新进入页面时恢复匹配当前任务、已批准口径与提案版本的有效一致率记录，提案或口径不匹配时不误放行', async () => {
+    unified = false
+    const existing = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/tasks/task') return { id: 'task', name: '一致率持久化回显', kind: 'FORMAL',
+        canAdjudicate: true, unifiedConfirmed: false, guideVersionId: 'g', revision: 9 } as never
+      if (path.endsWith('/metric-definitions')) return [
+        { id: 'def-approved', versionCode: 'BOUNDARY_JACCARD_V1', state: 'CONFIRMED', approvalEvidence: '批准书', algorithmCode: 'BOUNDARY_JACCARD_V1' },
+        { id: 'def-other', versionCode: 'CANDIDATE_V2', state: 'PROPOSED', algorithmCode: 'BOUNDARY_JACCARD_V1' }
+      ] as never
+      if (path.endsWith('/metrics')) return [
+        { id: 'm-stale', definitionId: 'def-approved', definitionCode: 'BOUNDARY_JACCARD_V1', value: '0.950000',
+          minimumValue: '0.950000', pairCount: 1, passesFormalGate: false, currentContextValid: false, inputIds: ['p1', 'p2'] },
+        { id: 'm-valid', definitionId: 'def-approved', definitionCode: 'BOUNDARY_JACCARD_V1', value: '0.900000',
+          minimumValue: '0.900000', pairCount: 1, passesFormalGate: true, currentContextValid: true, inputIds: ['p2', 'p1'], evidence: '双人独立切割比对' }
+      ] as never
+      return await existing(path)
+    })
+    const w = render()
+    await flushPromises()
+    expect(w.text()).toContain('0.900000')
+    expect(w.text()).toContain('精确比率超过 80%')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeUndefined()
+
+    // 切换到未批准口径时立即解除放行状态
+    await w.get('select').setValue('def-other')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeDefined()
+
+    // 切回已批准口径时重新匹配持久化有效记录
+    await w.get('select').setValue('def-approved')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeUndefined()
+
+    // 取消勾选任一提案后立即清除指标放行
+    await w.findAll('table button').find(b => b.text() === '已选')!.trigger('click')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeDefined()
+
+    // 重新勾选回原提案组合时恢复有效一致率记录，重新生成统一草案后即可确认
+    await w.findAll('table button').find(b => b.text() === '选择')!.trigger('click')
+    expect(w.text()).toContain('0.900000')
+    await button(w, '生成统一草案').trigger('click')
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('多窗口焦点重验时若另一窗口退回或更新了提案使一致率失效，自动解除统一确认放行', async () => {
+    unified = false
+    let metricStillValid = true
+    const existing = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/tasks/task') return { id: 'task', name: '多窗口一致率同步', kind: 'FORMAL',
+        canAdjudicate: true, unifiedConfirmed: false, guideVersionId: 'g', revision: 9 } as never
+      if (path.endsWith('/metric-definitions')) return [
+        { id: 'def-approved', versionCode: 'BOUNDARY_JACCARD_V1', state: 'CONFIRMED', approvalEvidence: '批准书', algorithmCode: 'BOUNDARY_JACCARD_V1' }
+      ] as never
+      if (path.endsWith('/metrics')) return [
+        { id: 'm-valid', definitionId: 'def-approved', definitionCode: 'BOUNDARY_JACCARD_V1', value: '0.900000',
+          minimumValue: '0.900000', pairCount: 1, passesFormalGate: metricStillValid, currentContextValid: metricStillValid, inputIds: ['p1', 'p2'] }
+      ] as never
+      return await existing(path)
+    })
+    const w = render()
+    await flushPromises()
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeUndefined()
+
+    metricStillValid = false
+    window.dispatchEvent(new Event('lawarg:revalidate'))
+    await flushPromises()
+    expect(button(w, '确认统一切割').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
+  it('未批准口径提示采用自然中文且不暴露 TBD-01 工程占位码', async () => {
+    unified = false
+    const existing = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/tasks/task') return { id: 'task', name: '待批准口径提示', kind: 'FORMAL',
+        unifiedConfirmed: false, guideVersionId: 'g', revision: 1 } as never
+      if (path.endsWith('/metric-definitions')) return [] as never
+      return await existing(path)
+    })
+    const w = render()
+    await flushPromises()
+    expect(w.text()).not.toContain('TBD-01')
+    expect(w.text()).toContain('书面批准')
+    w.unmount()
+  })
+})
+
+describe('同一标注员多版本提交区分', () => {
+  it('同一标注员多次提交时展示提交轮次与同人旧版标识，避免误认为多名独立标注员', async () => {
+    const multiSameAuthor = [
+      { snapshotId: 'snap-a1', ownerId: 'u-same', ownerName: '李同学', submittedAt: '2026-12-09T09:00:00Z',
+        contentHash: 'h1', labels: { s1: 'SF' }, expressions: ['S(P1,P1)'], rootNodeIds: ['r1'], valid: true },
+      { snapshotId: 'snap-a2', ownerId: 'u-same', ownerName: '李同学', submittedAt: '2026-12-09T09:30:00Z',
+        contentHash: 'h2', labels: { s1: 'GF' }, expressions: ['S(P1,P1)'], rootNodeIds: ['r2'], valid: true }
+    ]
+    const existing = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.endsWith('/adjudication-draft')) {
+        return { revision: 2, segVersionId: 'seg', submissions: multiSameAuthor, elements: [], decisions: [], expressions: [], elementSources: {} } as never
+      }
+      return await existing(path)
+    })
+    vi.mocked(api.post).mockImplementation(async path => path.endsWith('/comparisons')
+      ? { submissions: multiSameAuthor, differences: [] } : {})
+    const w = render()
+    await flushPromises()
+    const headers = w.findAll('.element-comparison thead th').map(th => th.text())
+    expect(headers.some(text => text.includes('第 1 次提交') && text.includes('同人旧版'))).toBe(true)
+    expect(headers.some(text => text.includes('第 2 次提交') && text.includes('当前最新'))).toBe(true)
+    await button(w, '关系裁定').trigger('click')
+    const cards = w.findAll('.adj-card').map(card => card.text())
+    expect(cards[0]).toContain('第 1 次提交')
+    expect(cards[0]).toContain('同人旧版')
+    expect(cards[1]).toContain('第 2 次提交')
+    w.unmount()
+  })
 })
 
 describe('裁定展示与来源追溯', () => {

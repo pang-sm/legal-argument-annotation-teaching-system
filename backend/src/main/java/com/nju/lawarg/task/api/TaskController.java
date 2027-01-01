@@ -60,8 +60,10 @@ public class TaskController {
     @GetMapping
     public PageView<TaskView> list(@RequestParam(required = false) String kind,
             @RequestParam(required = false) String stage,
+            @RequestParam(defaultValue = "") String keyword,
+            @RequestParam(defaultValue = "false") boolean pending,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int pageSize) {
-        return views.listMine(kind, stage, new PageRequest(page, pageSize));
+        return views.listMine(kind, stage, keyword, pending, new PageRequest(page, pageSize));
     }
 
     @GetMapping("/{id}")

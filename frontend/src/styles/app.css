@@ -416,7 +416,7 @@ textarea {
   max-width: 1180px;
   min-width: 0;
   margin: 0 auto;
-  padding: 30px 36px 56px;
+  padding: 24px 32px 48px;
 }
 
 .main.narrow {
@@ -425,7 +425,7 @@ textarea {
 
 .main.wide {
   max-width: 1760px;
-  padding: 16px 24px 40px;
+  padding: 12px 20px 36px;
 }
 
 .main :where(section, article, aside, nav, .row, .fld, .card, .grid-2, .grid-3, .home-layout) {
@@ -436,8 +436,8 @@ textarea {
  * 页面标题与面包屑
  * ========================================================================= */
 .page-head {
-  margin-bottom: 24px;
-  padding-bottom: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -808,14 +808,23 @@ textarea {
 }
 
 .btn-mini.btn-mini-danger {
-  border-color: var(--line-2);
+  border-color: var(--err-line);
   background: var(--surface);
   color: var(--err);
 }
 
 .btn-mini.btn-mini-danger:hover:not(:disabled) {
   background: var(--err-bg);
-  border-color: var(--err-line);
+  border-color: var(--err);
+}
+
+.action-sep {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  background: var(--line-2);
+  margin: 0 2px;
+  flex: none;
 }
 
 .btn-mini:disabled {
@@ -891,7 +900,49 @@ textarea.fld {
 
 input:not([type='checkbox']):not([type='radio']),
 select {
-  min-height: 42px;
+  min-height: 40px;
+}
+
+/* 统一主内容区内所有原生表单控件（排除登录与着陆页） */
+.app-shell:not(.shell-auth) .main select,
+.app-shell:not(.shell-auth) .main input:not([type='checkbox']):not([type='radio']):not([type='file']),
+.app-shell:not(.shell-auth) .main textarea {
+  font-family: inherit;
+  font-size: 15px;
+  color: var(--ink);
+  padding: 7px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.app-shell:not(.shell-auth) .main select:hover:not(:disabled),
+.app-shell:not(.shell-auth) .main input:not([type='checkbox']):not([type='radio']):not([type='file']):hover:not(:disabled),
+.app-shell:not(.shell-auth) .main textarea:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.app-shell:not(.shell-auth) .main select:focus,
+.app-shell:not(.shell-auth) .main input:not([type='checkbox']):not([type='radio']):not([type='file']):focus,
+.app-shell:not(.shell-auth) .main textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.app-shell:not(.shell-auth) .main input[type='file'] {
+  padding: 6px 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 14px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.app-shell:not(.shell-auth) .main input[type='file']:hover:not(:disabled) {
+  border-color: var(--accent);
 }
 
 input[type='checkbox'],
@@ -1959,11 +2010,17 @@ textarea.fld:focus {
 .graph-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 9px 14px;
+  padding: 7px 12px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.graph-toolbar .btn-mini {
+  min-height: 30px;
+  padding: 3px 8px;
   font-size: 14px;
 }
 
@@ -1979,7 +2036,19 @@ textarea.fld:focus {
   flex-wrap: wrap;
 }
 
+.graph-zoom-current {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-xs);
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
 .svg-wrap {
+  display: flex;
   background: #fcfbf8;
   background-image: radial-gradient(#dfd9cc 0.9px, transparent 0.9px);
   background-size: 20px 20px;
@@ -1993,7 +2062,7 @@ textarea.fld:focus {
 
 .arg-svg {
   display: block;
-  margin: 0 auto;
+  margin: auto;
   flex: none;
   max-width: none;
   height: auto;
@@ -2056,7 +2125,8 @@ textarea.fld:focus {
 
 .legend-dot.sym-S {
   background: var(--rel-s);
-  color: #fff;
+  color: var(--rel-s);
+  border: 1.5px solid var(--rel-s);
 }
 
 .legend-dot.sym-A {
@@ -2661,21 +2731,26 @@ textarea.fld:focus {
  * ========================================================================= */
 .toast-host {
   position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
+  right: 20px;
+  bottom: 20px;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
   z-index: 120;
   pointer-events: none;
-  max-width: min(520px, 92vw);
+  max-width: min(440px, calc(100vw - 32px));
+}
+
+.shell-auth .toast-host {
+  top: 20px;
+  bottom: auto;
 }
 
 .toast {
   background: var(--ink-action);
   color: #fffefc;
-  padding: 11px 18px;
+  padding: 10px 14px 10px 16px;
   border-radius: var(--radius-sm);
   font-size: 14px;
   box-shadow: var(--shadow-lg);
@@ -2684,6 +2759,40 @@ textarea.fld:focus {
   gap: 10px;
   line-height: 1.45;
   border: 1px solid rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+}
+
+.toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-count {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fffefc;
+}
+
+.toast-close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 254, 252, 0.72);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.toast-close:hover {
+  color: #fffefc;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .toast-dot {

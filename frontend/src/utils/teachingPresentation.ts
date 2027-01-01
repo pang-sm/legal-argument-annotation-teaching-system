@@ -74,11 +74,24 @@ export function teachingAnswerText(value: string | null | undefined, dimension: 
     if (parsed && typeof parsed === 'object') {
       if (typeof parsed.labelCode === 'string') text = parsed.labelCode
       else if (typeof parsed.canonicalKey === 'string') text = parsed.canonicalKey
-      else if (typeof parsed.members === 'string') text = `${teachingRelationNames[parsed.kind] ?? ''}关系成员：${parsed.members}`
+      else if (typeof parsed.members === 'string') {
+        const cleanMembers = parsed.members.replace(/P:([^,()\s]+)/g, '$1').split(',').map((s: string) => s.trim()).filter(Boolean).join('、')
+        text = `${teachingRelationNames[parsed.kind] ?? ''}关系成员：${cleanMembers}`
+      }
       else return '该答案请在高级详情中核查'
     }
   } catch { /* Feedback API also returns plain codes and expressions. */ }
   return dimension === 'ELEMENT_LABEL' ? teachingLabelText(text, labels) : readableTeachingRelation(text)
+}
+
+export function teachingFeedbackActualText(
+  item: Pick<FeedbackView, 'actual' | 'dimension' | 'answerStatus' | 'correct'>,
+  labels: Label[] = []
+) {
+  if (feedbackOutcome(item) === 'omitted') {
+    return item.dimension === 'ELEMENT_LABEL' ? '（未标注）' : '（未建立该关系）'
+  }
+  return teachingAnswerText(item.actual, item.dimension, labels)
 }
 
 type FeedbackResult = Pick<FeedbackView, 'answerStatus' | 'correct'> & { actual?: string }

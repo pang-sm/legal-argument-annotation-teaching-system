@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import WorkbenchView from './WorkbenchView.vue'
 import { api } from '@/api/client'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'work' } }), useRouter: () => ({}) }))
 vi.mock('@/api/client', () => ({ api: { get: vi.fn(), put: vi.fn(), post: vi.fn() }, errorMessage: (e: Error) => e.message }))
@@ -373,4 +375,56 @@ it('从标签预览移到指南链接时仍定位预览章节，不覆盖已选�
   } finally {
     w.unmount()
   }
+})
+
+it('撤销任务权限后保留待添加关系并禁止旧页继续写入', async () => {
+  const w = await render()
+  try {
+    await button(w, '③ 关系标注').trigger('click')
+    await w.get('select[aria-label="添加子关系参数"]').setValue('shared')
+    vi.mocked(api.get).mockRejectedValue(Object.assign(new Error('无权访问'), { status: 404 }))
+    window.dispatchEvent(new Event('lawarg:revalidate'))
+    await flushPromises()
+    expect(button(w, '保存草稿').attributes('disabled')).toBeDefined()
+    expect(w.get('.member-row').text()).toContain('J(P1, P2)')
+    expect(w.text()).toContain('权限')
+    expect(api.put).not.toHaveBeenCalled()
+  } finally { w.unmount() }
+})
+
+it('另一窗口更新同一草稿时保留本地输入，不借用新修订号提交', async () => {
+  const w = await render()
+  try {
+    await button(w, '② 要素类型').trigger('click')
+    await w.get('textarea').setValue('本窗口的命题')
+    const original = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async path => path.endsWith('/drafts/me')
+      ? { ...structuredClone(draft), revision: 4 } : original(path))
+    window.dispatchEvent(new Event('lawarg:revalidate'))
+    await flushPromises()
+    expect(w.get('textarea').element.value).toBe('本窗口的命题')
+    expect(button(w, '保存草稿').attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('草稿已更新')
+  } finally { w.unmount() }
+})
+
+it('同一次核验只发一组请求，保存开始后忽略迟到的旧读结果', async () => {
+  const w = await render()
+  try {
+    await button(w, '② 要素类型').trigger('click')
+    let finish!: (value: unknown) => void
+    const reads = vi.mocked(api.get).mock.calls.length
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    window.dispatchEvent(new Event('lawarg:revalidate'))
+    window.dispatchEvent(new Event('lawarg:revalidate'))
+    expect(api.get).toHaveBeenCalledTimes(reads + 1)
+    await w.get('textarea').setValue('刚保存的命题')
+    vi.mocked(api.put).mockImplementationOnce(async (_, body) => ({ ...draft, ...(body as object), revision: 4 }))
+    await button(w, '保存草稿').trigger('click')
+    await flushPromises()
+    finish(task)
+    await flushPromises()
+    expect(w.get('textarea').element.value).toBe('刚保存的命题')
+    expect(button(w, '保存草稿').attributes('disabled')).toBeUndefined()
+  } finally { w.unmount() }
 })

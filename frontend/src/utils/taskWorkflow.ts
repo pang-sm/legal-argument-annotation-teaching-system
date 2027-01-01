@@ -74,6 +74,11 @@ function roleDutyText(task: TaskView): string {
   }
 }
 
+export function isTaskCompleted(task: TaskView): boolean {
+  return task.kind === 'DEMO' ? task.demoState === 'PUBLISHED'
+    : !!task.currentFinalId && task.finalExists && task.comparisonRoundState !== 'BLOCKED'
+}
+
 export function canPublishDemo(task: TaskView): boolean {
   return task.kind === 'DEMO' && task.canAdjudicate && task.demoState === 'IN_REVIEW'
     && !!task.activeSegId && !!task.demoPreparedId && task.demoPreparedRevision != null
@@ -84,7 +89,8 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
   const published = task.demoState === 'PUBLISHED' && !!task.publishedDemoId
   const demoDraftConfirmed = published || !!task.demoPreparedId
   const preparedSubmitted = demoDraftConfirmed || task.submittedCount > 0 || Boolean(extra.draftSubmitted)
-  const inReview = task.demoState === 'IN_REVIEW' && demoDraftConfirmed
+  const rawInReview = task.demoState === 'IN_REVIEW'
+  const inReview = rawInReview && demoDraftConfirmed
   const rejected = task.demoState === 'REJECTED'
   const hasPendingReviews = task.pendingReviews > 0
 
@@ -158,9 +164,11 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
           ? '已退回修改，需修订后重提审核'
           : inReview
             ? '已提交审核，待审核人发布'
-            : demoDraftConfirmed
-              ? '待任务创建者提交审核'
-              : '待确认示范稿'
+            : rawInReview
+              ? '审核中（待先完成示范稿最终确认）'
+              : demoDraftConfirmed
+                ? '待任务创建者提交审核'
+                : '待确认示范稿'
     )
   ]
 
@@ -188,17 +196,17 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
     completedSummary = unified ? '已完成统一切割' : '已创建任务'
     remainingSummary = '修订示范稿后重新提交审核'
   } else if (inReview) {
-    currentStageLabel = '待人工审核发布'
+    currentStageLabel = '审核中 · 待人工审核发布'
     statusTone = 'active'
-    completedSummary = '示范稿已确认并已提交审核'
+    completedSummary = '示范稿已最终确认并已提交审核'
     remainingSummary = '等待指定审核人审核通过并发布'
   } else if (demoDraftConfirmed) {
-    currentStageLabel = '示范稿已确认 · 待提审'
+    currentStageLabel = '示范稿已最终确认 · 待提交审核'
     statusTone = 'active'
-    completedSummary = '统一切割、示范标注与示范稿核验已完成'
+    completedSummary = '统一切割、示范标注与示范稿最终确认已完成'
     remainingSummary = '由任务创建者提交发布审核'
   } else if (!unified) {
-    currentStageLabel = '示范文本切割'
+    currentStageLabel = rawInReview ? '审核中 · 待示范文本切割' : '示范文本切割'
     statusTone = extra.hasProposalFeedback ? 'warn' : 'active'
     blockerReason = extra.hasProposalFeedback
       ? '切割提案已收到退修意见，需修订并重新提交。'
@@ -206,16 +214,18 @@ function deriveDemoWorkflow(task: TaskView, extra: WorkflowContextExtra): TaskWo
     remainingSummary = extra.proposalState === 'SUBMITTED' && !extra.hasProposalFeedback
       ? '本人提案已提交，等待审核人确认统一切割' : '提交切割提案并由审核人确认统一切割'
   } else if (!preparedSubmitted) {
-    currentStageLabel = '示范标注准备'
+    currentStageLabel = rawInReview ? '审核中 · 待示范标注准备' : '示范标注准备'
     statusTone = extra.staleSegmentation ? 'warn' : 'active'
     blockerReason = extra.staleSegmentation ? '统一切割已更新，原草稿已失效，请基于当前切割重新标注。' : null
     completedSummary = '已确认统一切割'
     remainingSummary = '完成示范要素与关系标注并提交'
   } else {
-    currentStageLabel = '示范稿核验与图示复核'
+    currentStageLabel = rawInReview ? '审核中 · 待示范稿最终确认' : '示范稿核验与图示复核'
     statusTone = 'active'
     completedSummary = '已完成统一切割与示范标注提交'
-    remainingSummary = '由审核人核对要素、关系与图示并确认待审核示范稿'
+    remainingSummary = rawInReview
+      ? '已处于审核中，需先由指定审核人完成示范稿最终确认后方可审核发布'
+      : '由审核人核对要素、关系与图示并完成示范稿最终确认'
   }
 
   let nextAction: TaskNextActionGuide | null = null

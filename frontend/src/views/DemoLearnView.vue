@@ -33,6 +33,9 @@ const labelOf = (segmentId: string) =>
   elements.value.find((element) => element.segmentId === segmentId)?.labelCode ?? null
 
 const ordinalOf = (segmentId: string) => segments.value.find((s) => s.segmentId === segmentId)?.ordinal ?? '?'
+const activeSegmentObj = computed(() =>
+  activeSegment.value ? segments.value.find((s) => s.segmentId === activeSegment.value) ?? null : null
+)
 
 function exprOf(node: any, depth = 0): string {
   if (!node || depth > 30) return '…'
@@ -237,6 +240,14 @@ onMounted(load)
           <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
           <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
         </div>
+        <div v-if="activeSegmentObj" class="info-box mt-sm">
+          <div class="row tight">
+            <b class="mono" style="color: var(--accent)">所选命题 · P{{ activeSegmentObj.ordinal }}</b>
+            <LabelBadge :code="labelOf(activeSegmentObj.segmentId)" />
+          </div>
+          <p class="reading-evidence mt-sm">{{ activeSegmentObj.quote }}</p>
+        </div>
+        <p v-else class="note mt-sm">点击上方论证图中的命题节点，可在此核对对应原文片段与要素标签。</p>
       </template>
     </section>
 

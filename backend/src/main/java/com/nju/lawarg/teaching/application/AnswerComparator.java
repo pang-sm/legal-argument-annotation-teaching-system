@@ -78,21 +78,30 @@ public class AnswerComparator {
                 }
                 case "RELATION_KEY", "RELATION_DIRECTION" -> {
                     ok = canonicalKeys.contains(expectedText);
-                    actualText = ok ? expectedText : String.join("；", canonicalKeys);
-                    if (actualText.isEmpty()) {
-                        actualText = "（未建立该关系）";
-                    }
-                    answered = ok || hasAttemptedRelation(expectedText, canonicalKeys);
+                    List<String> attemptedForTarget = ok ? List.of(expectedText)
+                            : matchingAttemptedRelations(expectedText, canonicalKeys);
+                    answered = ok || !attemptedForTarget.isEmpty();
+                    actualText = ok ? expectedText
+                            : !attemptedForTarget.isEmpty() ? String.join("；", attemptedForTarget)
+                            : "（未建立该关系）";
                     difference = ok ? "关系结构一致" : answered ? "关系类型或方向不同" : "未建立该题要求的片段关系";
                 }
                 case "RELATION_MEMBER" -> {
                     String kind = expected.path("kind").asText();
                     Set<String> expectedMembers = splitMembers(expected.path("members").asText(""));
                     Set<String> candidateMembers = membersByKind.getOrDefault(kind, Set.of());
-                    ok = candidateMembers.stream().anyMatch(members -> splitMembers(members).equals(expectedMembers));
-                    actualText = String.join("；", candidateMembers);
-                    answered = candidateMembers.stream().map(AnswerComparator::splitMembers)
-                            .anyMatch(members -> members.stream().anyMatch(expectedMembers::contains));
+                    String exactMatch = candidateMembers.stream()
+                            .filter(members -> splitMembers(members).equals(expectedMembers))
+                            .findFirst().orElse(null);
+                    ok = exactMatch != null;
+                    List<String> overlapping = candidateMembers.stream()
+                            .filter(members -> splitMembers(members).stream().anyMatch(expectedMembers::contains))
+                            .map(members -> kind + "(" + members + ")")
+                            .toList();
+                    answered = ok || !overlapping.isEmpty();
+                    actualText = ok ? kind + "(" + exactMatch + ")"
+                            : !overlapping.isEmpty() ? String.join("；", overlapping)
+                            : "（未建立该关系）";
                     difference = ok ? "成员齐备" : answered ? "组合或匹配成员不完整" : "未建立该题要求的片段关系";
                 }
                 default -> throw new IllegalStateException("未配置比较维度: " + spec.dimension());
@@ -163,11 +172,19 @@ public class AnswerComparator {
         return key.length() > 2 && key.charAt(1) == '(' && key.indexOf('(', 2) < 0 && key.endsWith(")");
     }
 
-    private static boolean hasAttemptedRelation(String expected, Set<String> keys) {
-        String expectedMembers = expected.substring(expected.indexOf('(') + 1, expected.length() - 1);
-        Set<String> target = splitMembers(expectedMembers);
-        return keys.stream().anyMatch(key -> key.contains("(") && key.endsWith(")")
-                && splitMembers(key.substring(key.indexOf('(') + 1, key.length() - 1)).equals(target));
+    public List<String> matchingAttemptedRelations(String expected, Set<String> keys) {
+        int open = expected == null ? -1 : expected.indexOf('(');
+        if (open < 0 || !expected.endsWith(")") || keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        Set<String> target = splitMembers(expected.substring(open + 1, expected.length() - 1));
+        if (target.isEmpty()) {
+            return List.of();
+        }
+        return keys.stream()
+                .filter(AnswerComparator::flatKey)
+                .filter(key -> splitMembers(key.substring(key.indexOf('(') + 1, key.length() - 1)).equals(target))
+                .toList();
     }
 
     static String expectedText(String dimension, JsonNode expected) {
@@ -228,10 +245,13 @@ public class AnswerComparator {
                 parts.add("P:" + arg.segmentKey());
             }
         }
-        List<String> effective = "J".equals(node.kind()) || "I".equals(node.kind())
-                ? new ArrayList<>(new TreeSet<>(parts)) : parts;
         visiting.remove(id);
-        return node.kind() + "(" + String.join(",", effective) + ")";
+        var kind = RelationKind.parse(node.kind()).orElse(null);
+        if (kind == null) {
+            return "?";
+        }
+        List<String> effective = kind.ordered() ? parts : new ArrayList<>(new TreeSet<>(parts));
+        return kind.name() + "(" + String.join(",", effective) + ")";
     }
 
     /** 把试标载荷转换为可复用的关系校验输入。 */

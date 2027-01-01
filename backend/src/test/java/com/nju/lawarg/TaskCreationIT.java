@@ -21,6 +21,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TaskCreationIT extends AbstractFlowIT {
 
     @Test
+    void wrongComparisonMethodReturnsAllowedMethodInsteadOfServerError() {
+        var world = world("method");
+        var response = api().get(login(world.adjudicatorLogin()), "/api/v1/tasks/" + UUID.randomUUID()
+                + "/comparisons", Map.class);
+        assertThat(response.getStatusCode().value()).isEqualTo(405);
+        assertThat(response.getHeaders().getAllow()).contains(org.springframework.http.HttpMethod.POST);
+        assertThat(response.getBody().get("code")).isEqualTo("METHOD_NOT_ALLOWED");
+    }
+
+    @Test
+    void searchAndPendingCountsRespectVisibilityBeforePagination() {
+        World world = world("search");
+        var first = createFormalTask(world, "Archive_A");
+        createFormalTask(world, "ArchiveBA");
+        var creator = login(world.creatorLogin());
+        String tasks = "/api/v1/tasks?pageSize=1&keyword=";
+        var result = api().get(creator, tasks + "archive_a&kind=FORMAL&stage=SEGMENTATION", Map.class).getBody();
+        assertThat(result.get("total")).isEqualTo(1);
+        assertThat(((Map) ((List) result.get("items")).getFirst()).get("id")).isEqualTo(first.get("id"));
+        assertThat(api().get(creator, tasks + "案例&page=2", Map.class).getBody().get("total")).isEqualTo(2);
+        assertThat(api().get(creator, tasks + "archive&pending=true", Map.class).getBody().get("total")).isEqualTo(0);
+        assertThat(api().get(login(world.annotatorALogin()), tasks + "archive&pending=true", Map.class)
+                .getBody().get("total")).isEqualTo(2);
+        assertThat(api().get(login(world("outside").creatorLogin()), tasks + "archive", Map.class)
+                .getBody().get("total")).isEqualTo(0);
+    }
+
+    @Test
     void formalTaskRequiresTwoDistinctAnnotators() {
         World world = world("one-ann");
         TestApi.Session creator = login(world.creatorLogin());
@@ -185,6 +213,29 @@ class TaskCreationIT extends AbstractFlowIT {
         ResponseEntity<Map> response = rest.postForEntity("/api/v1/documents/import",
                 new HttpEntity<>(form, headers), Map.class);
         assertThat(response.getStatusCode().value()).isEqualTo(415);
+    }
+
+    @Test
+    void demoCannotLoseItsLastPreparerButCanReplaceThemAtomically() {
+        World world = world("demo-member");
+        var creator = login(world.creatorLogin());
+        var created = api().post(creator, "/api/v1/tasks", Map.of(
+                "name", "示范人员调整", "kind", "DEMO", "scopeId", world.scopeId(),
+                "guideVersionId", world.guideId(), "annotatorIds", List.of(world.annotatorAId()),
+                "adjudicatorId", world.adjudicatorId()), Map.class);
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        var id = UUID.fromString(created.getBody().get("id").toString());
+        String path = "/api/v1/tasks/" + id;
+        String revision = api().get(creator, path, Map.class).getHeaders().getETag();
+        String active = "select user_id from task_member where task_id=? and member_kind='ANNOTATOR' and ended_at is null";
+        var rejected = updateMembers(creator, path, revision, UUID.randomUUID(), Map.of("annotatorIds", List.of()));
+        assertThat(jdbc.queryForList(active, UUID.class, id)).containsExactly(world.annotatorAId());
+        assertThat(rejected.getStatusCode().value()).isEqualTo(422);
+        assertThat(rejected.getBody().get("code")).isEqualTo("INSUFFICIENT_ANNOTATORS");
+        assertThat(api().get(creator, path, Map.class).getHeaders().getETag()).isEqualTo(revision);
+        assertThat(updateMembers(creator, path, revision, UUID.randomUUID(),
+                Map.of("annotatorIds", List.of(world.annotatorBId()))).getStatusCode().value()).isEqualTo(200);
+        assertThat(jdbc.queryForList(active, UUID.class, id)).containsExactly(world.annotatorBId());
     }
 
     @Test

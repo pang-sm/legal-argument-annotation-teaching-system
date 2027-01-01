@@ -84,12 +84,15 @@ public class RelationValidator {
         }
 
         Map<String, ArgumentPayload.RelationNodeInput> nodeById = new LinkedHashMap<>();
+        // 快照按 UUID 存储，同一 UUID 的大小写写法不能标识两个节点。
+        Set<String> seenNodeIds = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (ArgumentPayload.RelationNodeInput n : rawNodes) {
             if (n == null || n.id() == null || n.id().isBlank()) {
                 b.error(ErrorCodes.MISSING_NODE_ID, "关系节点缺少 id", "relationNodes", null, null);
                 continue;
             }
-            if (nodeById.put(n.id(), n) != null) {
+            nodeById.put(n.id(), n);
+            if (!seenNodeIds.add(n.id())) {
                 b.error(ErrorCodes.DUPLICATE_NODE_ID, "关系节点 id 重复: " + n.id(),
                         "relationNodes." + n.id(), n.id(), null);
             }
@@ -141,6 +144,7 @@ public class RelationValidator {
             return b.build(NormalizedRelations.empty());
         }
 
+        validateDistinctMembers(nodeById, canonical, b);
         List<String> roots = payload.roots() == null ? List.of() : payload.roots();
         Set<String> seenRoots = new LinkedHashSet<>();
         for (String root : roots) {
@@ -236,6 +240,26 @@ public class RelationValidator {
                 String key = hasSegment ? "p:" + arg.segmentId() : "r:" + arg.relationId();
                 if (!seen.add(key)) {
                     b.error(ErrorCodes.DUPLICATE_ARG, "同一关系中出现重复参数", argPath, n.id(), "§5.1.2");
+                }
+            }
+        }
+    }
+
+    /** J/I 以集合表示。不同编号的等价子树不能在规范化后合并为一个成员。 */
+    private static void validateDistinctMembers(Map<String, ArgumentPayload.RelationNodeInput> nodes,
+                                                Map<String, String> canonical, ValidationResult.Builder b) {
+        for (var node : nodes.values()) {
+            if (node.args() == null || RelationKind.parse(node.kind()).filter(k -> !k.ordered()).isEmpty()) {
+                continue;
+            }
+            Map<String, String> memberIds = new HashMap<>();
+            for (int i = 0; i < node.args().size(); i++) {
+                var arg = node.args().get(i);
+                if (arg == null || !canonical.containsKey(arg.relationId())) continue;
+                String previous = memberIds.putIfAbsent(canonical.get(arg.relationId()), arg.relationId());
+                if (previous != null && !previous.equals(arg.relationId())) {
+                    b.error(ErrorCodes.DUPLICATE_ARG, "同一关系中出现结构相同的子关系",
+                            "relationNodes." + node.id() + ".args[" + i + "]", node.id(), "§5.1");
                 }
             }
         }
@@ -448,8 +472,7 @@ public class RelationValidator {
 
     private static boolean isUuid(String raw) {
         try {
-            java.util.UUID.fromString(raw);
-            return true;
+            return java.util.UUID.fromString(raw).toString().equalsIgnoreCase(raw);
         } catch (IllegalArgumentException e) {
             return false;
         }

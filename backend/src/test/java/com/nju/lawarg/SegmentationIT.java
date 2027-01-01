@@ -528,4 +528,52 @@ class SegmentationIT extends AbstractFlowIT {
                 where v.object_kind = 'ANNOTATION_DRAFT' and d.task_id = ? and d.owner_id = ?
                 """, String.class, p.taskId(), p.world().annotatorBId())).containsExactly("STALE");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listedMetricsReflectProposalReturnResubmissionAndAuthorEligibility() {
+        Prepared p = prepare("metric-rehydrate", spans(20, 40, 60, 100), spans(20, 40, 60, 80, 100), true);
+        var recorded = recordMetric(p.adjudicator(), p.taskId(), p.definitionId(),
+                List.of(p.proposalA(), p.proposalB()));
+        assertThat(recorded.getStatusCode().value()).isEqualTo(200);
+        String metricId = String.valueOf(recorded.getBody().get("id"));
+
+        List<Map<String, Object>> initialList = api().get(p.adjudicator(),
+                "/api/v1/tasks/" + p.taskId() + "/metrics", List.class).getBody();
+        assertThat(initialList).singleElement().satisfies(item -> assertThat(item)
+                .containsEntry("id", metricId)
+                .containsEntry("currentContextValid", true)
+                .containsEntry("passesFormalGate", true));
+
+        // 退修提案 A 后，原指标记录不再通过当前业务上下文校验
+        long revA = ((Number) getProposal(p.world().annotatorALogin(), p.taskId()).get("revision")).longValue();
+        var returned = api().postWrite(p.adjudicator(),
+                "/api/v1/tasks/" + p.taskId() + "/segmentation-proposals/" + p.proposalA() + "/feedback",
+                Map.of("note", "首段需重新核对标点边界"), revA, Map.class);
+        assertThat(returned.getStatusCode().value()).isEqualTo(201);
+
+        List<Map<String, Object>> afterReturn = api().get(p.adjudicator(),
+                "/api/v1/tasks/" + p.taskId() + "/metrics", List.class).getBody();
+        assertThat(afterReturn).singleElement().satisfies(item -> assertThat(item)
+                .containsEntry("id", metricId)
+                .containsEntry("currentContextValid", false)
+                .containsEntry("passesFormalGate", false));
+
+        // 标注员 A 创建新修订并重新提交后，旧指标仍绑定旧提案版本，不可冒充有效指标
+        var revised = api().postWrite(login(p.world().annotatorALogin()),
+                "/api/v1/tasks/" + p.taskId() + "/segmentation-proposals/me/revisions",
+                null, revA, Map.class);
+        assertThat(revised.getStatusCode().value()).isEqualTo(201);
+        long nextRevA = ((Number) revised.getBody().get("revision")).longValue();
+        assertThat(submitProposal(p.world().annotatorALogin(), p.taskId(), nextRevA).getStatusCode().value()).isEqualTo(200);
+        String newProposalA = String.valueOf(getProposal(p.world().annotatorALogin(), p.taskId()).get("segVersionId"));
+        assertThat(newProposalA).isNotEqualTo(p.proposalA());
+
+        List<Map<String, Object>> afterResubmit = api().get(p.adjudicator(),
+                "/api/v1/tasks/" + p.taskId() + "/metrics", List.class).getBody();
+        assertThat(afterResubmit).singleElement().satisfies(item -> assertThat(item)
+                .containsEntry("id", metricId)
+                .containsEntry("currentContextValid", false)
+                .containsEntry("passesFormalGate", false));
+    }
 }

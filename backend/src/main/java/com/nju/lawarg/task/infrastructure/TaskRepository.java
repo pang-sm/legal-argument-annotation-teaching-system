@@ -156,12 +156,14 @@ public class TaskRepository {
     }
 
     public PageView<UUID> pageVisible(UUID userId, boolean creator, boolean annotator, boolean adjudicator,
-                                      boolean teacher, String kind, String stage, PageRequest page) {
+                                      boolean teacher, String kind, String stage, String keyword,
+                                      boolean pending, PageRequest page) {
         var sql = new NamedParameterJdbcTemplate(jdbc);
         var parameters = new MapSqlParameterSource()
                 .addValue("userId", userId).addValue("creator", creator).addValue("annotator", annotator)
                 .addValue("adjudicator", adjudicator).addValue("teacher", teacher)
                 .addValue("kind", kind).addValue("stage", stage)
+                .addValue("keyword", keyword).addValue("pending", pending)
                 .addValue("size", page.pageSize()).addValue("offset", page.offset());
         String filtered = """
                 from annotation_task t
@@ -178,6 +180,30 @@ public class TaskRepository {
                 where (rights.own_annotation or rights.own_review or rights.own_management
                     or (:teacher and t.kind='DEMO' and t.demo_state='PUBLISHED'))
                   and (cast(:kind as text) is null or t.kind=:kind)
+                  and (:keyword='' or strpos(lower(t.name), lower(:keyword)) > 0 or exists(
+                      select 1 from reason_scope sc
+                      join document_revision dr on dr.id=sc.document_revision_id
+                      join case_document d on d.id=dr.document_id
+                      where sc.id=t.scope_id and strpos(lower(d.title), lower(:keyword)) > 0))
+                  -- Match TaskViewService role precedence. A prepared demo still needs review.
+                  and (not :pending or case
+                    when t.current_final_id is not null or t.published_demo_id is not null then false
+                    when rights.own_management then t.demo_prepared_id is not null
+                        and t.demo_state in ('PREPARING','REJECTED')
+                    when rights.own_review then t.demo_prepared_id is null or t.demo_state='IN_REVIEW'
+                    when not rights.own_annotation or t.demo_prepared_id is not null then false
+                    when t.active_seg_id is null then not coalesce((
+                        select p.state='SUBMITTED' and not exists(
+                            select 1 from segmentation_proposal_feedback f where f.proposal_id=p.id)
+                        from segmentation_version p
+                        where p.task_id=t.id and p.owner_id=:userId and p.kind='PROPOSAL'
+                        order by p.revision desc, p.id desc limit 1), false)
+                    else not exists(select 1 from annotation_snapshot s
+                        where s.task_id=t.id and s.owner_id=:userId and s.seg_version_id=t.active_seg_id
+                          and s.source_kind in ('PERSONAL','DEMO')
+                          and coalesce((select v.state from version_validity v
+                              where v.object_kind='ANNOTATION_SNAPSHOT' and v.object_id=s.id
+                              order by v.event_order desc limit 1), 'VALID')='VALID') end)
                   and (cast(:stage as text) is null or :stage = case
                     when t.kind='DEMO' and t.demo_state='PUBLISHED' then 'COMPLETED'
                     when t.kind='FORMAL' and t.current_final_id is not null then 'COMPLETED'

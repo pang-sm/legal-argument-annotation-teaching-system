@@ -184,7 +184,7 @@ onMounted(load)
   </section>
   <section v-if="loaded && !error" class="card mt">
     <div class="card-head"><h2>登记候选口径</h2></div>
-    <form class="row" @submit.prevent="registerProposal">
+    <form class="row metrics-inline-form" @submit.prevent="registerProposal">
       <label class="fld">版本编码<input v-model.trim="proposal.versionCode" pattern="[A-Za-z0-9_\-]{1,32}" maxlength="32" required></label>
       <label class="fld">计算方式
         <select v-model="proposal.algorithmCode" required>
@@ -193,7 +193,7 @@ onMounted(load)
           <option value="RELATION_ROOT_JACCARD_V1">关系结构 · 规范化关系根集合</option>
         </select>
       </label>
-      <button type="submit" class="btn btn-primary sm" :disabled="busy || loading">登记版本</button>
+      <button type="submit" class="btn btn-primary sm metrics-submit-btn" :disabled="busy || loading">登记版本</button>
     </form>
   </section>
   <section v-if="loaded && definitions.length" class="card mt">
@@ -219,7 +219,7 @@ onMounted(load)
       <button type="submit" class="btn btn-primary sm" :disabled="periodLoading">比较结果</button>
     </form>
     <StatusBanner v-if="periodError" kind="error" title="周期比较失败">{{ periodError }}</StatusBanner>
-    <div v-if="periodComparison.length" class="table-wrap mt">
+      <div v-if="periodComparison.length" class="table-wrap mt">
       <table class="tbl">
         <thead><tr><th>周期（UTC）</th><th>已批准口径结果</th><th>候选结果</th></tr></thead>
         <tbody>
@@ -233,3 +233,18 @@ onMounted(load)
     </div>
   </section>
 </template>
+
+<style scoped>
+.metrics-inline-form {
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+
+.metrics-inline-form .fld {
+  margin-bottom: 0;
+}
+
+.metrics-submit-btn {
+  min-height: 40px;
+}
+</style>

@@ -143,7 +143,13 @@ public class AdjudicationService implements ReviewProgressPort {
                     members.forEach(member -> views.add(annotations.load(taskId, member.snapshotId())));
                 }
             } else {
-                views.addAll(annotations.personalSnapshots(taskId, ctx.activeSegId()));
+                Map<UUID, SnapshotReadPort.SnapshotView> latestValidByOwner = new LinkedHashMap<>();
+                for (var candidate : annotations.personalSnapshots(taskId, ctx.activeSegId())) {
+                    if (candidate.valid() && candidate.ownerId() != null) {
+                        latestValidByOwner.put(candidate.ownerId(), candidate);
+                    }
+                }
+                views.addAll(latestValidByOwner.values());
             }
         } else {
             for (UUID id : new LinkedHashSet<>(snapshotIds)) {
@@ -249,8 +255,14 @@ public class AdjudicationService implements ReviewProgressPort {
             throw ApiException.conflict(ErrorCodes.STALE_SEGMENTATION, "裁定基于旧切割版本，请重新加载当前依据");
         }
         String action = input.action() == null ? "" : input.action().toUpperCase(java.util.Locale.ROOT);
-        if (Set.of("ADOPT", "EXCLUDE", "KEEP_CURRENT").contains(action)
-                && input.sourceSnapshotId() != null && annotations.snapshotHeader(taskId, input.sourceSnapshotId()).isEmpty()) {
+        boolean usesSource = Set.of("ADOPT", "EXCLUDE", "KEEP_CURRENT").contains(action);
+        if (!usesSource && (input.sourceSnapshotId() != null || input.sourceItemId() != null)) {
+            throw ApiException.unprocessable("UNEXPECTED_DECISION_SOURCE", "此裁定动作不能指定来源快照或来源项");
+        }
+        if (!"REVOKE".equals(action) && input.previousDecisionId() != null) {
+            throw ApiException.unprocessable("UNEXPECTED_PREVIOUS_DECISION", "只有撤销动作可以引用前序决定");
+        }
+        if (usesSource && input.sourceSnapshotId() != null && annotations.snapshotHeader(taskId, input.sourceSnapshotId()).isEmpty()) {
             throw ApiException.notFound("提交不存在或不可访问");
         }
         Round round = rounds.current(taskId);

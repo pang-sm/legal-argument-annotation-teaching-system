@@ -727,6 +727,7 @@ public class TeachingService {
         int archivedComparable = 0;
         for (var row : rows) {
             var expectedValue = Json.readTree(row.expectedValue());
+            String expectedText = AnswerComparator.expectedText(row.dimension(), expectedValue);
             var actualValue = row.actualValue() == null ? null : Json.readTree(row.actualValue());
             String actual = actualValue == null ? "" : actualValue.path("actual").asText("");
             String status;
@@ -763,8 +764,9 @@ public class TeachingService {
                                     submittedRelations = comparator.canonicalKeys(
                                             Json.read(snapshot.payload(), TeachingAttemptPayload.class));
                                 }
-                                if (!submittedRelations.isEmpty()) {
-                                    actual = String.join("；", submittedRelations);
+                                List<String> matching = comparator.matchingAttemptedRelations(expectedText, submittedRelations);
+                                if (!matching.isEmpty()) {
+                                    actual = String.join("；", matching);
                                 }
                             }
                             status = actual.isEmpty() || actual.startsWith("（未") ? "NOT_ANSWERED" : "ANSWERED";
@@ -777,7 +779,7 @@ public class TeachingService {
                     }
                 }
             }
-            items.add(new FeedbackView(row.feedbackId(), row.itemKey(), row.dimension(), AnswerComparator.expectedText(row.dimension(), expectedValue),
+            items.add(new FeedbackView(row.feedbackId(), row.itemKey(), row.dimension(), expectedText,
                     actual, itemCorrect, difference, row.guideRef(), snapshot.answerKeyId(), snapshot.answerVersion(), status));
         }
         var historicalScore = archivedComparable == comparable ? null : new Score(archivedCorrect, archivedComparable);
@@ -988,15 +990,24 @@ public class TeachingService {
             keys.add(s.key());
         }
         Map<String, String> labels = new LinkedHashMap<>();
+        Set<String> answeredSegments = new java.util.HashSet<>();
         for (TeachingAttemptPayload.ElementAnswer e : safe(payload.elements())) {
-            if (e.segmentKey() == null || !keys.contains(e.segmentKey())) {
+            if (e == null || e.segmentKey() == null || !keys.contains(e.segmentKey())) {
                 throw ApiException.unprocessable(ErrorCodes.UNKNOWN_SEGMENT, "试标引用了不存在的片段键");
+            }
+            if (!answeredSegments.add(e.segmentKey())) {
+                throw ApiException.unprocessable(ErrorCodes.DUPLICATE_ELEMENT, "同一片段只能有一个要素标注");
             }
             if (e.labelCode() != null && !e.labelCode().isBlank()) {
                 if (!guide.hasLabel(e.labelCode())) {
                     throw ApiException.unprocessable(ErrorCodes.UNKNOWN_LABEL, "未知标签: " + e.labelCode());
                 }
                 labels.put(e.segmentKey(), e.labelCode());
+            }
+        }
+        for (var node : safe(payload.relationNodes())) {
+            if (node == null || safe(node.args()).stream().anyMatch(java.util.Objects::isNull)) {
+                throw ApiException.unprocessable(ErrorCodes.RELATION_INVALID, "试标关系节点或参数不能为空");
             }
         }
         var argumentPayload = comparator.toArgumentPayload(payload);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ValidationIssue } from '@/api/types'
+import { validationIssueCodeLabel } from '@/utils/presentation'
 
 export type AdjudicationTab = 'segment' | 'element' | 'relation' | 'graph' | 'review'
 
@@ -122,7 +123,7 @@ const canFinalize = computed(() => !props.busy && props.allowFinal !== false && 
 
     <div v-if="warnings.length" class="mt-sm">
       <div v-for="(warning, index) in warnings" :key="index" class="alert alert-warn">
-        <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
+        <b :title="warning.code">{{ validationIssueCodeLabel(warning.code) }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
         {{ warning.message }}
       </div>
     </div>
@@ -146,8 +147,12 @@ const canFinalize = computed(() => !props.busy && props.allowFinal !== false && 
     <slot name="after-actions" />
 
     <div v-if="currentFinalId" class="alert alert-info mt">
-      当前有效最终结果：<code class="mono">{{ currentFinalId }}</code>
+      当前有效最终结果已生成。
       <router-link :to="`/tasks/${taskId}/result`" style="margin-left: 8px; font-weight: 600">前往查看与导出</router-link>
+      <details class="mt-sm">
+        <summary style="cursor: pointer; font-size: 13.5px">结果快照编号</summary>
+        <code class="mono">{{ currentFinalId }}</code>
+      </details>
     </div>
     <div v-if="publishedDemoId" class="alert alert-info mt">
       示范已发布。<router-link :to="`/tasks/${taskId}/result`">前往查看与导出</router-link>

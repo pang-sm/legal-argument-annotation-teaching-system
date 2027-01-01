@@ -93,8 +93,8 @@ async function record() {
 </script>
 
 <template>
-  <details class="card" @toggle="loadOnOpen">
-    <summary>结构化标注一致性与周期记录</summary>
+  <details class="card smp-panel" @toggle="loadOnOpen">
+    <summary class="smp-summary">结构化标注一致性与周期记录</summary>
     <StatusBanner v-if="error" kind="error" title="指标操作失败">{{ error }}</StatusBanner>
     <div v-if="loading" class="empty">读取指标记录…</div>
     <template v-else-if="loaded">
@@ -158,3 +158,22 @@ async function record() {
     <button v-if="error && !loading" type="button" class="btn btn-ghost sm" @click="load">重新读取</button>
   </details>
 </template>
+
+<style scoped>
+.smp-panel {
+  padding: 8px 14px;
+  margin-bottom: 10px;
+}
+
+.smp-summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-2);
+  min-height: 24px;
+}
+
+.smp-summary:hover {
+  color: var(--accent);
+}
+</style>

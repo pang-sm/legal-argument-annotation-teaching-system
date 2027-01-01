@@ -61,7 +61,7 @@ public class TaskViewService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PageView<TaskView> listMine(String kind, String stage, PageRequest page) {
+    public PageView<TaskView> listMine(String kind, String stage, String keyword, boolean pending, PageRequest page) {
         if (kind != null && !List.of("FORMAL", "DEMO").contains(kind)) {
             throw ApiException.unprocessable("INVALID_TASK_KIND", "不支持该任务性质");
         }
@@ -70,7 +70,7 @@ public class TaskViewService {
         }
         var user = CurrentUserHolder.require();
         var available = tasks.pageVisible(user.userId(), user.has(RoleCode.CREATOR), user.has(RoleCode.ANNOTATOR),
-                user.has(RoleCode.ADJUDICATOR), user.has(RoleCode.TEACHER), kind, stage, page);
+                user.has(RoleCode.ADJUDICATOR), user.has(RoleCode.TEACHER), kind, stage, keyword.strip(), pending, page);
         return PageView.of(page, available.items().stream().map(id -> {
             boolean sample = !auth.currentTaskAccess(id).canReadTask();
             return build(id, sample);

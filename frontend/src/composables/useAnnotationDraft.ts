@@ -404,6 +404,6 @@ export function useAnnotationDraft(taskId: string, task: Ref<TaskView | null>, r
   return { submission, submissionBlock, canSubmitAnnotation, hasPendingRelation, saveUncertain,
     saveError, saveConflict, draft, elements, relations, roots, selectedSegmentId, highlightRelation, draftDirty, builderKind, builderMembers,
     propositionLabels, nonPropositionLabels, segments, selectedSegment, selectedLabel, currentKindDef, builderHint, relationBlock,
-    labelHelp, validityBanner, canEdit, loadDraft, setLabel, clearLabel, setPropositionText, addMember, removeMember, memberLabel,
+    labelHelp, validityBanner, canEdit, loadDraft, installDraft, setLabel, clearLabel, setPropositionText, addMember, removeMember, memberLabel,
     addRelation, removeRelation, toggleRoot, relationExpression, draftPayload, saveDraft, submitAnnotation, restartDraft, selectSegment }
 }

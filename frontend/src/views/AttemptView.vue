@@ -1,16 +1,17 @@
 <script setup lang="ts">
+import { usePageRevalidation, permissionChanged, versionChanged } from '@/composables/usePageRevalidation'
 import { reportReadError } from '@/utils/writeFeedback'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { isWriteUncertain } from '@/utils/writeOutcome'
 import { api, errorMessage } from '@/api/client'
-import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptCondition } from '@/api/types'
+import type { ActivityView, AttemptView, FeedbackView, RuleSet, TeachingAttemptCondition, TrainingRelation } from '@/api/types'
 import LabelBadge from '@/components/LabelBadge.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LoadError from '@/components/LoadError.vue'
 import TeachingFeedbackSummary, { type FeedbackFilter } from '@/components/TeachingFeedbackSummary.vue'
 import { toastError, toastOk, toastWarn } from '@/stores/toast'
-import { feedbackOutcome, teachingAnswerText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames } from '@/utils/teachingPresentation'
+import { canonicalTeachingRelation, feedbackOutcome, teachingAnswerText, teachingFeedbackActualText, teachingFeedbackStatus, teachingGuideSection, teachingLabelText, teachingQuestionTitle, teachingRelationNames, type TeachingRelationKind } from '@/utils/teachingPresentation'
 import { cpLength } from '@/utils/codepoints'
 import { groupLabelsByGuide } from '@/utils/labelGuide'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -24,13 +25,13 @@ const ruleSet = ref<RuleSet | null>(null)
 const attempt = ref<AttemptView | null>(null)
 const feedback = ref<FeedbackView[]>([])
 const labels = ref<Record<string, string>>({})
-const relationKind = ref<'S' | 'A' | 'J' | 'M' | 'I'>('S')
+const relationKind = ref<TeachingRelationKind>('S')
 const relationMembers = ref<string[]>([])
-const relations = ref<{ id: string; kind: string; args: { segmentKey?: string | null; relationId?: string | null }[] }[]>([])
+const relations = ref<TrainingRelation[]>([])
 const roots = ref<string[]>([])
 const dirty = ref(false)
-const busy = ref(false)
 const loading = ref(true)
+const { busy, blocked } = usePageRevalidation(loading, checkPage)
 const error = ref('')
 const pendingSubmit = ref<{ revision: number; key: string } | null>(null)
 const submitUncertain = ref(false)
@@ -48,7 +49,8 @@ useUnsavedChanges(computed(() => dirty.value || (!attempt.value?.submitted && re
 
 const submitted = computed(() => attempt.value?.submitted ?? false)
 const closed = computed(() => activity.value?.state === 'CLOSED' || activity.value?.state === 'ARCHIVED')
-const editable = computed(() => !submitted.value && !closed.value && !viewingHistory.value)
+const teacherPreview = computed(() => activity.value?.myRole === 'TEACHER')
+const editable = computed(() => !teacherPreview.value && !submitted.value && !closed.value && !viewingHistory.value)
 const score = computed(() => {
   if (!attempt.value?.comparable || attempt.value.correct == null) return null
   return `${attempt.value.correct} / ${attempt.value.comparable}`
@@ -87,7 +89,39 @@ async function locateSegmentInSnapshot(segmentKey: string) {
   await nextTick()
   document.getElementById(`attempt-seg-${segmentKey}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
 }
-const labeledCount = computed(() => Object.values(labels.value).filter(Boolean).length)
+const validLabels = computed(() => {
+  const definitions = new Map(labelOptions.value.map(label => [label.code, label]))
+  const valid = new Map<string, boolean>()
+  for (const { key } of activity.value?.segments ?? []) {
+    const label = definitions.get(labels.value[key])
+    if (label) valid.set(key, label.proposition)
+  }
+  return valid
+})
+const labeledCount = computed(() => validLabels.value.size)
+
+function relationKey(kind: string, members: string[]) {
+  const code = kind.trim().toUpperCase()
+  if (!Object.hasOwn(teachingRelationNames, code) || members.some(key => !validLabels.value.get(key))) return null
+  try {
+    return canonicalTeachingRelation(code as TeachingRelationKind, members)
+  } catch {
+    return null
+  }
+}
+
+// 进度只反映可作答的平面关系。保留原行，允许学生修正标签或删除无效关系。
+const relationProgress = computed(() => {
+  const keys = new Set<string>()
+  const issues = relations.value.map(({ kind, args }) => {
+    const key = relationKey(kind, args.map(arg => arg.relationId ? '' : arg.segmentKey ?? ''))
+    if (!key) return '请检查关系类型和参数，成员须为不同的已标注命题。'
+    if (keys.has(key)) return '关系重复，请删除重复项。'
+    keys.add(key)
+    return ''
+  })
+  return { keys, issues }
+})
 
 function loadAll() {
   return refreshPage()
@@ -100,22 +134,31 @@ async function refreshPage(saved = '') {
   try {
     activity.value = await api.get<ActivityView>(`/activities/${activityId}`)
     ruleSet.value = await api.get<RuleSet>(`/guides/${activity.value.guideVersionId}`)
-    attempt.value = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
-    history.value = attempt.value.history ?? []
-    viewingHistory.value = false
-    loadPayload(attempt.value)
-    if (attempt.value.submitted && attempt.value.snapshotId) {
-      feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${attempt.value.snapshotId}/feedback`)
-    }
-    dirty.value = false
-    pendingSubmit.value = null
-    submitUncertain.value = false
-    submitError.value = ''
+    const current = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
+    showCurrent(current, await readFeedback(current))
   } catch (e) {
     error.value = reportReadError(e, saved)
   } finally {
     loading.value = false
   }
+}
+
+async function readFeedback(view: AttemptView) {
+  return view.submitted && view.snapshotId
+    ? api.get<FeedbackView[]>(`/training-snapshots/${view.snapshotId}/feedback`) : []
+}
+
+function showCurrent(view: AttemptView, items: FeedbackView[]) {
+  attempt.value = view
+  history.value = view.history ?? []
+  viewingHistory.value = false
+  feedback.value = items
+  loadPayload(view)
+  dirty.value = false
+  pendingSubmit.value = null
+  submitUncertain.value = false
+  submitError.value = ''
+  saveError.value = ''
 }
 
 function loadPayload(view: AttemptView) {
@@ -209,6 +252,9 @@ function addRelation() {
     toastWarn(`该关系至少需要 ${required} 个成员`)
     return
   }
+  const key = relationKey(relationKind.value, relationMembers.value)
+  if (!key) return toastWarn('请先将所选片段标注为命题，再添加关系。')
+  if (relationProgress.value.keys.has(key)) return toastWarn('该关系已存在，请调整或取消所选参数。')
   const id = crypto.randomUUID()
   relations.value.push({
     id,
@@ -303,15 +349,11 @@ async function submit() {
     try {
       const current = await api.get<AttemptView>(`/activities/${activityId}/attempts/me`)
       if (current.submitted) {
-        submitUncertain.value = false
-        attempt.value = current
-        pendingSubmit.value = null
-        if (current.snapshotId) {
-          try {
-            feedback.value = await api.get<FeedbackView[]>(`/training-snapshots/${current.snapshotId}/feedback`)
-          } catch (feedbackError) {
-            error.value = '试标已提交，但反馈刷新失败。' + errorMessage(feedbackError)
-          }
+        try {
+          showCurrent(current, await readFeedback(current))
+        } catch (feedbackError) {
+          showCurrent(current, [])
+          error.value = '试标已提交，但反馈刷新失败。' + errorMessage(feedbackError)
         }
       } else if (Number(current.revision) !== pendingSubmit.value?.revision) {
         pendingSubmit.value = null
@@ -327,16 +369,39 @@ async function submit() {
   }
 }
 
+async function checkPage() {
+  if (!activity.value || !attempt.value || viewingHistory.value) return
+  const path = `/activities/${activityId}`
+  const next = await api.get<ActivityView>(path)
+  if (next.myRole !== activity.value.myRole) return permissionChanged
+  if (next.state !== activity.value.state || next.standardSegVersionId !== activity.value.standardSegVersionId)
+    return '练习状态已变化。' + versionChanged
+  const saved = await api.get<AttemptView>(path + '/attempts/me')
+  if (submitUncertain.value && saved.submitted && saved.attemptNo === attempt.value.attemptNo) {
+    const items = await readFeedback(saved)
+    return () => {
+      activity.value = next
+      showCurrent(saved, items)
+    }
+  }
+  if (saved.revision !== attempt.value.revision ||
+    saved.attemptNo !== attempt.value.attemptNo || saved.submitted !== attempt.value.submitted)
+    return '试标记录已更新。' + versionChanged
+  // 发布新答案不会改变学生已保存的作答或历史反馈。
+  return () => { activity.value = next }
+}
+
 onMounted(loadAll)
 </script>
 
 <template>
+  <p v-if="blocked" class="alert alert-warn" role="alert">{{ blocked }}</p>
   <div v-if="loading" class="empty">加载独立试标…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <div v-else-if="activity && attempt" class="teaching-view attempt-view">
     <PageHeader
       :title="`独立试标 · ${activity.name}`"
-      :subtitle="submitted ? undefined : '独立完成要素与关系标注，提交后查看分项反馈。'"
+      :subtitle="teacherPreview ? '教师预览（只读）' : submitted ? undefined : '独立完成要素与关系标注，提交后查看分项反馈。'"
       :breadcrumbs="[
         { label: '首页', to: '/' },
         { label: '教学活动', to: '/activities' },
@@ -365,6 +430,11 @@ onMounted(loadAll)
     <div v-if="editable" class="attempt-actionbar" role="region" aria-label="试标提交操作">
         <span v-if="dirty" class="pill pill-demo">有未保存修改</span>
         <span v-else class="pill pill-off">草稿修订 {{ attempt.revision }}</span>
+        <span class="note attempt-progress-note">
+          要素 {{ labeledCount }} / {{ activity.segments.length }}
+          <template v-if="activity.segments.length - labeledCount > 0">（尚缺 {{ activity.segments.length - labeledCount }} 段）</template>
+          · 关系 {{ relationProgress.keys.size }} 条
+        </span>
         <button type="button" class="btn btn-ghost sm" :disabled="busy || submitUncertain" @click="save">保存草稿</button>
         <span v-if="relationMembers.length" class="note">有尚未添加的关系，请先添加或取消所选参数。</span>
         <button type="button" class="btn btn-primary sm" :disabled="busy || relationMembers.length > 0" @click="submit">确认提交</button>
@@ -420,7 +490,7 @@ onMounted(loadAll)
                 （{{ item.outcome === 'omitted' ? '漏标 / 未作答' : '误标' }}）
               </span>
             </span>
-            <strong>{{ teachingAnswerText(item.actual, item.dimension, labelOptions) }}</strong>
+            <strong>{{ teachingFeedbackActualText(item, labelOptions) }}</strong>
           </div>
           <div class="feedback-expected"><span class="note">标准答案</span><strong>{{ item.expected ? teachingAnswerText(item.expected, item.dimension, labelOptions) : '本次反馈未提供标准答案' }}</strong></div>
           <div><span class="note">规则依据</span><router-link :to="{ path: '/guide', query: { version: activity.guideVersionId }, hash: item.section ? `#guide-${item.section.sectionKey}` : '' }">{{ item.guideRef ? `查阅指南 ${item.section?.sectionKey === item.guideRef ? item.section.title : item.guideRef}` : '查看本次指南' }}</router-link></div>
@@ -520,13 +590,14 @@ onMounted(loadAll)
 
         <div v-if="relations.length === 0" class="empty mt">尚未建立关系。</div>
         <div v-else class="mt">
-          <div v-for="relation in relations" :key="relation.id" class="rel-row">
+          <div v-for="(relation, index) in relations" :key="relation.id" class="rel-row">
             <div class="rr-head">
               <span class="rel-badge" :class="`rel-${relation.kind}`">{{ teachingRelationNames[relation.kind] }} {{ relation.kind }}</span>
               <span class="small mono">{{ relation.args.map((arg) => arg.segmentKey || '历史子关系（仅展示，不可作答）').join(['S', 'A', 'M'].includes(relation.kind) ? ' → ' : '、') }}</span>
               <span class="spacer"></span>
               <button v-if="editable" type="button" class="btn-mini btn-mini-danger" :disabled="busy || submitUncertain" @click="removeRelation(relation.id)">删除</button>
             </div>
+            <p v-if="editable && relationProgress.issues[index]" class="note">{{ relationProgress.issues[index] }}</p>
           </div>
         </div>
       </section>

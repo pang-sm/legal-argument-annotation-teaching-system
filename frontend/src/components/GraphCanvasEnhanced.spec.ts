@@ -69,4 +69,50 @@ describe('GraphCanvas 交互与视觉增强', () => {
       iRect.attributes('stroke')
     ]).size).toBe(5)
   })
+
+  it('适合视图同时兼顾画布可用宽高、内容边界与缩放上下限，纵向论证树不会反向放大裁切', async () => {
+    const verticalTree: GraphView = {
+      width: 392,
+      height: 626,
+      layered: true,
+      nodes: [
+        { id: 'p1', kind: 'PROP', label: 'P1', x: 120, y: 560, width: 78, height: 42, relationIds: ['r1'], segmentIds: ['s1'] },
+        { id: 'r1', kind: 'REL', relation: 'S', x: 196, y: 310, width: 28, height: 28, relationIds: ['r1'], segmentIds: [] },
+        { id: 'p2', kind: 'PROP', label: 'P2', x: 272, y: 60, width: 78, height: 42, relationIds: ['r1'], segmentIds: ['s2'] }
+      ],
+      edges: [{ from: 'p1', to: 'r1', arrow: false, lateral: false, relationIds: ['r1'] }]
+    }
+    const wrapper = mount(GraphCanvas, { props: { graph: verticalTree } })
+    const area = wrapper.get('.svg-wrap').element as HTMLElement
+    Object.defineProperties(area, {
+      clientWidth: { value: 580, configurable: true },
+      clientHeight: { value: 440, configurable: true },
+      scrollHeight: { value: 658, configurable: true }
+    })
+    await wrapper.findAll('button').find((b) => b.text() === '适合视图')!.trigger('click')
+    const svg = wrapper.get('svg')
+    expect(svg.attributes('viewBox')).toBe('0 0 392 626')
+    expect(Number(svg.attributes('height'))).toBeLessThanOrEqual(416)
+    expect(Number(svg.attributes('width'))).toBeLessThan(392)
+
+    // 超大深层图遵守缩放下限并将滚动位置居中到有效内容区
+    const hugeGraph: GraphView = {
+      width: 2400,
+      height: 1800,
+      layered: true,
+      nodes: [
+        { id: 'p-a', kind: 'PROP', label: 'P1', x: 400, y: 300, width: 78, height: 42, relationIds: ['r1'], segmentIds: ['s1'] },
+        { id: 'p-b', kind: 'PROP', label: 'P20', x: 2000, y: 1500, width: 78, height: 42, relationIds: ['r1'], segmentIds: ['s20'] }
+      ],
+      edges: []
+    }
+    await wrapper.setProps({ graph: hugeGraph })
+    let scrolled: { left?: number; top?: number } = {}
+    area.scrollTo = ((opts: ScrollToOptions) => { scrolled = opts }) as any
+    await wrapper.findAll('button').find((b) => b.text() === '适合视图')!.trigger('click')
+    expect(Number(svg.attributes('width'))).toBeGreaterThanOrEqual(Math.round(2400 * 0.35))
+    expect(scrolled.left).toBeGreaterThan(0)
+    expect(scrolled.top).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
 })

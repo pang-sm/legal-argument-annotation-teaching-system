@@ -132,4 +132,37 @@ class AnswerComparatorTest {
                         "{\"canonicalKey\":\"J(P:S1,P:S2)\"}", "§5.1.2", true)));
         assertThat(outcome.correct()).isEqualTo(1);
     }
+
+    @Test
+    void omittedRelationDoesNotLeakUnrelatedStudentRelationsAndMislabeledShowsOnlyTargetPair() {
+        var payload = attempt(List.of(), List.of(
+                new TeachingAttemptPayload.RelationAnswer("r-unrelated", "J",
+                        List.of(new TeachingAttemptPayload.Arg("S2", null),
+                                new TeachingAttemptPayload.Arg("S4", null))),
+                new TeachingAttemptPayload.RelationAnswer("r-wrong-kind", "A",
+                        List.of(new TeachingAttemptPayload.Arg("S3", null),
+                                new TeachingAttemptPayload.Arg("S5", null)))),
+                List.of("r-unrelated", "r-wrong-kind"));
+        var outcome = comparator.compare(payload, List.of(
+                new AnswerComparator.AnswerItemSpec("omitted-key", "S(P:S1,P:S3)", "RELATION_KEY",
+                        "{\"canonicalKey\":\"S(P:S1,P:S3)\"}", "§5.1.1", true),
+                new AnswerComparator.AnswerItemSpec("mislabeled-key", "S(P:S3,P:S5)", "RELATION_KEY",
+                        "{\"canonicalKey\":\"S(P:S3,P:S5)\"}", "§5.1.1", true),
+                new AnswerComparator.AnswerItemSpec("omitted-member", "J(P:S1,P:S5)", "RELATION_MEMBER",
+                        "{\"kind\":\"J\",\"members\":\"P:S1,P:S5\"}", "§5.1.2", true)));
+
+        assertThat(outcome.comparable()).isEqualTo(3);
+        assertThat(outcome.correct()).isZero();
+        var omittedKey = outcome.items().get(0);
+        assertThat(omittedKey.answerStatus()).isEqualTo("NOT_ANSWERED");
+        assertThat(omittedKey.actual()).isEqualTo("（未建立该关系）");
+
+        var mislabeledKey = outcome.items().get(1);
+        assertThat(mislabeledKey.answerStatus()).isEqualTo("ANSWERED");
+        assertThat(mislabeledKey.actual()).isEqualTo("A(P:S3,P:S5)");
+
+        var omittedMember = outcome.items().get(2);
+        assertThat(omittedMember.answerStatus()).isEqualTo("NOT_ANSWERED");
+        assertThat(omittedMember.actual()).isEqualTo("（未建立该关系）");
+    }
 }

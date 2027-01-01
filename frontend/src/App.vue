@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { hasRole, loadSession, logout, session } from '@/stores/session'
 import BrandMark from '@/components/BrandMark.vue'
+import HomeChrome from '@/components/home/HomeChrome.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { toastError } from '@/stores/toast'
 import { accountRoleLabel } from '@/utils/presentation'
@@ -13,6 +14,7 @@ const router = useRouter()
 const { loggingOut, confirmLogout } = useLogoutGuard()
 
 const showShell = computed(() => route.name !== 'login' && route.name !== 'landing')
+const isHome = computed(() => route.name === 'home')
 const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
 
 interface NavItem {
@@ -131,11 +133,12 @@ async function doLogout() {
 </script>
 
 <template>
-  <div class="app-shell" :inert="loggingOut" :class="{ 'shell-rail': showShell && !isWideWorkspace, 'shell-workspace': showShell && isWideWorkspace, 'shell-auth': !showShell }">
+  <div class="app-shell" :inert="loggingOut" :class="{ 'shell-rail': showShell && !isWideWorkspace && !isHome, 'shell-workspace': showShell && isWideWorkspace, 'shell-auth': !showShell }">
     <a v-if="showShell" class="skip-link" href="#main-content">跳至主要内容</a>
 
     <!-- 标准页：收敛左侧栏（桌面端）+ 顶栏（中小屏）；工作台页：全宽精简顶栏 -->
-    <template v-if="showShell">
+    <HomeChrome v-if="isHome" :groups="navGroups" :roles="roleSummary" @logout="doLogout" />
+    <template v-else-if="showShell">
       <header class="app-chrome" :class="{ 'chrome-topbar': isWideWorkspace, 'chrome-rail': !isWideWorkspace }">
         <div class="chrome-head">
           <router-link class="brand" to="/">
@@ -188,7 +191,7 @@ async function doLogout() {
 
     <div class="app-stage">
       <router-view v-slot="{ Component }">
-        <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace, flush: route.name === 'landing' }">
+        <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace, flush: route.name === 'landing' || isHome }">
           <component :is="Component" :key="route.fullPath ?? route.path" />
         </main>
       </router-view>

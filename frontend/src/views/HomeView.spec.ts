@@ -10,10 +10,48 @@ vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn() }))
 const options = { global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } }
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   session.user = { userId: 'me', loginName: 'me', displayName: '测试', csrfToken: '', roles: ['CREATOR'] }
   vi.mocked(api.get).mockImplementation(async (path) => path === '/tasks' ? { items: [{ id: 'task', myRole: 'MANAGER', canAnnotate: false, canAdjudicate: false, name: '任务', kind: 'DEMO' }] } : [])
 })
 describe('首页业务入口', () => {
+  it('管理员仅请求本人申请和待审批队列', async () => {
+    session.user!.roles = ['ADMIN']
+    vi.mocked(api.get).mockImplementation(async path => path === '/role-applications/me' ? [] : {
+      items: [{ id: 'r1', applicantName: '小明', requestedRole: 'STUDENT' }]
+    })
+    const wrapper = mount(HomeView, options)
+    await flushPromises()
+    expect(vi.mocked(api.get).mock.calls.map(([path]) => path)).toEqual([
+      '/role-applications/me', '/role-applications?state=PENDING&page=1&pageSize=20'
+    ])
+    expect(wrapper.get('.home-todo-list a').attributes('href')).toBe('/admin/users')
+    expect(wrapper.get('.home-todo-list').text()).toContain('小明')
+    wrapper.unmount()
+  })
+  it('按账号隔离收藏，并在角色变更时丢弃迟到的任务响应', async () => {
+    session.user!.roles = ['ANNOTATOR']
+    const page = { items: [{ id: 'a', name: '私人任务', myRole: 'ANNOTATOR', canAnnotate: true }] }
+    vi.mocked(api.get).mockImplementation(async path => path === '/tasks' ? page : [])
+    const wrapper = mount(HomeView, options)
+    await flushPromises()
+    await wrapper.get('.pin').trigger('click')
+    expect(wrapper.get('.pin').attributes('aria-pressed')).toBe('true')
+    session.user!.userId = 'another'
+    await flushPromises()
+    expect(wrapper.get('.pin').attributes('aria-pressed')).toBe('false')
+    let resolve!: (result: typeof page) => void
+    vi.mocked(api.get).mockReturnValueOnce(new Promise<typeof page>(done => { resolve = done }))
+    session.user!.userId = 'me'
+    await flushPromises()
+    session.user!.roles = ['STUDENT']
+    await flushPromises()
+    resolve(page)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('私人任务')
+    expect(wrapper.find('.pin').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('创建者进入只读成果，不被送入无资格的裁定台', async () => {
     const wrapper = mount(HomeView, options)
     await flushPromises()

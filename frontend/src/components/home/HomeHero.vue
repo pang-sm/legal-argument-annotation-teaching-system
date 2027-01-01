@@ -4,7 +4,7 @@ import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
 import AuthMarginalia from '../AuthMarginalia.vue'
 
-defineProps<{ summary: string; action: string; to: string }>()
+defineProps<{ summary: string; action?: string; to?: string; taskList?: boolean }>()
 defineEmits<{ visit: [] }>()
 const margin = ref<InstanceType<typeof AuthMarginalia>>()
 const scenes = [
@@ -41,7 +41,7 @@ function follow(e: PointerEvent) {
 </script>
 
 <template>
-  <div class="page-head hero" @pointermove="follow" @pointerleave="margin?.clear()">
+  <div class="page-head hero" :class="{ ledger: taskList }" @pointermove="follow" @pointerleave="margin?.clear()">
     <div :key="index" class="art" :class="{ symbol: scene[2] === 'center' }"
       :style="{ '--pos': scene[2], '--size': scene[3], '--right': scene[4], '--top': scene[5] }" aria-hidden="true">
       <div class="photo"></div><div class="photo sharp"></div>
@@ -55,9 +55,10 @@ function follow(e: PointerEvent) {
     <AuthMarginalia ref="margin" />
     <section>
       <div class="kicker"><strong>{{ session.user?.displayName }}</strong><i></i>{{ session.user?.roles.map(accountRoleLabel).join(' / ') || '普通用户' }}</div>
-      <h1><b>{{ scene[0] }}<sup>§ 0{{ index + 1 }}</sup></b><em>{{ scene[1] }}</em></h1>
+      <h1 v-if="taskList">我的<em>任务</em></h1>
+      <h1 v-else><b>{{ scene[0] }}<sup>§ 0{{ index + 1 }}</sup></b><em>{{ scene[1] }}</em></h1>
       <p>{{ summary }}</p>
-      <router-link class="primary" :to="to" @click="$emit('visit')">{{ action }}<span>↗</span></router-link>
+      <router-link v-if="to" class="primary" :to="to" @click="$emit('visit')">{{ action }}<span>↗</span></router-link>
     </section>
   </div>
 </template>
@@ -104,5 +105,12 @@ em { display:block; font:500 1.04em/1.18 KaiTi,serif; margin:.05em 0 0 .85em; le
   .photo.sharp { width:76vw; right:-26%; opacity:.72 }
   .art { mask-image:linear-gradient(90deg,transparent 10%,#000 78%) }
 }
+.hero.ledger { min-height:clamp(230px,27vh,320px); padding:24px 6% }
+.ledger .kicker strong { font-size:21px }
+.ledger h1 { font:500 clamp(40px,4vw,70px)/1.15 SimSun,serif; margin:9px 0; color:#19483d }
+.ledger h1::after { content:''; display:inline-block; vertical-align:top; margin-left:9px; width:.23em; height:.55em; background:linear-gradient(#c48d52,#965d36); clip-path:polygon(0 0,100% 0,100% 100%,50% 78%,0 100%) }
+.ledger em { display:inline; margin:0; font:700 1em 'Microsoft YaHei',sans-serif }
+.ledger p { font-size:14px }
+.ledger .primary { padding:7px 19px; margin-top:10px }
 @media(prefers-reduced-motion:reduce) { .art, section, g { animation:none } }
 </style>

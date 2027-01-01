@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { session } from '@/stores/session'
 import HomeIcon from './HomeIcon.vue'
 
-defineProps<{
+const props = defineProps<{
+  taskList?: boolean
   groups: { label: string; items: { label: string; to: string; icon: string; active: boolean }[] }[]
   roles: string
 }>()
 defineEmits<{ logout: [] }>()
 const open = ref(false)
+watch(() => props.taskList, taskList => {
+  open.value = false
+  if (!taskList && location.hash === '#home-application') requestAnimationFrame(apply)
+}, { flush: 'post' })
 const toggle = ref<HTMLButtonElement>()
 function close() {
   open.value = false
@@ -55,7 +60,10 @@ function apply() {
         </router-link>
       </div>
       <div class="foot">
-        <button v-if="session.user" title="角色自助申请" aria-label="角色自助申请" @click="apply">
+        <router-link v-if="session.user && taskList" to="/#home-application" title="角色自助申请" aria-label="角色自助申请">
+          <HomeIcon name="users" /><span>角色自助申请</span>
+        </router-link>
+        <button v-else-if="session.user" title="角色自助申请" aria-label="角色自助申请" @click="apply">
           <HomeIcon name="users" /><span>角色自助申请</span>
         </button>
         <button v-if="session.user" title="退出登录" aria-label="退出登录" @click="$emit('logout')">

@@ -15,7 +15,8 @@ const { loggingOut, confirmLogout } = useLogoutGuard()
 
 const showShell = computed(() => route.name !== 'login' && route.name !== 'landing')
 const isTaskList = computed(() => route.name === 'tasks')
-const useHomeChrome = computed(() => route.name === 'home' || isTaskList.value)
+const isDocuments = computed(() => route.name === 'documents')
+const useHomeChrome = computed(() => route.name === 'home' || isTaskList.value || isDocuments.value)
 const taskIdentity = computed(() => JSON.stringify([session.user?.userId, session.user?.roles]))
 const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
 
@@ -38,7 +39,7 @@ const navGroups = computed(() => {
   })
   const formal: NavItem[] = []
   if (hasRole('CREATOR')) {
-    formal.push({ label: '文书与任务', to: '/documents', active: path.startsWith('/documents'), icon: 'file' })
+    formal.push({ label: '创建任务', to: '/documents', active: path.startsWith('/documents'), icon: 'file' })
   }
   if (hasRole('CREATOR', 'ANNOTATOR', 'ADJUDICATOR')) {
     formal.push({ label: '我的任务', to: '/tasks', active: path === '/tasks', icon: 'list' })
@@ -139,7 +140,7 @@ async function doLogout() {
     <a v-if="showShell" class="skip-link" href="#main-content">跳至主要内容</a>
 
     <!-- 标准页：收敛左侧栏（桌面端）+ 顶栏（中小屏）；工作台页：全宽精简顶栏 -->
-    <HomeChrome v-if="useHomeChrome" :groups="navGroups" :roles="roleSummary" :task-list="isTaskList" @logout="doLogout" />
+    <HomeChrome v-if="useHomeChrome" :groups="navGroups" :roles="roleSummary" :task-list="isTaskList || isDocuments" @logout="doLogout" />
     <template v-else-if="showShell">
       <header class="app-chrome" :class="{ 'chrome-topbar': isWideWorkspace, 'chrome-rail': !isWideWorkspace }">
         <div class="chrome-head">
@@ -194,7 +195,9 @@ async function doLogout() {
     <div class="app-stage">
       <router-view v-slot="{ Component }">
         <main id="main-content" class="main" :class="{ narrow: route.name === 'login', wide: isWideWorkspace, flush: route.name === 'landing' || useHomeChrome }">
-          <component :is="Component" :key="isTaskList ? taskIdentity : route.fullPath ?? route.path" />
+          <component :is="Component" v-if="!isDocuments || hasRole('CREATOR')"
+            :key="isTaskList || isDocuments ? taskIdentity : route.fullPath ?? route.path" />
+          <div v-else class="empty">当前账号没有创建任务权限。<router-link to="/">返回工作首页</router-link></div>
         </main>
       </router-view>
     </div>

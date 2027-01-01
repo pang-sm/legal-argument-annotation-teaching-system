@@ -4,7 +4,7 @@ import { hasRole, session } from '@/stores/session'
 import { accountRoleLabel } from '@/utils/presentation'
 import AuthMarginalia from '../AuthMarginalia.vue'
 
-defineProps<{ summary: string; action?: string; to?: string; taskList?: boolean }>()
+defineProps<{ summary?: string; action?: string; to?: string; taskList?: boolean }>()
 defineEmits<{ visit: [] }>()
 const margin = ref<InstanceType<typeof AuthMarginalia>>()
 const scenes = [
@@ -42,7 +42,7 @@ function follow(e: PointerEvent) {
 
 <template>
   <div class="page-head hero" :class="{ ledger: taskList }" @pointermove="follow" @pointerleave="margin?.clear()">
-    <div :key="index" class="art" :class="{ symbol: scene[2] === 'center' }"
+    <div v-if="!$slots.default" :key="index" class="art" :class="{ symbol: scene[2] === 'center' }"
       :style="{ '--pos': scene[2], '--size': scene[3], '--right': scene[4], '--top': scene[5] }" aria-hidden="true">
       <div class="photo"></div><div class="photo sharp"></div>
     </div>
@@ -53,7 +53,8 @@ function follow(e: PointerEvent) {
       </g>
     </svg>
     <AuthMarginalia ref="margin" />
-    <section>
+    <slot v-if="$slots.default" />
+    <section v-else>
       <div class="kicker"><strong>{{ session.user?.displayName }}</strong><i></i>{{ session.user?.roles.map(accountRoleLabel).join(' / ') || '普通用户' }}</div>
       <h1 v-if="taskList">我的<em>任务</em></h1>
       <h1 v-else><b>{{ scene[0] }}<sup>§ 0{{ index + 1 }}</sup></b><em>{{ scene[1] }}</em></h1>

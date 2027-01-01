@@ -25,7 +25,7 @@ const routes = [
     path: '/documents',
     name: 'documents',
     component: () => import('@/views/DocumentsView.vue'),
-    meta: { title: '文书与任务', roles: ['CREATOR'] }
+    meta: { title: '创建任务', roles: ['CREATOR'] }
   },
   {
     path: '/tasks',

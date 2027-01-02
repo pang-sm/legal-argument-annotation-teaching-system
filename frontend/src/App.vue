@@ -18,7 +18,7 @@ const isTaskList = computed(() => route.name === 'tasks')
 const isDocuments = computed(() => route.name === 'documents')
 const isWorkbench = computed(() => route.name === 'workbench')
 const useHomeChrome = computed(() => route.name === 'home' || route.name === 'guide' || route.name === 'adjudication'
-  || isTaskList.value || isDocuments.value || isWorkbench.value)
+  || route.name === 'result' || isTaskList.value || isDocuments.value || isWorkbench.value)
 const taskIdentity = computed(() => JSON.stringify([session.user?.userId, session.user?.roles]))
 const isWideWorkspace = computed(() => route.name === 'adjudication')
 

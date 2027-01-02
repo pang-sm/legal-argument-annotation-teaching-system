@@ -11,12 +11,28 @@ const props = defineProps<{
   graph?: GraphView | null
   highlight?: string | null
   selectedSegmentId?: string | null
+  pannable?: boolean
 }>()
 
 const markerId = `graph-arrow-${useId()}`
 const zoom = ref(1)
 const focused = ref(false)
 const scrollArea = ref<HTMLElement | null>(null)
+let pan: { x: number; y: number; left: number; top: number } | undefined
+function beginPan(event: PointerEvent) {
+  const area = scrollArea.value
+  if (!props.pannable || !area || event.button !== 0 || event.pointerType === 'touch'
+    || (event.target as Element).closest('g[role="button"],g[tabindex]')) return
+  area.setPointerCapture(event.pointerId)
+  pan = { x: event.clientX, y: event.clientY, left: area.scrollLeft, top: area.scrollTop }
+}
+function movePan(event: PointerEvent) {
+  const area = scrollArea.value
+  if (!area || !pan) return
+  area.scrollLeft = pan.left + pan.x - event.clientX
+  area.scrollTop = pan.top + pan.y - event.clientY
+}
+defineExpose({ locateSelected })
 const zoomSteps = [0.75, 1, 1.25, 1.5] as const
 
 const emit = defineEmits<{
@@ -197,7 +213,8 @@ function clearHighlight() {
       </div>
     </div>
 
-    <div ref="scrollArea" class="svg-wrap" tabindex="0" aria-label="论证图滚动区域">
+    <div ref="scrollArea" class="svg-wrap" tabindex="0" aria-label="论证图滚动区域"
+      @pointerdown="beginPan" @pointermove="movePan" @lostpointercapture="pan = undefined">
       <svg
         class="arg-svg"
         :viewBox="`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`"

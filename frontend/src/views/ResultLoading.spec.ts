@@ -7,6 +7,39 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'task' } }) }))
 vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() }, errorMessage: (e: Error) => e.message }))
 vi.mock('@/stores/toast', () => ({ toastError: vi.fn(), toastOk: vi.fn(), toastWarn: vi.fn() }))
 const first = { result: { document: { title: '第一版正文' } }, graph: null, valid: true, warnings: [] }
+
+it('对照来源切换后忽略旧响应，导出仍绑定总览的版本', async () => {
+  let finish!: (value: typeof first) => void
+  const slow = new Promise<typeof first>(resolve => { finish = resolve })
+  vi.mocked(api.get).mockImplementation(async path => {
+    if (path.endsWith('/snapshots')) return ['final','old','next'].map(snapshotId => ({ snapshotId, valid: true }))
+    if (path.endsWith('/results/old')) return slow
+    if (path.endsWith('/results/final') || path.endsWith('/results/next')) return {
+      ...first, result: {
+        segmentation: { segVersionId: 'cut', segments: [{ segmentId: 'seg', ordinal: 1, quote: '证据' }] },
+        elements: [{ segmentId: 'seg', labelCode: path.endsWith('/next') ? 'SM' : 'SF' }]
+      }
+    }
+    if (path.includes('/exports?page=')) return { page: 1, total: 0, items: [] }
+    return { id: 'task', currentFinalId: 'final' }
+  })
+  const w = mount(ResultView, { global: { stubs: { RouterLink: true } } })
+  await flushPromises()
+  await w.findAll('.result-bar nav button')[1].trigger('click')
+  await w.get('select[aria-label="对照版本"]').setValue('next')
+  await flushPromises()
+  finish(first)
+  await flushPromises()
+  expect(w.get('.dual').text()).toContain('SM')
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  vi.mocked(api.post).mockResolvedValueOnce({ fileId: 'file' })
+  await w.get('dialog .btn-primary').trigger('click')
+  await flushPromises()
+  expect(api.post).toHaveBeenCalledWith('/tasks/task/exports', { snapshotId: 'final', format: 'JSON' },
+    expect.objectContaining({ idempotencyKey: expect.any(String) }))
+  open.mockRestore()
+  w.unmount()
+})
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(api.get).mockImplementation(async (path) => {

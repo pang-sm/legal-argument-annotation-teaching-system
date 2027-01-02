@@ -3,6 +3,11 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorMessage } from '@/api/client'
 import type { RuleSet, TaskView } from '@/api/types'
+import HomeHero from '@/components/home/HomeHero.vue'
+import WorkingDiagram from '@/components/WorkingDiagram.vue'
+import RelationTree from '@/components/RelationTree.vue'
+import type { Pick, Point } from '@/utils/workingDiagram'
+import { cpLength, toCp, toUtf16 } from '@/utils/codepoints'
 import GraphCanvas from '@/components/GraphCanvas.vue'
 import LoadError from '@/components/LoadError.vue'
 import LabelBadge from '@/components/LabelBadge.vue'
@@ -56,7 +61,7 @@ const {
   mergeWithNext,
   mergeWithPrevious,
   splitAt,
-  resetSpans,
+  resetSpans, undoSplit, canUndo,
   saveProposal,
   reviseProposal,
   submitProposal
@@ -127,6 +132,7 @@ const labeledPercent = computed(() =>
 )
 
 const filteredSegments = computed(() => {
+  if (stage.value === 'relation' && !onlyUnlabeled.value) return propositions.value
   if (!onlyUnlabeled.value) return segments.value
   return segments.value.filter((seg) => !elements.value.find((e) => e.segmentId === seg.segmentId)?.labelCode)
 })
@@ -203,13 +209,15 @@ async function focusSegment(segmentId: string) {
 function relationSegmentIds(relation: { args: { segmentId?: string | null; relationId?: string | null }[] }): string[] {
   const seen = new Set<string>()
   const out: string[] = []
+  const visited = new Set<string>()
   const visit = (args: { segmentId?: string | null; relationId?: string | null }[], depth = 0) => {
     if (depth > 20) return
     for (const arg of args) {
       if (arg.segmentId && !seen.has(arg.segmentId)) {
         seen.add(arg.segmentId)
         out.push(arg.segmentId)
-      } else if (arg.relationId) {
+      } else if (arg.relationId && !visited.has(arg.relationId)) {
+        visited.add(arg.relationId)
         const child = relations.value.find((r) => r.id === arg.relationId)
         if (child) visit(child.args, depth + 1)
       }
@@ -220,7 +228,13 @@ function relationSegmentIds(relation: { args: { segmentId?: string | null; relat
 }
 
 const allLabels = computed(() => [...propositionLabels.value, ...nonPropositionLabels.value])
-const labelGroups = computed(() => groupLabelsByGuide(allLabels.value))
+const labelGroups = computed(() => {
+  const ordered = groupLabelsByGuide(allLabels.value).flatMap(group => group.labels)
+  return [
+    { key: 'proposition', title: '命题要素', proposition: true, labels: ordered.filter(label => label.proposition) },
+    { key: 'non-proposition', title: '非命题要素', proposition: false, labels: ordered.filter(label => !label.proposition) }
+  ].filter(group => group.labels.length)
+})
 const orderedLabels = computed(() => labelGroups.value.flatMap((group) => group.labels))
 const previewLabelCode = ref<string | null>(null)
 const tagContainerRef = ref<HTMLElement | null>(null)
@@ -310,6 +324,8 @@ function swapMembers() {
 }
 
 function selectStage(next: Stage) {
+  if (next !== 'segment' && !task.value?.unifiedConfirmed) return
+  if (panel.value === 'list' && next === 'graph') panel.value = 'live'
   stage.value = next
   mobilePane.value = next === 'graph' ? 'right' : 'mid'
 }
@@ -357,7 +373,7 @@ function stepSegment(delta: number) {
   if (segments.value.length === 0) return
   const next = selectedSegmentIndex.value + delta
   if (next >= 0 && next < segments.value.length) {
-    selectSegment(segments.value[next].segmentId)
+    void focusSegment(segments.value[next].segmentId)
   }
 }
 
@@ -390,7 +406,7 @@ async function copyLocalBackup(kind: 'proposal' | 'draft') {
 
 async function refreshTask() {
   task.value = await api.get<TaskView>(`/tasks/${taskId}`)
-  if (task.value.unifiedConfirmed && !draft.value) await loadDraft()
+  if (task.value.canAnnotate && task.value.unifiedConfirmed && !draft.value) await loadDraft()
 }
 
 async function loadAll() {
@@ -408,6 +424,101 @@ async function loadAll() {
   }
 }
 
+const desk = ref<HTMLElement>()
+const cut = ref<number | null>(null)
+const currentSpan = computed(() => spans.value[selectedSpanIndex.value ?? -1])
+watch([selectedSpanIndex, spans, proposal], () => { cut.value = null }, { deep: true, flush: 'sync' })
+const validCut = computed(() => !!currentSpan.value && !!cut.value && Number.isInteger(cut.value) &&
+  cut.value > 0 && cut.value < currentSpan.value.endCp - currentSpan.value.startCp)
+
+function locateCut(e: MouseEvent, index: number) {
+  selectSpan(index)
+  cut.value = null
+  if (!canEditProposal.value || !e.detail) return
+  const quote = (e.currentTarget as HTMLElement).querySelector('.quote')
+  if (!quote) return
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+  }
+  const point = doc.caretPositionFromPoint?.(e.clientX, e.clientY)
+  const range = document.caretRangeFromPoint?.(e.clientX, e.clientY)
+  const text = point?.offsetNode ?? range?.startContainer
+  if (!text || text.nodeType !== Node.TEXT_NODE || !quote.contains(text)) return
+  const value = text.textContent ?? ''
+  let cp = toCp(value, point?.offset ?? range?.startOffset ?? 0)
+  // 浏览器对字形左半边返回字前插入点，工作台始终在点击的字后切割。
+  const box = document.createRange()
+  box.setStart(text, toUtf16(value, cp))
+  box.setEnd(text, toUtf16(value, cp + 1))
+  const rect = box.getBoundingClientRect()
+  if (e.clientX >= rect.left && e.clientY >= rect.top && e.clientY <= rect.bottom) cp++
+  box.selectNodeContents(quote)
+  box.setEnd(text, 0)
+  cp += cpLength(box.toString())
+  if (cp > 0 && cp < spans.value[index].endCp - spans.value[index].startCp) cut.value = cp
+  void nextTick(() => desk.value?.querySelector('.wb-mid .seg-item.on')?.scrollIntoView?.({ block: 'nearest' }))
+}
+
+const panel = ref<'live' | 'list' | 'saved'>('live')
+const hover = ref('')
+const positions = reactive(new Map<string, Point>())
+const propositions = computed(() => {
+  const codes = new Set(propositionLabels.value.map(label => label.code))
+  const ids = new Set(elements.value.filter(e => e.labelCode && codes.has(e.labelCode)).map(e => e.segmentId))
+  return segments.value.filter(s => ids.has(s.segmentId))
+})
+const unused = computed(() => {
+  const used = new Set(relations.value.flatMap(r => r.args.map(a => a.segmentId)))
+  return propositions.value.filter(s => !used.has(s.segmentId))
+})
+const pending = computed(() => relationBlock.value || stage.value !== 'relation' ? undefined : {
+  id: 'preview', kind: builderKind.value,
+  args: builderMembers.value.map(m => m.type === 'segment' ? { segmentId: m.id } : { relationId: m.id })
+})
+function pick(item: Pick) {
+  if (item.type === 'segment') selectSegment(item.id)
+  else highlightRelation.value = item.id
+  if (stage.value !== 'relation' || !canEdit.value) return
+  const i = builderMembers.value.findIndex(m => m.type === item.type && m.id === item.id)
+  if (i >= 0) removeMember(i)
+  else addMember(item.type, item.id)
+}
+function chooseEvidence(id: string) {
+  if (stage.value === 'relation' && !onlyUnlabeled.value) return pick({ type: 'segment', id })
+  selectSegment(id)
+  if (stage.value === 'relation') selectStage('element')
+  mobilePane.value = 'mid'
+}
+function moveEvidence(e: KeyboardEvent, delta: number) {
+  const index = filteredSegments.value.findIndex(s => s.segmentId === selectedSegmentId.value)
+  const next = filteredSegments.value[index + delta]
+  if (!next) return
+  e.preventDefault()
+  selectSegment(next.segmentId)
+  document.getElementById('wb-seg-' + next.segmentId)?.focus()
+}
+
+const widths = ref([27, 35, 38])
+let resize: { index: number; x: number; initial: number[]; total: number } | undefined
+function adjust(index: number, delta: number, initial = widths.value) {
+  const next = [...initial]
+  const shift = Math.min(initial[index+1] - 21, Math.max(21 - initial[index], delta))
+  next[index] += shift
+  next[index+1] -= shift
+  widths.value = next
+}
+function startResize(e: PointerEvent, index: number) {
+  const handle = e.currentTarget as HTMLElement
+  handle.setPointerCapture(e.pointerId)
+  resize = { index, x:e.clientX, initial:widths.value, total:desk.value!.clientWidth }
+}
+function resizePane(e: PointerEvent) {
+  if (resize) adjust(resize.index, (e.clientX - resize.x) * 100 / resize.total, resize.initial)
+}
+const columns = computed(() => stage.value === 'relation' && !lookupCollapsed.value
+  ? widths.value.map(w => 'minmax(0,' + w + 'fr)').join(' 16px ') : undefined)
+watch(() => draft.value?.segVersionId, () => { positions.clear(); panel.value = 'live' })
+
 onMounted(loadAll)
 </script>
 
@@ -415,50 +526,26 @@ onMounted(loadAll)
   <div v-if="loading" class="empty">加载工作台数据…</div>
   <LoadError v-else-if="error" :error="error" @retry="loadAll" />
   <div v-else-if="task" class="workbench-page">
-    <!-- 顶部工作台上下文与阶段工具栏 -->
-    <section class="wb-toolbar" aria-label="工作台状态与操作栏">
-      <div class="wb-toolbar-top">
-        <div class="wb-title">
-          <div class="wb-title-line">
-            <h1 class="wb-task-name" :title="task.name">{{ task.name }}</h1>
-          </div>
-          <em>
-            指南 {{ task.guideVersionCode }}
-            · {{ task.unifiedConfirmed ? `统一切割已确认（${segments.length} 段）` : '尚未统一切割' }}
-          </em>
-        </div>
-
-        <details class="wb-context-details">
-          <summary>任务详情</summary>
-          <div class="wb-context-body">
-            <strong>{{ task.name }}</strong>
-            <p>{{ task.kind === 'DEMO' ? 'DEMO 示范任务' : '正式任务' }} · {{ docTypeLabel }} · {{ roleLabel(task.myRole) }}</p>
-            <p><template v-if="proposal">切割修订 {{ proposal.revision }}</template><template v-if="draft"> · 草稿修订 {{ draft.revision }}</template></p>
-            <div class="mt-sm">
-              <TaskWorkflowProgress
-                :task="task"
-                compact
-                :show-summary="true"
-                :hide-action-link="true"
-                :extra="{
-                  staleSegmentation: draft?.staleSegmentation,
-                  proposalState: proposal?.state,
-                  hasProposalFeedback: Boolean(proposal?.feedback),
-                  draftSubmitted: draft?.submitted
-                }"
-              />
-            </div>
-          </div>
-        </details>
-        <span class="pill wb-save-status" :class="saveStatus.cls" role="status">{{ saveStatus.text }}</span>
+    <HomeHero class="bench-hero">
+      <h1>标注<em>工作台</em></h1>
+      <div class="task-name">
+        <strong :title="task.name">{{ task.name }}</strong>
+        <small>{{ task.kind === 'DEMO' ? '示范任务' : '正式任务' }}　/　{{ task.documentTitle }}</small>
       </div>
-
+      <router-link class="guide" :to="stage === 'segment' ? segmentationGuideLink : '/guide?version=' + task.guideVersionId">标注指南　{{ task.guideVersionCode }} ↗</router-link>
+    </HomeHero>
+    <div class="bench-wrap">
+    <div v-if="!task.canAnnotate" class="empty">
+      当前身份没有该任务的个人标注权限。<router-link :to="'/tasks/' + taskId + '/result'">查看任务成果 ↗</router-link>
+    </div>
+    <template v-else>
+    <section class="wb-toolbar" aria-label="工作台状态与操作栏">
       <div class="wb-toolbar-bottom">
         <div class="stage-tabs" role="group" aria-label="四阶段标注流程">
-          <button type="button" class="stage-tab" :class="{ on: stage === 'segment' }" :aria-pressed="stage === 'segment'" @click="selectStage('segment')">① 文本切割</button>
-          <button type="button" class="stage-tab" :class="{ on: stage === 'element' }" :disabled="!stageEnabled.element" :aria-pressed="stage === 'element'" @click="selectStage('element')">② 要素类型</button>
-          <button type="button" class="stage-tab" :class="{ on: stage === 'relation' }" :disabled="!stageEnabled.relation" :aria-pressed="stage === 'relation'" @click="selectStage('relation')">③ 关系标注</button>
-          <button type="button" class="stage-tab" :class="{ on: stage === 'graph' }" :disabled="!stageEnabled.graph" :aria-pressed="stage === 'graph'" @click="selectStage('graph')">④ 图示审查</button>
+          <button type="button" class="stage-tab" :class="{ on: stage === 'segment' }" :aria-pressed="stage === 'segment'" @click="selectStage('segment')"><i>①</i> 文本切割</button>
+          <button type="button" class="stage-tab" :class="{ on: stage === 'element' }" :disabled="!stageEnabled.element" :aria-pressed="stage === 'element'" @click="selectStage('element')"><i>②</i> 要素类型</button>
+          <button type="button" class="stage-tab" :class="{ on: stage === 'relation' }" :disabled="!stageEnabled.relation" :aria-pressed="stage === 'relation'" @click="selectStage('relation')"><i>③</i> 关系标注</button>
+          <button type="button" class="stage-tab" :class="{ on: stage === 'graph' }" :disabled="!stageEnabled.graph" :aria-pressed="stage === 'graph'" @click="selectStage('graph')"><i>④</i> 图示审查</button>
         </div>
 
         <div class="wb-actions" aria-label="当前阶段保存与提交">
@@ -471,12 +558,13 @@ onMounted(loadAll)
         </template>
         <template v-else>
           <button type="button" class="btn btn-ghost sm" :disabled="busy || !canEdit" @click="saveDraft">保存草稿</button>
+          <button v-if="stage !== 'graph'" class="btn btn-ghost sm" @click="selectStage(stage === 'element' ? 'relation' : 'graph')">{{ stage === 'element' ? '关系标注' : '论证图复核' }} →</button>
           <button type="button" class="btn btn-primary sm" :disabled="!canSubmitAnnotation" :title="draftSubmissionBlock" @click="submitAnnotation">提交独立结果</button>
         </template>
         </div>
       </div>
+      <span class="wb-save-status" :class="saveStatus.cls" role="status">{{ saveStatus.text }}</span>
     </section>
-
     <template v-for="item in submissions" :key="item.name">
       <div v-if="item.refreshError" class="alert alert-warn" role="alert">
         {{ item.name }}已提交，刷新失败。{{ item.refreshError }}
@@ -487,7 +575,7 @@ onMounted(loadAll)
       </p>
     </template>
     <p v-if="revisionUncertain" class="alert alert-warn" role="alert">修订草稿创建结果待确认，请再次点击“创建修订草稿”核对结果。</p>
-    <p v-if="hasPendingRelation || (stage !== 'segment' && draftSubmissionBlock && canEdit && !draftDirty && !draftSaveError)"
+    <p v-if="stage !== 'relation' && (hasPendingRelation || (stage !== 'segment' && draftSubmissionBlock && canEdit && !draftDirty && !draftSaveError))"
       class="alert alert-warn" role="status">{{ draftSubmissionBlock }}</p>
 
     <!-- 保存失败持续显示，保留当前本地版本与原修订条件，重试不静默刷新。 -->
@@ -519,77 +607,53 @@ onMounted(loadAll)
         </div>
       </div>
     </div>
-    <div v-if="!task.unifiedConfirmed" class="alert alert-info">
-      待裁定者确认统一切割后，开放要素、关系与图示阶段。
-    </div>
     <div v-if="draft && draft.submitted" class="alert alert-ok">
       已有独立提交记录。可继续修订并再次提交，历史快照保留。
     </div>
 
-    <!-- 窄屏面板切换器（仅 < 920px 显示） -->
+    <!-- 窄屏面板切换器 -->
     <div v-if="stage !== 'graph'" class="wb-pane-switch" role="group" aria-label="窄屏面板切换">
       <button type="button" class="btn-mini" :aria-pressed="mobilePane === 'left'" :class="{ on: mobilePane === 'left' }" @click="mobilePane = 'left'; lookupCollapsed = false">原文与片段</button>
       <button type="button" class="btn-mini" :aria-pressed="mobilePane === 'mid'" :class="{ on: mobilePane === 'mid' }" @click="mobilePane = 'mid'">当前阶段编辑</button>
       <button v-if="stage === 'relation'" type="button" class="btn-mini" :aria-pressed="mobilePane === 'right'" :class="{ on: mobilePane === 'right' }" @click="mobilePane = 'right'">论证图示</button>
     </div>
 
-    <!-- 按当前阶段分配原文、编辑与图示空间 -->
-    <div class="wb" :class="[`stage-${stage}`, { 'lookup-collapsed': lookupCollapsed }]">
-      <!-- 左栏：原文定位与片段目录 -->
+    <div ref="desk" class="wb" :style="{ gridTemplateColumns:columns }" :class="['stage-'+stage, { 'lookup-collapsed':lookupCollapsed }]">
       <section v-if="stage !== 'graph' && (stage !== 'relation' || !lookupCollapsed)" class="wb-col wb-left" :class="{ 'pane-hidden-mobile': mobilePane !== 'left' }">
         <div class="wb-head">
-          <b>{{ stage === 'relation' ? '命题证据速查' : '原文与片段导航' }}</b>
+          <b>{{ stage === 'relation' ? (onlyUnlabeled ? '待标片段' : '可用命题') : stage === 'segment' ? '裁判理由' : '统一片段' }}</b>
+          <small v-if="stage==='segment'">我的切割提案　{{ proposal?.reasonLengthCp }} 字 · 原文只读</small>
+          <button v-else class="btn-mini" :class="{on: onlyUnlabeled}" @click="onlyUnlabeled=!onlyUnlabeled">
+            {{ onlyUnlabeled ? '显示全部' : '仅未标注' }}
+          </button>
           <button v-if="stage === 'relation'" type="button" class="btn-mini" @click="lookupCollapsed = true; mobilePane = 'mid'">收起命题速查</button>
         </div>
         <div class="wb-body">
-          <template v-if="stage !== 'segment' && task.unifiedConfirmed && segments.length">
-            <div class="wb-block">
-              <div class="row tight mb-sm">
-                <h4 style="margin: 0">片段列表</h4>
-                <router-link v-if="stage === 'element'" class="mini-link" :to="segmentationGuideLink">切割规则</router-link>
-                <span class="spacer"></span>
-                <span class="note">已标 {{ labeledCount }}/{{ segments.length }}</span>
-                <button
-                  type="button"
-                  class="btn-mini"
-                  :class="{ on: onlyUnlabeled }"
-                  @click="onlyUnlabeled = !onlyUnlabeled"
-                >
-                  {{ onlyUnlabeled ? '显示全部' : '仅未标注' }}
-                </button>
-              </div>
-              <div class="progress-bar mb-sm" aria-label="要素标注完成度">
-                <div
-                  class="progress-fill"
-                  :class="{ ok: labeledPercent === 100 }"
-                  :style="{ width: `${labeledPercent}%` }"
-                ></div>
-              </div>
-              <div class="seg-list">
-                <div v-if="filteredSegments.length === 0" class="empty">当前筛选条件下无片段。</div>
-                <button
-                  type="button"
-                  v-for="segment in filteredSegments"
-                  :id="`wb-seg-${segment.segmentId}`"
-                  :key="segment.segmentId"
-                  class="seg-item"
-                  :class="{
-                    on: segment.segmentId === selectedSegmentId,
-                    'seg-unlabeled': !elements.find((e) => e.segmentId === segment.segmentId)?.labelCode,
-                    'seg-has-warning': warningSegmentIds.has(segment.segmentId)
-                  }"
-                  @click="selectSegment(segment.segmentId)"
-                >
-                  <div class="si-head">
-                    <b>P{{ segment.ordinal }}</b>
-                    <LabelBadge :code="elements.find((e) => e.segmentId === segment.segmentId)?.labelCode" />
-                    <span v-if="warningSegmentIds.has(segment.segmentId)" class="pill pill-err wb-warn-tag">有提示</span>
-                  </div>
-                  <p>{{ segment.quote }}</p>
-                </button>
-              </div>
+          <template v-if="stage==='segment'">
+            <div class="reading">
+              <span v-for="(span,index) in spans" :key="index" class="tseg" :class="{ on:selectedSpanIndex===index }"
+                role="button" tabindex="0" @keydown.enter.prevent="selectSpan(index)" @keydown.space.prevent="selectSpan(index)"
+                @click="locateCut($event,index)"><i>{{ String(index+1).padStart(2,'0') }}</i><span class="quote"><template
+                  v-if="index===selectedSpanIndex && validCut && cut">{{ spanText(span.startCp,span.startCp+cut) }}<span
+                    class="cut-mark" aria-hidden="true"></span>{{ spanText(span.startCp+cut,span.endCp) }}</template><template
+                  v-else>{{ spanText(span.startCp,span.endCp) }}</template></span></span>
             </div>
-
+          </template>
+          <template v-else>
+            <div class="seg-list">
+              <p v-if="!filteredSegments.length" class="empty">{{ onlyUnlabeled ? '已完成全部片段的标注。' : '暂无命题，请先标注命题要素。' }}</p>
+              <button v-for="segment in filteredSegments" :key="segment.segmentId" :id="'wb-seg-'+segment.segmentId" class="seg-item"
+                :class="{on:selectedSegmentId===segment.segmentId || (stage==='relation' && (hover===segment.segmentId || builderMembers.some(m=>m.id===segment.segmentId)))}"
+                @keydown.up="moveEvidence($event,-1)" @keydown.down="moveEvidence($event,1)"
+                @mouseenter="hover=segment.segmentId" @mouseleave="hover=''"
+                @click="chooseEvidence(segment.segmentId)">
+                <small>{{ elements.find(e=>e.segmentId===segment.segmentId)?.labelCode }}
+                  <b v-if="warningSegmentIds.has(segment.segmentId)">有提示</b>
+                  <b v-if="stage==='relation' && builderMembers.some(m=>m.id===segment.segmentId)">#{{ builderMembers.findIndex(m=>m.id===segment.segmentId)+1 }}</b>
+                </small>
+                <i>P{{ segment.ordinal }}</i>{{ segment.quote }}
+              </button>
+            </div>
             <details v-if="stage === 'element'" class="ref-box wb-context-ref">
               <summary>查看完整裁判理由原文（{{ segments.length }} 段）</summary>
               <div class="text-frame mt-sm">
@@ -606,118 +670,57 @@ onMounted(loadAll)
               </div>
             </details>
           </template>
-          <template v-else>
-            <div class="wb-block">
-              <div class="row tight mb-sm">
-                <h4 style="margin: 0">裁判理由原文（我的切割提案）</h4>
-                <span class="spacer"></span>
-                <span class="note">{{ spans.length }} 段</span>
-              </div>
-              <div class="text-frame">
-                <button
-                  type="button"
-                  v-for="(span, index) in spans"
-                  :key="index"
-                  class="tseg"
-                  :class="{ on: selectedSpanIndex === index }"
-                  @click="selectSpan(index)"
-                >
-                  <i>P{{ index + 1 }}</i>{{ spanText(span.startCp, span.endCp) }}
-                </button>
-              </div>
-            </div>
-          </template>
+        </div>
+        <div v-if="stage==='segment'" class="wb-foot">
+          <small>点击文字，在该字后定位切点</small>
+          <input v-if="currentSpan && canEditProposal" v-model.number="cut" aria-label="段内切点（码点）" type="number" min="1"
+            :max="currentSpan.endCp-currentSpan.startCp-1" placeholder="码点" />
+          <button class="btn-mini main-btn" :disabled="!canEditProposal || !validCut" @click="cut && splitAt(cut)">在此切割</button>
+          <button class="btn-mini" :disabled="!canUndo" @click="undoSplit">撤销</button>
+          <button class="btn-mini" :disabled="!canEditProposal" @click="resetSpans">恢复为整段</button>
+        </div>
+        <div v-if="stage==='element'" class="wb-foot">
+          <button class="btn-mini" :disabled="selectedSegmentIndex<=0" @click="stepSegment(-1)">上一片段</button>
+          <button class="btn-mini" :disabled="selectedSegmentIndex>=segments.length-1" @click="stepSegment(1)">下一片段</button>
+          <button class="btn-mini" :disabled="!unlabeledSegmentCount" @click="jumpToNextUnlabeled">下一未标（{{ unlabeledSegmentCount }}）</button>
+          <span>已标 {{ labeledCount }}/{{ segments.length }}</span>
         </div>
       </section>
 
-      <!-- 中栏：四阶段核心编辑区 -->
+      <div v-if="stage==='relation' && !lookupCollapsed" class="resize" tabindex="0" role="separator" aria-orientation="vertical"
+        aria-label="调整第 1 栏宽度" :aria-valuenow="Math.round(widths[0])"
+        @keydown.left.prevent="adjust(0,-2)" @keydown.right.prevent="adjust(0,2)" @dblclick="widths=[27,35,38]"
+        @pointerdown="startResize($event,0)" @pointermove="resizePane" @lostpointercapture="resize=undefined"></div>
       <section class="wb-col wb-mid" :class="{ 'pane-hidden-mobile': stage !== 'graph' && mobilePane !== 'mid' }"
         @mouseleave="previewLabelCode = null">
         <div class="wb-head">
           <button v-if="stage === 'relation' && lookupCollapsed" type="button" class="btn-mini" @click="lookupCollapsed = false">展开命题速查</button>
-          <b>
-            <template v-if="stage === 'segment'">阶段一 · 文本切割</template>
-            <template v-else-if="stage === 'element'">阶段二 · 要素标注</template>
-            <template v-else-if="stage === 'relation'">阶段三 · 关系标注</template>
-            <template v-else>阶段四 · 论证图复核</template>
-          </b>
-          <span>
-            <template v-if="stage === 'segment'">按指南 §2.3 以句号、分号为第一次切割单位</template>
-            <template v-else-if="stage === 'element'">为每个统一片段选定互斥叶标签与命题表达</template>
-            <template v-else-if="stage === 'relation'">先支持，再区分组合与匹配，同步处理同一与反对</template>
-            <template v-else>核对结构校验、形式化表达式与图示后提交</template>
-          </span>
+          <b>{{ stage==='segment' ? '切割片段' : stage==='element' ? '要素标注' : stage==='relation' ? '标注操作区' : '复核清单' }}</b>
+          <small v-if="stage==='segment'">共 {{ spans.length }} 段　·　连续覆盖全文</small>
+          <template v-if="stage==='element' && selectedSegment">
+            <details class="seg-tech-details">
+              <summary>片段详情</summary>
+              <small>码点区间 [{{ selectedSegment.startCp }}, {{ selectedSegment.endCp }})（共 {{ selectedSegment.endCp - selectedSegment.startCp }} 码点）</small>
+            </details>
+            <LabelBadge :code="selectedLabel?.labelCode" />
+            <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini" @click="clearLabel">清除标注</button>
+          </template>
+          <button v-if="stage==='relation'" class="btn-mini" :disabled="!canEdit || !builderMembers.length" @click="builderMembers=[]">清空参数</button>
+          <button v-if="stage==='graph'" class="btn-mini" @click="selectStage('relation')">返回关系</button>
         </div>
         <div class="wb-body">
-          <!-- 阶段 1：文本切割 -->
-          <template v-if="stage === 'segment'">
-            <div class="rule-inline">
-              <p>句号/分号为第一次切割；逗号子句中同性质且无明显支持或反对关系时可合并为一个要素。过渡语与后方第一个要素合并。</p>
-            </div>
-            <div class="row" style="margin: 10px 0">
-              <span class="note">
-                共 <b>{{ spans.length }}</b> 个片段 · 覆盖 {{ spans.length ? spans[spans.length - 1].endCp : 0 }} / {{ proposal?.reasonLengthCp ?? 0 }} 码点
-              </span>
-              <span class="spacer"></span>
-              <button type="button" class="btn-mini" :disabled="!canEditProposal" @click="resetSpans">恢复为整段</button>
-            </div>
-
-            <div
-              v-for="(span, index) in spans"
-              :key="index"
-              class="seg-item"
-              :class="{ on: selectedSpanIndex === index }"
-              @click="selectSpan(index)"
-            >
-              <div class="si-head">
-                <button type="button" class="span-select" :aria-pressed="selectedSpanIndex === index" @click.stop="selectSpan(index)">P{{ index + 1 }} · 选择片段</button>
-                <span class="note mono">{{ span.startCp }}–{{ span.endCp }}</span>
-                <span class="len">{{ spanLength(span.startCp, span.endCp) }} 码点</span>
-              </div>
-              <p>{{ spanText(span.startCp, span.endCp) }}</p>
-              <div v-if="selectedSpanIndex === index && canEditProposal" class="row tight mt-sm">
-                <button type="button" class="btn-mini" :disabled="index === 0" @click.stop="mergeWithPrevious(index)">与上一段合并</button>
-                <button type="button" class="btn-mini" :disabled="index === spans.length - 1" @click.stop="mergeWithNext(index)">与下一段合并</button>
-                <button type="button" class="btn-mini" :class="{ on: splitMode }" @click.stop="splitMode = !splitMode">{{ splitMode ? '取消拆分' : '在此段拆分' }}</button>
-              </div>
-
-              <div v-if="selectedSpanIndex === index && splitMode" class="builder mt-sm">
-                <p class="note mb-sm">选择拆分位置。引号内标点作为同一单元处理。</p>
-                <div v-if="splitCandidates.length === 0" class="note">该片段内没有可用标点候选。</div>
-                <button
-                  v-for="candidate in splitCandidates"
-                  :key="candidate.offset"
-                  type="button"
-                  class="split-opt"
-                  @click.stop="splitAt(candidate.offset)"
-                >
-                  <b>{{ candidate.label }}</b> · {{ candidate.preview }}
-                </button>
-              </div>
-            </div>
-
-
+          <template v-if="stage==='segment'">
+            <button class="seg-item" v-for="(span,index) in spans" :key="index" :class="{on:index===selectedSpanIndex}" @click="selectSpan(index);cut=null">
+              <small>[{{ span.startCp }}, {{ span.endCp }})</small>
+              <i>{{ String(index+1).padStart(2,'0') }}</i>{{ spanText(span.startCp,span.endCp) }}
+            </button>
           </template>
-
           <!-- 阶段 2：要素类型 -->
           <template v-else-if="stage === 'element'">
             <div v-if="!selectedSegment" class="empty">请在左侧选择一个片段。</div>
             <template v-else>
               <div class="info-box current-evidence-box">
-                <div class="row tight">
-                  <b class="mono" style="color: var(--accent)">P{{ selectedSegment.ordinal }}</b>
-                  <LabelBadge :code="selectedLabel?.labelCode" />
-                  <span class="spacer"></span>
-                  <button type="button" class="btn-mini" :disabled="selectedSegmentIndex <= 0" @click="stepSegment(-1)">上一片段</button>
-                  <button type="button" class="btn-mini" :disabled="selectedSegmentIndex >= segments.length - 1" @click="stepSegment(1)">下一片段</button>
-                  <button v-if="unlabeledSegmentCount > 0" type="button" class="btn-mini" @click="jumpToNextUnlabeled">下一未标（{{ unlabeledSegmentCount }}）</button>
-                  <button v-if="canEdit && selectedLabel?.labelCode" type="button" class="btn-mini btn-mini-danger" @click="clearLabel">清除标注</button>
-                </div>
-                <p class="selected-evidence">{{ selectedSegment.quote }}</p>
-                <details class="seg-tech-details">
-                  <summary>片段详情</summary>
-                  <p class="note">码点区间 {{ selectedSegment.startCp }}–{{ selectedSegment.endCp }}（共 {{ selectedSegment.endCp - selectedSegment.startCp }} 码点）</p>
-                </details>
+                <p class="selected-evidence"><b>P{{ selectedSegment.ordinal }}</b>　{{ selectedSegment.quote }}</p>
               </div>
 
               <div
@@ -730,7 +733,6 @@ onMounted(loadAll)
                 <div v-for="group in labelGroups" :key="group.key" :data-group-key="group.key" class="tag-group">
                   <div class="tag-group-head">
                     <h4>{{ group.title }}</h4>
-                    <span class="note">{{ group.hint }}</span>
                   </div>
                   <div class="tag-pane" role="group" :aria-label="group.title">
                     <button
@@ -739,6 +741,7 @@ onMounted(loadAll)
                       type="button"
                       class="tag-btn"
                       :data-label-code="label.code"
+                      :title="label.definition"
                       :aria-pressed="selectedLabel?.labelCode === label.code"
                       :class="[
                         group.proposition ? labelTagClass(label.code) : 'np',
@@ -799,8 +802,8 @@ onMounted(loadAll)
                 <textarea
                   :value="selectedLabel?.propositionText ?? ''"
                   rows="2"
-                  :disabled="!canEdit"
-                  placeholder="例如：双方签订的租赁合同于 2021 年 6 月 30 日到期后继续有效"
+                  :disabled="!canEdit || !selectedLabel?.labelCode"
+                  :placeholder="selectedLabel?.labelCode ? '填写命题表达，保留原文证据' : '请先选择要素标签'"
                   @input="setPropositionText(($event.target as HTMLTextAreaElement).value)"
                 ></textarea>
               </label>
@@ -827,6 +830,8 @@ onMounted(loadAll)
               </div>
               <p class="note">{{ builderHint }}</p>
 
+            <details class="selectors">
+              <summary>按编号选择参数</summary>
               <div class="row tight mt-sm">
                 <select
                   class="btn-mini"
@@ -860,7 +865,7 @@ onMounted(loadAll)
                   加入当前 P{{ selectedSegment.ordinal }}
                 </button>
               </div>
-
+            </details>
               <div class="member-list">
                 <div v-for="(member, index) in memberSlots" :key="index" class="member-row">
                   <div class="member-slot">
@@ -886,17 +891,98 @@ onMounted(loadAll)
               </div>
             </div>
 
+          </template>
+          <template v-else>
+            <h4>根关系 · {{ roots.length }}</h4>
+            <button v-for="r in relations.filter(item=>roots.includes(item.id))" :key="r.id"
+              class="seg-item" :class="{on:highlightRelation===r.id}" @click="highlightRelation=r.id">{{ relationExpression(r) }}</button>
+            <template v-if="currentKindDef">
+              <button v-for="id in relationSegmentIds(currentKindDef)" :key="id" class="seg-item" @click="focusSegment(id)">
+                <i>P{{ segments.find(s=>s.segmentId===id)?.ordinal }}</i>{{ segments.find(s=>s.segmentId===id)?.quote }}
+              </button>
+            </template>
+            <details v-if="unused.length">
+              <summary>未参与关系的命题 · {{ unused.length }}</summary>
+              <button v-for="s in unused" :key="s.segmentId" class="seg-item" @click="focusSegment(s.segmentId)">P{{ s.ordinal }}　{{ s.quote }}</button>
+            </details>
+            <div class="row mb-sm">
+              <h4 style="margin: 0">结构校验状态</h4>
+              <span class="spacer"></span>
+              <span class="note">已标注 {{ labeledCount }} / {{ segments.length }} 个片段</span>
+            </div>
+
+            <div v-if="draft?.warnings?.length" class="mt-sm">
+              <div v-for="(warning, index) in draft.warnings" :key="index" class="alert alert-warn">
+                <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
+                {{ warning.message }}
+              </div>
+            </div>
+            <div v-else-if="draftDirty || hasPendingRelation" class="alert alert-info">
+              当前修改尚未保存，服务端表达式、已保存图示与校验结果仍对应上次保存的草稿。
+            </div>
+            <div v-else class="alert alert-ok">
+              结构校验通过（引用、参数数量、重复与循环引用均无结构错误；结构通过不代表法律实质判断结论）。
+            </div>
+
+            <h4 class="mt">已保存的形式化表达式</h4>
+            <div class="expr-panel">
+              <div v-if="!draft?.expressions?.length" class="note">尚无根关系，表达式为空。</div>
+              <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
+            </div>
+
+            <div v-if="selectedSegment" class="graph-evidence info-box mt">
+              <b>所选证据 · P{{ selectedSegment.ordinal }}</b>
+              <LabelBadge :code="selectedLabel?.labelCode" />
+              <p>{{ selectedSegment.quote }}</p>
+              <button type="button" class="btn-mini" @click="selectStage('element')">前往要素标注</button>
+            </div>
+            <p class="note mt">提交后生成不可覆盖快照，仅供本任务指定裁定者读取。</p>
+          </template>
+        </div>
+        <div v-if="stage==='segment' && selectedSpanIndex!==null && canEditProposal" class="wb-foot cuts">
+          <div class="row">
+            <button class="btn-mini" :disabled="selectedSpanIndex===0" @click="mergeWithPrevious(selectedSpanIndex)">与上一段合并</button>
+            <button class="btn-mini" :disabled="selectedSpanIndex===spans.length-1" @click="mergeWithNext(selectedSpanIndex)">与下一段合并</button>
+            <button class="btn-mini" @click="splitMode=!splitMode">{{ splitMode ? '收起切点' : '在此段拆分' }}</button>
+          </div>
+          <b>建议切点 · 点击直接切割</b>
+          <div class="choices">
+            <span v-if="!splitCandidates.length">本段暂无标点候选，可在原文中定位切点。</span>
+            <button v-for="candidate in splitCandidates" :key="candidate.offset" class="btn-mini split-opt"
+              :title="candidate.preview" @click="splitAt(candidate.offset)">{{ splitMode ? candidate.preview : Array.from(candidate.preview.split('｜')[0]).slice(-6).join('') + ' ↗' }}</button>
+          </div>
+        </div>
+      </section>
+      <div v-if="stage==='relation' && !lookupCollapsed" class="resize" tabindex="0" role="separator" aria-orientation="vertical"
+        aria-label="调整第 2 栏宽度" :aria-valuenow="Math.round(widths[1])"
+        @keydown.left.prevent="adjust(1,-2)" @keydown.right.prevent="adjust(1,2)" @dblclick="widths=[27,35,38]"
+        @pointerdown="startResize($event,1)" @pointermove="resizePane" @lostpointercapture="resize=undefined"></div>
+      <!-- 右栏：论证图示与结构参考 -->
+      <section v-if="stage === 'relation' || stage === 'graph'" class="wb-col wb-right" :class="{ 'pane-hidden-mobile': stage === 'relation' && mobilePane !== 'right' }">
+        <div class="wb-head">
+          <button :aria-pressed="panel==='live'" @click="panel='live'">{{ stage==='graph' ? '论证图' : '实时论证图' }}</button>
+          <button v-if="stage==='relation'" :aria-pressed="panel==='list'" @click="panel='list'">已有关系 {{ relations.length }}</button>
+          <button :aria-pressed="panel==='saved'" @click="panel='saved'">已保存图示</button>
+        </div>
+        <WorkingDiagram v-if="panel==='live'" :relations="relations" :roots="roots" :segments="segments"
+          :members="stage==='relation' ? builderMembers : []" :highlight="highlightRelation" :preview="pending"
+          :hover="hover" :positions="positions" @hover="hover=$event" @pick="pick" />
+        <div v-if="stage==='relation'" v-show="panel==='list'" class="wb-body">
+            <details v-if="roots.length" open>
+              <summary>关系树 · 展开并选取参数</summary>
+              <RelationTree :relations="relations" :roots="roots" :segments="segments" :members="builderMembers" @pick="pick" />
+            </details>
             <div class="row mt mb-sm">
               <h4 style="margin: 0">已建关系列表</h4>
               <span class="spacer"></span>
-              <span class="note">选择关系可在图示高亮子树</span>
+              <span class="note">点击引用，或管理根关系</span>
             </div>
             <div class="rel-list">
               <div v-if="relations.length === 0" class="empty">尚无关系。无关系也可以提交，系统不强迫编造关系。</div>
               <div
                 v-for="relation in relations"
                 :key="relation.id"
-                class="rel-row"
+                class="rel-row" @mouseenter="hover=relation.id" @mouseleave="hover=''"
                 :class="{ on: highlightRelation === relation.id }"
                 @click="highlightRelation = highlightRelation === relation.id ? null : relation.id"
               >
@@ -905,6 +991,7 @@ onMounted(loadAll)
                   <span class="note">{{ relationKindName(relation.kind) }}</span>
                   <span v-if="roots.includes(relation.id)" class="pill pill-formal">根关系</span>
                   <span class="spacer"></span>
+                  <button class="btn-mini" :disabled="!canEdit" @click.stop="pick({type:'relation',id:relation.id})">{{ builderMembers.some(m=>m.id===relation.id) ? '取消引用' : '引用' }}</button>
                   <button type="button" class="btn-mini" :disabled="!canEdit" @click.stop="toggleRoot(relation.id)">
                     {{ roots.includes(relation.id) ? '从根列表移除' : '加入根列表' }}
                   </button>
@@ -925,58 +1012,12 @@ onMounted(loadAll)
                 </div>
               </div>
             </div>
-
-            <p class="note mt">保存后服务端重新校验并更新论证图；未保存时图示仍对应上次保存的修订。</p>
-          </template>
-
-          <!-- 阶段 4：论证图复核 -->
-          <template v-else>
-            <div class="row mb-sm">
-              <h4 style="margin: 0">结构校验状态</h4>
-              <span class="spacer"></span>
-              <span class="note">已标注 {{ labeledCount }} / {{ segments.length }} 个片段</span>
-            </div>
-
-            <div v-if="draft?.warnings?.length" class="mt-sm">
-              <div v-for="(warning, index) in draft.warnings" :key="index" class="alert alert-warn">
-                <b>{{ warning.code }}<template v-if="warning.guideSection"> · {{ warning.guideSection }}</template></b>
-                {{ warning.message }}
-              </div>
-            </div>
-            <div v-else-if="draftDirty || hasPendingRelation" class="alert alert-info">
-              当前修改尚未保存，表达式、图示与校验结果仍对应上次保存的草稿。
-            </div>
-            <div v-else class="alert alert-ok">
-              结构校验通过（引用、参数数量、重复与循环引用均无结构错误；结构通过不代表法律实质判断结论）。
-            </div>
-
-            <h4 class="mt">形式化表达式</h4>
-            <div class="expr-panel">
-              <div v-if="!draft?.expressions?.length" class="note">尚无根关系，表达式为空。</div>
-              <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
-            </div>
-
-            <div v-if="selectedSegment" class="graph-evidence info-box mt">
-              <b>所选证据 · P{{ selectedSegment.ordinal }}</b>
-              <LabelBadge :code="selectedLabel?.labelCode" />
-              <p>{{ selectedSegment.quote }}</p>
-              <button type="button" class="btn-mini" @click="selectStage('element')">前往要素标注</button>
-            </div>
-            <p class="note mt">提交后生成不可覆盖快照，仅供本任务指定裁定者读取。</p>
-          </template>
         </div>
-      </section>
-
-      <!-- 右栏：论证图示与结构参考 -->
-      <section v-if="stage === 'relation' || stage === 'graph'" class="wb-col wb-right" :class="{ 'pane-hidden-mobile': stage === 'relation' && mobilePane !== 'right' }">
-        <div class="wb-head">
-          <b>论证图示与结构检视</b>
-          <span>点击命题定位原文，点击关系高亮子树</span>
-        </div>
-        <div class="wb-body">
+        <div v-show="panel==='saved'" class="wb-body">
+          <p class="note">以下为后端根据已保存的草稿生成的规范图示。</p>
           <label v-if="roots.length" class="fld">
             根子树定位
-            <select :value="highlightRelation ?? ''" aria-label="按根子树定位" @change="highlightRelation = ($event.target as HTMLSelectElement).value || null">
+            <select :value="highlightRelation ?? ''" aria-label="按根子树定位" @change="panel='saved'; highlightRelation = ($event.target as HTMLSelectElement).value || null">
               <option value="">完整论证图</option>
               <option v-for="root in relations.filter(relation => roots.includes(relation.id))" :key="root.id" :value="root.id">{{ relationExpression(root) }}</option>
             </select>
@@ -1026,10 +1067,34 @@ onMounted(loadAll)
         </div>
       </section>
     </div>
-
-    <div class="row mt">
-      <router-link class="btn btn-ghost sm" :to="`/tasks/${taskId}/result`">查看成果与导出</router-link>
-      <router-link class="btn btn-ghost sm" to="/tasks">返回任务列表</router-link>
+    <footer>
+      <span>{{ stage==='segment' ? '个人提案 · 提交后等待统一切割' : '统一切割已确认 · 草稿修订 ' + (draft?.revision ?? 0) }}</span>
+        <details class="wb-context-details">
+          <summary>任务详情</summary>
+          <div class="wb-context-body">
+            <strong>{{ task.name }}</strong>
+            <p>{{ task.kind === 'DEMO' ? 'DEMO 示范任务' : '正式任务' }} · {{ docTypeLabel }} · {{ roleLabel(task.myRole) }}</p>
+            <p><template v-if="proposal">切割修订 {{ proposal.revision }}</template><template v-if="draft"> · 草稿修订 {{ draft.revision }}</template></p>
+            <div class="mt-sm">
+              <TaskWorkflowProgress
+                :task="task"
+                compact
+                :show-summary="true"
+                :hide-action-link="true"
+                :extra="{
+                  staleSegmentation: draft?.staleSegmentation,
+                  proposalState: proposal?.state,
+                  hasProposalFeedback: Boolean(proposal?.feedback),
+                  draftSubmitted: draft?.submitted
+                }"
+              />
+            </div>
+          </div>
+        </details>
+      <router-link :to="'/tasks/'+taskId+'/result'">成果与导出 ↗</router-link>
+      <router-link to="/tasks">返回任务列表</router-link>
+    </footer>
+    </template>
     </div>
   </div>
 </template>

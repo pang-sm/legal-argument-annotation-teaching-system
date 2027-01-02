@@ -28,6 +28,30 @@ beforeEach(() => {
 })
 
 describe('工作台阶段工作区', () => {
+  it('仅创建者不请求本人切割提案或独立草稿', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ ...task, canAnnotate: false, myRole: 'MANAGER' })
+    const w = await render()
+    expect(w.text()).toContain('没有该任务的个人标注权限')
+    expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).toEqual(['/tasks/work', '/guides/guide'])
+    expect(w.find('.wb-actions').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('手动切点和相邻合并可逐步撤销，还原原稿后没有未保存修改', async () => {
+    const w = await render()
+    await w.get('[aria-label="段内切点（码点）"]').setValue(2)
+    await button(w, '在此切割').trigger('click')
+    expect(w.findAll('.wb-mid .seg-item')).toHaveLength(2)
+    await button(w, '与下一段合并').trigger('click')
+    expect(w.findAll('.wb-mid .seg-item')).toHaveLength(1)
+    await button(w, '撤销').trigger('click')
+    expect(w.findAll('.wb-mid .seg-item')).toHaveLength(2)
+    await button(w, '撤销').trigger('click')
+    expect(w.get('.wb-save-status').text()).toContain('已同步')
+    expect(api.put).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('非论证成分不能作为关系参数，保留已选参数供修正', async () => {
     const original = vi.mocked(api.get).getMockImplementation()!
     vi.mocked(api.get).mockImplementation(async path => {

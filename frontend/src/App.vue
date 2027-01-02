@@ -16,9 +16,10 @@ const { loggingOut, confirmLogout } = useLogoutGuard()
 const showShell = computed(() => route.name !== 'login' && route.name !== 'landing')
 const isTaskList = computed(() => route.name === 'tasks')
 const isDocuments = computed(() => route.name === 'documents')
-const useHomeChrome = computed(() => route.name === 'home' || isTaskList.value || isDocuments.value)
+const isWorkbench = computed(() => route.name === 'workbench')
+const useHomeChrome = computed(() => route.name === 'home' || isTaskList.value || isDocuments.value || isWorkbench.value)
 const taskIdentity = computed(() => JSON.stringify([session.user?.userId, session.user?.roles]))
-const isWideWorkspace = computed(() => route.name === 'workbench' || route.name === 'adjudication')
+const isWideWorkspace = computed(() => route.name === 'adjudication')
 
 interface NavItem {
   label: string
@@ -140,7 +141,7 @@ async function doLogout() {
     <a v-if="showShell" class="skip-link" href="#main-content">跳至主要内容</a>
 
     <!-- 标准页：收敛左侧栏（桌面端）+ 顶栏（中小屏）；工作台页：全宽精简顶栏 -->
-    <HomeChrome v-if="useHomeChrome" :groups="navGroups" :roles="roleSummary" :task-list="isTaskList || isDocuments" @logout="doLogout" />
+    <HomeChrome v-if="useHomeChrome" :groups="navGroups" :roles="roleSummary" :task-list="route.name !== 'home'" @logout="doLogout" />
     <template v-else-if="showShell">
       <header class="app-chrome" :class="{ 'chrome-topbar': isWideWorkspace, 'chrome-rail': !isWideWorkspace }">
         <div class="chrome-head">

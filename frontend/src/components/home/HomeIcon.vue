@@ -1,6 +1,8 @@
 <script setup lang="ts">
 defineProps<{ name: string }>()
 const icons: Record<string, string> = {
+  pen: 'M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4M4 16l4 4',
+  scale: 'M12 3v17M6 21h12M3 7h18M6 7l-4 8q4 4 8 0zm12 0-4 8q4 4 8 0z',
   home: 'M3 10 12 3l9 7v11H3Z M9 21v-8h6v8',
   list: 'M5 4h14v17H5Z M8 9h8M8 13h8M8 17h5',
   book: 'M6 3h13v18H6Q2 18 6 16h13M9 8h6',

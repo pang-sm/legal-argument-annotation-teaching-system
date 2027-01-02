@@ -14,6 +14,22 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
   const spans = ref<{ startCp: number; endCp: number }[]>([])
   const selectedSpanIndex = ref<number | null>(null)
   const splitMode = ref(false)
+  const history = ref<{ spans: typeof spans.value; index: number | null; dirty: boolean }[]>([])
+  const canUndo = computed(() => canEditProposal.value && history.value.length > 0)
+  function remember() {
+    history.value.push({ spans: spans.value.slice(), index: selectedSpanIndex.value, dirty: proposalDirty.value })
+    if (history.value.length > 50) history.value.shift()
+  }
+
+  function undoSplit() {
+    if (!canUndo.value) return
+    const last = history.value.pop()!
+    spans.value = last.spans
+    selectedSpanIndex.value = last.index
+    proposalDirty.value = last.dirty
+    splitMode.value = false
+  }
+
   const proposalDirty = ref(false)
   const saveError = ref('')
   const saveConflict = ref(false)
@@ -36,6 +52,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     const data = await api.get<ProposalView & { revision: number }>(
       `/tasks/${taskId}/segmentation-proposals/me`
     )
+    history.value = []
     proposal.value = data
     if (data.spans.length > 0) {
       spans.value = data.spans.map((span) => ({ startCp: span.startCp, endCp: span.endCp }))
@@ -57,7 +74,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
   }
 
   const splitCandidates = computed(() => {
-    if (!splitMode.value || selectedSpanIndex.value === null) return []
+    if (selectedSpanIndex.value === null) return []
     const span = spans.value[selectedSpanIndex.value]
     if (!span) return []
     const text = spanText(span.startCp, span.endCp)
@@ -91,6 +108,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   function mergeWithNext(index: number) {
     if (!canEditProposal.value || index >= spans.value.length - 1) return
+    remember()
     spans.value[index] = { startCp: spans.value[index].startCp, endCp: spans.value[index + 1].endCp }
     spans.value.splice(index + 1, 1)
     selectedSpanIndex.value = index
@@ -99,6 +117,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   function mergeWithPrevious(index: number) {
     if (!canEditProposal.value || index <= 0) return
+    remember()
     spans.value[index - 1] = { startCp: spans.value[index - 1].startCp, endCp: spans.value[index].endCp }
     spans.value.splice(index, 1)
     selectedSpanIndex.value = index - 1
@@ -111,6 +130,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     const span = spans.value[index]
     const middle = span.startCp + offset
     if (middle <= span.startCp || middle >= span.endCp) return
+    remember()
     spans.value.splice(index, 1, { startCp: span.startCp, endCp: middle }, { startCp: middle, endCp: span.endCp })
     splitMode.value = false
     proposalDirty.value = true
@@ -118,6 +138,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
 
   function resetSpans() {
     if (!canEditProposal.value) return
+    remember()
     selectedSpanIndex.value = 0
     splitMode.value = false
     spans.value = [{ startCp: 0, endCp: proposal.value?.reasonLengthCp ?? 0 }]
@@ -137,6 +158,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
       saveError.value = ''
       saveConflict.value = false
       saveUncertain.value = false
+      history.value = []
       proposal.value = result
       toastOk(`切割提案已保存（修订号 ${result.revision}）`)
       proposalDirty.value = JSON.stringify(spans.value) !== sentSpans
@@ -175,6 +197,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
       })
       revisionWrite = undefined
       revisionUncertain.value = false
+      history.value = []
       proposal.value = created
       spans.value = created.spans.map(({ startCp, endCp }) => ({ startCp, endCp }))
       selectedSpanIndex.value = 0
@@ -188,7 +211,7 @@ export function useSegmentationProposal(taskId: string, task: Ref<TaskView | nul
     }
   }
 
-  return { submission, submissionBlock, canSubmitProposal, canReviseProposal, saveUncertain, revisionUncertain,
+  return { canUndo, undoSplit, submission, submissionBlock, canSubmitProposal, canReviseProposal, saveUncertain, revisionUncertain,
     reviseProposal, saveError, saveConflict, proposal, spans, selectedSpanIndex, splitMode, proposalDirty, canEditProposal, splitCandidates,
     loadProposal, spanText, spanLength, selectSpan, mergeWithNext, mergeWithPrevious, splitAt, resetSpans, saveProposal, submitProposal }
 }

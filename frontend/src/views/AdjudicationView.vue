@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
+import HomeHero from '@/components/home/HomeHero.vue'
+import AdjudicationPanes from '@/components/AdjudicationPanes.vue'
+import AdjudicationEvidence from '@/components/AdjudicationEvidence.vue'
 import SegmentationMigrationAdvice from '@/components/SegmentationMigrationAdvice.vue'
 import StructuredMetricsPanel from '@/components/StructuredMetricsPanel.vue'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
@@ -35,6 +38,7 @@ import {
   describeRelationMeaning,
   extractRelationOrdinals,
   extractRelationRootKind,
+  groupRelationRoots,
   relationDiffKindLabel,
   relationKindName,
   resolveRelationKey
@@ -43,7 +47,7 @@ import {
 const route = useRoute()
 const taskId = String(route.params.id)
 
-type Tab = 'segment' | 'element' | 'relation' | 'graph' | 'review'
+type Tab = 'proposal' | 'segment' | 'element' | 'relation' | 'graph' | 'review'
 
 interface UnifiedSegment extends SegmentView {
   ordinal: number
@@ -187,15 +191,32 @@ const comparisonRuns = computed(() => {
 const canAddBoundary = computed(() => manualBoundary.value !== null && Number.isInteger(manualBoundary.value)
   && manualBoundary.value > 0 && manualBoundary.value < sourceCodePoints.value.length
   && !draftEnds.value.has(manualBoundary.value) && unifiedSpans.value.length > 0)
+const activeTarget = computed(() => visibleRelationTargets.value.find(t => t.targetKey === activeRelationTargetKey.value)
+  ?? visibleRelationTargets.value[0])
+const graphLabels = computed(() => new Map(segments.value.map(s =>
+  [s.ordinal, currentElement(s.segmentId)?.labelCode ?? '待定'] as const)))
+const reviewGroups = computed(() => groupRelationRoots(draft.value?.expressions ?? [], ordinalBySegmentId.value))
+const reviewGroup = ref(-1)
+const demoExpression = ref('')
+
+function locateEvidence(ordinal: number) {
+  const segment = segmentByOrdinal.value.get(ordinal)
+  if (!segment) return
+  selectedSegmentId.value = segment.segmentId
+  document.getElementById('adj-evidence-' + ordinal)?.scrollIntoView?.({ block: 'nearest' })
+}
+
 const stageItems: { id: Tab; text: string }[] = [
-  { id: 'segment', text: '① 统一切割' }, { id: 'element', text: '② 要素裁定' },
-  { id: 'relation', text: '③ 关系裁定' }, { id: 'graph', text: '④ 图示与最终确认' }, { id: 'review', text: '⑤ 专家复核' }
+  { id: 'proposal', text: '提案对比' }, { id: 'segment', text: '统一切割' },
+  { id: 'element', text: '要素裁定' }, { id: 'relation', text: '关系裁定' },
+  { id: 'graph', text: '图示与最终确认' }, { id: 'review', text: '专家复核' }
 ]
+const stageEnabled = (id: Tab) => task.value?.unifiedConfirmed || ['proposal', 'segment', 'review'].includes(id)
 
 function navigateStage(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const enabled = stageItems.filter(s => task.value?.unifiedConfirmed || ['segment', 'review'].includes(s.id))
+  const enabled = stageItems.filter(s => stageEnabled(s.id))
   const current = enabled.findIndex(s => s.id === tab.value)
   const index = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + enabled.length) % enabled.length
   tab.value = enabled[index].id
@@ -272,6 +293,9 @@ const displayedSegments = computed(() => {
   return segments.value
 })
 
+const tableMode = ref(false)
+const focusId = computed(() => displayedSegments.value.find(s => s.segmentId === selectedSegmentId.value)?.segmentId
+  ?? displayedSegments.value[0]?.segmentId)
 const undecidedSegmentCount = computed(() =>
   segments.value.filter((seg) => !currentElement(seg.segmentId)?.labelCode).length
 )
@@ -302,8 +326,10 @@ function setElementFilterMode(mode: ElementFilterMode) {
 function focusSegmentRow(segmentId: string) {
   selectedSegmentId.value = segmentId
   if (!displayedSegments.value.some(segment => segment.segmentId === segmentId)) setElementFilterMode('all')
-  void nextTick(() => document.getElementById(`adj-seg-row-${segmentId}`)
-    ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }))
+  void nextTick(() => {
+    const prefix = tableMode.value || window.innerWidth <= 1050 ? 'adj-seg-row-' : 'choice-'
+    document.getElementById(prefix + segmentId)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  })
 }
 
 function stepDiffSegment(delta: number) {
@@ -475,7 +501,7 @@ async function refreshAll() {
     } else {
       draft.value = rounds.value = comparison.value = null
       segments.value = []
-      tab.value = 'segment'
+      if (tab.value !== 'segment') tab.value = 'proposal'
     }
     restoreSegmentation(segmentation)
     if (!selectedDefinition.value && confirmedDefinitions.value.length > 0) {
@@ -696,7 +722,7 @@ function confirmUnified() {
       input.committed()
       savedSegmentation.value = state
       metricRecord.value = null
-      if (tab.value === 'segment') tab.value = 'element'
+      if (tab.value === 'segment' || tab.value === 'proposal') tab.value = 'element'
     },
     invalidate: clearFinal, refresh: refreshAll, success: '统一切割已确认，标注员可以开始标注'
   })
@@ -854,60 +880,49 @@ onMounted(loadAll)
     <button type="button" class="btn-mini" @click="loadAll">重新加载</button>
   </div>
   <template v-else-if="task">
-    <!-- 顶部裁定上下文栏 -->
-    <section class="wb-toolbar">
-      <div class="wb-toolbar-top">
-        <div class="wb-title">
-          <div class="wb-title-line">
-            <span :class="task.kind === 'DEMO' ? 'pill pill-demo' : 'pill pill-formal'">{{ taskKindLabel(task.kind) }}</span>
-            <h1>{{ task.name }} · 裁定工作台</h1>
-          </div>
-          <em>
-            指南 {{ task.guideVersionCode }}
-            · 已裁定要素 {{ decidedElementCount }}/{{ segments.length }}
-            · 专家复核：待处理 {{ unresolved }} / 已处理 {{ resolvedCount }}
-          </em>
-        </div>
-        <span class="spacer"></span>
-        <span class="pill" :class="adjudicationStatusBadge.cls">{{ adjudicationStatusBadge.text }}</span>
-        <button type="button" class="btn btn-ghost sm" :disabled="busy" @click="loadAll">刷新</button>
-      </div>
-
-      <div class="wb-toolbar-bottom">
-        <div class="tabs" role="tablist" aria-label="裁定阶段">
-          <button v-for="stage in stageItems" :id="`adj-tab-${stage.id}`" :key="stage.id" type="button" class="tab"
+    <HomeHero class="ruling-hero">
+      <h1>裁定 <em>工作台</em></h1>
+      <div class="case-name">{{ taskKindLabel(task.kind) }}　/　{{ task.name }}</div>
+      <router-link class="ruling-guide" target="_blank" rel="noopener"
+        :to="'/guide?version=' + task.guideVersionId">标注指南　{{ task.guideVersionCode }} ↗</router-link>
+    </HomeHero>
+    <div class="ruling-body">
+      <div class="ruling-stages">
+        <div class="stage-list" role="tablist" aria-label="裁定阶段">
+          <button v-for="(stage, index) in stageItems" :id="`adj-tab-${stage.id}`" :key="stage.id" type="button"
             role="tab" :aria-selected="tab === stage.id" :aria-controls="`adj-panel-${stage.id}`" :tabindex="tab === stage.id ? 0 : -1"
-            :class="{ on: tab === stage.id }" :disabled="!task.unifiedConfirmed && !['segment', 'review'].includes(stage.id)"
-            @click="tab = stage.id" @keydown="navigateStage">
-            {{ stage.text }}
-            <span v-if="stage.id === 'element' && diffSegmentIds.size" class="pill pill-demo">{{ diffSegmentIds.size }} 分歧</span>
-            <span v-if="stage.id === 'relation' && relationDiffs.length" class="pill pill-demo">{{ relationDiffs.length }} 差异</span>
-            <span v-if="stage.id === 'review' && unresolved" class="pill pill-err">{{ unresolved }}</span>
+            :disabled="!stageEnabled(stage.id)" @click="tab = stage.id" @keydown="navigateStage">
+            <i>0{{ index + 1 }}</i>{{ stage.text }}
+            <small v-if="stage.id === 'element' && diffSegmentIds.size">{{ diffSegmentIds.size }} 分歧</small>
+            <small v-if="stage.id === 'relation' && relationDiffs.length">{{ relationDiffs.length }} 差异</small>
+            <small v-if="stage.id === 'review' && unresolved">{{ unresolved }}</small>
           </button>
         </div>
+        <span class="pill" :class="adjudicationStatusBadge.cls">{{ adjudicationStatusBadge.text }}</span>
+        <button type="button" class="btn-mini" :disabled="busy" @click="loadAll">刷新</button>
       </div>
-    </section>
-
     <p v-if="uncertain" class="alert alert-warn" role="alert">写入结果尚未确认，请刷新核对或使用原内容重试。</p>
     <StatusBanner v-if="unresolved > 0" kind="warn" title="存在待专家复核事项">
       当前有 {{ unresolved }} 项待专家复核争议尚未登记确认意见，系统将阻止最终确认。请前往「专家复核」标签页登记线下专家确认意见与依据。
       <button type="button" class="btn btn-ghost" @click="tab = 'review'">处理专家复核</button>
     </StatusBanner>
 
-    <div class="adj-context-strip">
-      <div class="adj-reason-inline">
+    <div class="adj-context-strip" :class="{ compact: tab === 'proposal' }">
+      <div v-show="tab !== 'proposal'" class="adj-reason-inline">
         <label for="adj-reason-input">本次裁定理由</label>
         <input
           id="adj-reason-input"
           v-model="reasonInput"
           class="fld"
           style="flex: 1; margin: 0"
-          placeholder="采纳、重标、明确不采纳、保留当前结构及判定来源失效时必填"
+          :placeholder="tab === 'segment' || tab === 'graph' ? '可补充确认依据，留空使用默认理由' : '采纳、重标、明确不采纳、保留当前结构及判定来源失效时必填'"
         />
       </div>
       <details class="adj-technical">
         <summary>任务流程与切割版本详情</summary>
         <div class="adj-technical-body">
+          <p>指南 {{ task.guideVersionCode }} · 已裁定要素 {{ decidedElementCount }}/{{ segments.length }}
+            · 专家复核：待处理 {{ unresolved }} / 已处理 {{ resolvedCount }}</p>
           <TaskWorkflowProgress
             :task="task"
             compact
@@ -999,200 +1014,200 @@ onMounted(loadAll)
 
     <div :id="`adj-panel-${tab}`" role="tabpanel" :aria-labelledby="`adj-tab-${tab}`" tabindex="0">
     <!-- 1. 统一切割 -->
-    <template v-if="tab === 'segment'">
-      <div class="adjudication-split" :class="{ 'grid-2': task.kind === 'FORMAL' }">
-        <section class="card">
-          <div class="card-head">
-            <h2>独立切割提案比较</h2>
-            <span class="spacer"></span>
-            <span class="note">仅已提交提案可参与统一切割</span>
-          </div>
-          <div v-if="proposals.length === 0" class="empty">尚无标注员提交切割提案。</div>
-          <div v-else class="table-wrap">
-            <table class="tbl">
-              <thead><tr><th>标注员</th><th>状态</th><th>片段数</th><th>边界终点（码点）</th><th>选择</th></tr></thead>
-              <tbody>
-                <tr v-for="proposal in proposals" :key="proposal.segVersionId">
-                  <td><b>{{ proposal.ownerName }}</b>
-                    <details><summary>提案来源</summary>账号 <code>{{ proposal.ownerId }}</code><br>
-                      提案 <code>{{ proposal.segVersionId }}</code> · 修订 {{ proposal.revision }}
-                    </details></td>
-                  <td>
-                    <span :class="proposal.state === 'SUBMITTED' ? 'chip chip-ok' : 'chip chip-wait'">
-                      {{ proposal.state === 'SUBMITTED' ? '已提交' : '草稿' }}
-                    </span>
-                  </td>
-                  <td class="num">{{ proposal.segmentCount }}</td>
-                  <td class="mono small">{{ proposal.boundaryEnds.join(', ') }}</td>
-                  <td>
-                    <button
-                      type="button"
-                      class="btn-mini"
-                      :class="{ on: selectedProposals.includes(proposal.segVersionId) }"
-                      :disabled="busy || proposal.state !== 'SUBMITTED'"
-                      @click="toggleProposal(proposal.segVersionId)"
-                    >
+    <template v-if="tab === 'proposal' || tab === 'segment'">
+      <SegmentationMigrationAdvice v-if="segmentationComparison?.unifiedVersions && segmentationComparison.unifiedVersions.length > 1"
+        :task-id="taskId" :versions="segmentationComparison.unifiedVersions"
+        :current-id="segmentationComparison.confirmed?.segVersionId" />
+      <div data-testid="unified-editor">
+        <AdjudicationPanes>
+          <template #left>
+            <section class="card passage-card" data-testid="boundary-comparison">
+              <div class="card-head">
+                <h2>裁判理由原文与边界</h2>
+                <span class="pill pill-ok">{{ sourceCodePoints.length }} 码点</span>
+              </div>
+              <div class="row tight">
+                <span class="chip chip-ok">共同边界 {{ comparisonRuns.filter(run => run.end < sourceCodePoints.length && run.kind === '一致').length }}</span>
+                <span class="chip chip-half">分歧边界 {{ comparisonRuns.filter(run => run.end < sourceCodePoints.length && run.kind === '分歧').length }}</span>
+              </div>
+              <p class="note">已选择 {{ selectedProposalSources.length }} 份提案，点击原文边界可切换采纳。</p>
+              <p class="source-passage"><template v-for="run in comparisonRuns" :key="run.end"><span class="source-run">{{ run.text }}</span><button
+                v-if="run.end < sourceCodePoints.length" type="button" class="boundary-marker" :data-boundary="run.end"
+                :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="busy || !unifiedSpans.length"
+                :aria-label="`码点 ${run.end} · ${boundaryDescription(run.end)} · ${draftEnds.has(run.end) ? '已采纳' : '未采纳'}`"
+                :title="boundaryDescription(run.end)" @click="toggleBoundary(run.end)"
+              >{{ run.kind }} {{ run.end }}{{ draftEnds.has(run.end) ? ' ✓' : '' }}</button></template></p>
+              <details v-if="proposalBoundaryPositions.length" class="ref-box">
+                <summary>查看所选提案的逐边界来源</summary>
+                <p v-for="position in proposalBoundaryPositions" :key="position"><b>码点 {{ position }}</b> · {{ boundaryDescription(position) }}</p>
+              </details>
+              <div v-if="unifiedSpans.length" class="row">
+                <label class="fld">新增边界码点
+                  <input v-model.number="manualBoundary" :disabled="busy" type="number" min="1" :max="sourceCodePoints.length - 1" step="1" aria-label="新增边界码点">
+                </label>
+                <span v-if="canAddBoundary && manualBoundary !== null" class="note">{{ sourceQuote(Math.max(0, manualBoundary - 8), manualBoundary) }} ｜ {{ sourceQuote(manualBoundary, manualBoundary + 8) }}</span>
+                <button type="button" class="btn-mini" :disabled="busy || !canAddBoundary" @click="addManualBoundary">添加边界</button>
+              </div>
+            </section>
+          </template>
+          <template #right>
+            <section class="card">
+              <div v-show="tab === 'proposal'">
+                <div class="card-head">
+                  <h2>独立切割提案比较</h2>
+                  <span class="spacer"></span>
+                  <span class="note">仅已提交提案可参与统一切割</span>
+                </div>
+                <div v-if="proposals.length === 0" class="empty">尚无标注员提交切割提案。</div>
+                <div v-for="proposal in proposals" :key="proposal.segVersionId" class="proposal"
+                  :class="{ picked: selectedProposals.includes(proposal.segVersionId) }">
+                  <div class="row">
+                    <b>{{ proposal.ownerName }}</b>
+                    <span class="chip">{{ proposal.state === 'SUBMITTED' ? '已提交' : '草稿' }}</span>
+                    <span>{{ proposal.segmentCount }} 段</span>
+                    <span class="spacer"></span>
+                    <button class="btn-mini" :aria-pressed="selectedProposals.includes(proposal.segVersionId)"
+                      :disabled="busy || proposal.state !== 'SUBMITTED'" @click="toggleProposal(proposal.segVersionId)">
                       {{ selectedProposals.includes(proposal.segVersionId) ? '已选' : '选择' }}
                     </button>
                     <button v-if="task.kind === 'FORMAL' && proposal.state === 'SUBMITTED'" type="button"
                       class="btn-mini" :disabled="busy"
                       @click="startReturn(proposal.segVersionId, proposal.revision)">退回修订</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <form v-if="returningProposal" class="mt" @submit.prevent="returnSegmentationProposal">
-            <label class="fld">切割错误或修改建议<textarea v-model="returnNote" :disabled="busy" rows="3" maxlength="2000" required /></label>
-            <div class="row mt">
-              <button type="submit" class="btn btn-primary sm" :disabled="busy || !returnNote.trim()">发送退修意见</button>
-              <button type="button" class="btn sm" :disabled="busy" @click="returningProposal = null; returnNote = ''">取消</button>
-            </div>
-          </form>
-          <div v-if="submittedProposals.length" class="row mt">
-            <button
-              v-for="(prop, idx) in submittedProposals"
-              :key="prop.segVersionId"
-              type="button"
-              class="btn-mini"
-              :disabled="busy || !selectedProposals.includes(prop.segVersionId)"
-              @click="setDraftBoundaries(prop.boundaryEnds)"
-            >
-              以 {{ prop.ownerName }}（提案 {{ idx + 1 }}）生成统一草案
-            </button>
-          </div>
-        </section>
-
-        <section v-if="task.kind === 'FORMAL'" class="card">
-          <div class="card-head">
-            <h2>一致性指标登记</h2>
-            <span class="spacer"></span>
-            <span class="note">门槛：严格大于 0.80</span>
-          </div>
-          <div v-if="confirmedDefinitions.length === 0" class="alert alert-warn">
-            指标口径待确认（TBD-01）。正式统一需要领域负责人书面批准。
-          </div>
-          <p v-if="selectedProposals.length > 2" class="alert alert-warn">
-            多人正式通过口径待批准。已获批准的双人公式可按不同作者逐对计算，结果仅供核对。
-          </p>
-          <label class="fld">
-            指标口径
-            <select v-model="selectedDefinition" :disabled="busy" @change="metricRecord = null">
-              <option value="">请选择</option>
-              <option v-for="definition in definitions" :key="definition.id" :value="definition.id">
-                {{ definition.versionCode }}（{{ approvedMetric(definition) ? '已批准' : '候选口径待批准' }}）
-              </option>
-            </select>
-          </label>
-          <label class="fld">
-            比对依据
-            <input v-model="metricEvidence" />
-          </label>
-          <div class="row">
-            <button
-              type="button"
-              class="btn btn-ghost sm"
-              :disabled="busy || !canRecordMetric"
-              @click="recordMetric"
-            >
-              登记一致性结果
-            </button>
-            <span v-if="metricRecord" class="pill" :class="metricPasses ? 'pill-ok' : 'pill-err'">
-              计算值 {{ metricRecord.value }} · {{ metricRecord.pairCount && metricRecord.pairCount > 1
-                ? '多人通过口径待批准' : metricPasses ? '精确比率超过 80%' : '精确比率未超过 80%' }}
-            </span>
-          </div>
-          <div v-if="metricRecord" class="info-box mt-sm">
-            <p class="small">口径：<code class="mono">{{ metricRecord.definitionCode }}</code></p>
-            <p class="small">各对平均 {{ metricRecord.value }} · 最低 {{ metricRecord.minimumValue }}</p>
-            <details v-if="metricRecord.pairs?.length" class="ref-box">
-              <summary>查看 {{ metricRecord.pairCount }} 对计算依据</summary>
-              <div class="table-wrap">
-                <table class="tbl">
-                  <thead><tr><th>独立提案作者</th><th>共同边界</th><th>全部边界</th><th>比率</th></tr></thead>
-                  <tbody>
-                    <tr v-for="pair in metricRecord.pairs" :key="pair.leftProposalId + pair.rightProposalId">
-                      <td>{{ proposalAuthor(pair.leftProposalId) }} / {{ proposalAuthor(pair.rightProposalId) }}</td>
-                      <td>{{ pair.intersection }}</td><td>{{ pair.union }}</td><td>{{ pair.value }}</td>
-                    </tr>
-                  </tbody>
-                </table>
+                  </div>
+                  <p class="note">边界终点（码点）　{{ proposal.boundaryEnds.join(' · ') }}</p>
+                  <details><summary>提案来源</summary>账号 <code>{{ proposal.ownerId }}</code><br>
+                    提案 <code>{{ proposal.segVersionId }}</code> · 修订 {{ proposal.revision }}
+                  </details>
+                </div>
+                <form v-if="returningProposal" class="mt" @submit.prevent="returnSegmentationProposal">
+                  <label class="fld">切割错误或修改建议<textarea v-model="returnNote" :disabled="busy" rows="3" maxlength="2000" required /></label>
+                  <div class="row mt">
+                    <button type="submit" class="btn btn-primary sm" :disabled="busy || !returnNote.trim()">发送退修意见</button>
+                    <button type="button" class="btn sm" :disabled="busy" @click="returningProposal = null; returnNote = ''">取消</button>
+                  </div>
+                </form>
+                <div v-if="submittedProposals.length" class="row mt">
+                  <button
+                    v-for="(prop, idx) in submittedProposals"
+                    :key="prop.segVersionId"
+                    type="button"
+                    class="btn-mini"
+                    :disabled="busy || !selectedProposals.includes(prop.segVersionId)"
+                    @click="setDraftBoundaries(prop.boundaryEnds)"
+                  >
+                    以 {{ prop.ownerName }}（提案 {{ idx + 1 }}）生成统一草案
+                  </button>
+                </div>
+                <button class="btn btn-primary mt" @click="tab = 'segment'">统一切割　→</button>
               </div>
-            </details>
-          </div>
-          <p class="note mt">
-            精确比率须严格大于 80%（等于 80% 不通过）。
-          </p>
-        </section>
-      </div>
+              <div v-show="tab === 'segment'">
+                <button class="btn-mini" @click="tab = 'proposal'">← 返回提案对比</button>
+                <div class="card-head">
+                  <h2>统一版本草案</h2>
+                  <span class="spacer"></span>
+                  <span class="note">共 {{ unifiedSpans.length }} 个片段</span>
+                </div>
+                <div v-if="unifiedSpans.length === 0" class="empty">先选择提案生成统一草案，再按四项原则逐段调整边界。</div>
+                <div v-if="unifiedSpans.length" class="seg-list unified-list">
+                  <div v-for="(span, index) in unifiedSpans" :key="index" class="seg-item">
+                    <div class="si-head">
+                      <b>P{{ index + 1 }}</b>
+                      <span class="len">{{ span.startCp }}–{{ span.endCp }}（{{ span.endCp - span.startCp }} 码点）</span>
+                    </div>
+                    <p class="unified-quote">{{ sourceQuote(span.startCp, span.endCp) }}</p>
+                    <p class="boundary-note">{{ boundaryDescription(span.endCp) }}</p>
+                    <div class="row tight">
+                      <button type="button" class="btn-mini" :disabled="busy || index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
+                      <button type="button" class="btn-mini" :disabled="busy || index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
+                        <label class="split-choice">P{{ index + 1 }} 精确拆分位置
+                          <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="busy || !splitOptions(index).length">
+                            <option value="">{{ splitOptions(index).length ? '选择标点后的边界' : '本段无内部标点候选' }}</option>
+                            <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sourceQuote(Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
+                          </select>
+                        </label>
+                        <button type="button" class="btn-mini" :disabled="busy || !splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
+                    </div>
+                  </div>
+                </div>
 
-      <SegmentationMigrationAdvice v-if="segmentationComparison?.unifiedVersions && segmentationComparison.unifiedVersions.length > 1"
-        :task-id="taskId" :versions="segmentationComparison.unifiedVersions"
-        :current-id="segmentationComparison.confirmed?.segVersionId" />
-
-      <section class="card" data-testid="unified-editor">
-        <div class="card-head">
-          <h2>统一版本草案</h2>
-          <span class="spacer"></span>
-          <span class="note">共 {{ unifiedSpans.length }} 个片段</span>
-        </div>
-        <div v-if="unifiedSpans.length === 0" class="empty">先选择提案生成统一草案，再按四项原则逐段调整边界。</div>
-        <section data-testid="boundary-comparison">
-          <h3>裁判理由原文与边界</h3>
-          <p class="note">已选择 {{ selectedProposalSources.length }} 份提案，点击原文边界可切换采纳。</p>
-          <p class="source-passage"><template v-for="run in comparisonRuns" :key="run.end"><span class="source-run">{{ run.text }}</span><button
-            v-if="run.end < sourceCodePoints.length" type="button" class="boundary-marker" :data-boundary="run.end"
-            :class="{ disputed: run.kind === '分歧' }" :aria-pressed="draftEnds.has(run.end)" :disabled="busy || !unifiedSpans.length"
-            :aria-label="`码点 ${run.end} · ${boundaryDescription(run.end)} · ${draftEnds.has(run.end) ? '已采纳' : '未采纳'}`"
-            :title="boundaryDescription(run.end)" @click="toggleBoundary(run.end)"
-          >{{ run.kind }} {{ run.end }}{{ draftEnds.has(run.end) ? ' ✓' : '' }}</button></template></p>
-          <details v-if="proposalBoundaryPositions.length" class="ref-box">
-            <summary>查看所选提案的逐边界来源</summary>
-            <p v-for="position in proposalBoundaryPositions" :key="position"><b>码点 {{ position }}</b> · {{ boundaryDescription(position) }}</p>
-          </details>
-          <div v-if="unifiedSpans.length" class="row">
-            <label class="fld">新增边界码点
-              <input v-model.number="manualBoundary" :disabled="busy" type="number" min="1" :max="sourceCodePoints.length - 1" step="1" aria-label="新增边界码点">
-            </label>
-            <span v-if="canAddBoundary && manualBoundary !== null" class="note">{{ sourceQuote(Math.max(0, manualBoundary - 8), manualBoundary) }} ｜ {{ sourceQuote(manualBoundary, manualBoundary + 8) }}</span>
-            <button type="button" class="btn-mini" :disabled="busy || !canAddBoundary" @click="addManualBoundary">添加边界</button>
-          </div>
-        </section>
-        <div v-if="unifiedSpans.length" class="seg-list unified-list">
-          <div v-for="(span, index) in unifiedSpans" :key="index" class="seg-item">
-            <div class="si-head">
-              <b>P{{ index + 1 }}</b>
-              <span class="len">{{ span.startCp }}–{{ span.endCp }}（{{ span.endCp - span.startCp }} 码点）</span>
-            </div>
-            <p class="unified-quote">{{ sourceQuote(span.startCp, span.endCp) }}</p>
-            <p class="boundary-note">{{ boundaryDescription(span.endCp) }}</p>
-            <div class="row tight">
-              <button type="button" class="btn-mini" :disabled="busy || index === 0" @click="mergeUnified(index - 1)">与上一段合并</button>
-              <button type="button" class="btn-mini" :disabled="busy || index === unifiedSpans.length - 1" @click="mergeUnified(index)">与下一段合并</button>
-                <label class="split-choice">P{{ index + 1 }} 精确拆分位置
-                  <select v-model="splitPositions[index]" :aria-label="`P${index + 1} 精确拆分位置`" :disabled="busy || !splitOptions(index).length">
-                    <option value="">{{ splitOptions(index).length ? '选择标点后的边界' : '本段无内部标点候选' }}</option>
-                    <option v-for="position in splitOptions(index)" :key="position" :value="String(position)">{{ sourceQuote(Math.max(span.startCp, position - 12), position) }} ｜ 码点 {{ position }}</option>
+                <div class="row mt">
+                  <p v-if="staleSegmentation" class="alert alert-warn" role="alert">
+                    切割依据已变化，已保留本地草案。请核对后重新编辑。
+                    <button type="button" class="btn-mini" :disabled="busy" @click="resetSegmentation">放弃本地草案并载入当前切割</button>
+                  </p>
+                  <button type="button" class="btn btn-primary" :disabled="busy || !canConfirmUnified" @click="confirmUnified">
+                    确认统一切割
+                  </button>
+                  <span class="note">
+                    {{ task.kind === 'FORMAL' ? '正式任务需要已确认口径且超过 80% 的一致性指标' : 'DEMO 示范不适用一致率门槛' }}
+                  </span>
+                </div>
+              </div>
+              <section v-if="task.kind === 'FORMAL'" class="metric-block">
+                <div class="card-head">
+                  <h2>一致性指标登记</h2>
+                  <span class="spacer"></span>
+                  <span class="note">门槛：严格大于 0.80</span>
+                </div>
+                <div v-if="confirmedDefinitions.length === 0" class="alert alert-warn">
+                  指标口径待确认（TBD-01）。正式统一需要领域负责人书面批准。
+                </div>
+                <p v-if="selectedProposals.length > 2" class="alert alert-warn">
+                  多人正式通过口径待批准。已获批准的双人公式可按不同作者逐对计算，结果仅供核对。
+                </p>
+                <label class="fld">
+                  指标口径
+                  <select v-model="selectedDefinition" :disabled="busy" @change="metricRecord = null">
+                    <option value="">请选择</option>
+                    <option v-for="definition in definitions" :key="definition.id" :value="definition.id">
+                      {{ definition.versionCode }}（{{ approvedMetric(definition) ? '已批准' : '候选口径待批准' }}）
+                    </option>
                   </select>
                 </label>
-                <button type="button" class="btn-mini" :disabled="busy || !splitPositions[index]" @click="splitUnified(index)">按所选位置拆分</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="row mt">
-          <p v-if="staleSegmentation" class="alert alert-warn" role="alert">
-            切割依据已变化，已保留本地草案。请核对后重新编辑。
-            <button type="button" class="btn-mini" :disabled="busy" @click="resetSegmentation">放弃本地草案并载入当前切割</button>
-          </p>
-          <button type="button" class="btn btn-primary" :disabled="busy || !canConfirmUnified" @click="confirmUnified">
-            确认统一切割
-          </button>
-          <span class="note">
-            {{ task.kind === 'FORMAL' ? '正式任务需要已确认口径且超过 80% 的一致性指标' : 'DEMO 示范不适用一致率门槛' }}
-          </span>
-        </div>
-      </section>
+                <label class="fld">
+                  比对依据
+                  <input v-model="metricEvidence" />
+                </label>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="btn btn-ghost sm"
+                    :disabled="busy || !canRecordMetric"
+                    @click="recordMetric"
+                  >
+                    登记一致性结果
+                  </button>
+                  <span v-if="metricRecord" class="pill" :class="metricPasses ? 'pill-ok' : 'pill-err'">
+                    计算值 {{ metricRecord.value }} · {{ metricRecord.pairCount && metricRecord.pairCount > 1
+                      ? '多人通过口径待批准' : metricPasses ? '精确比率超过 80%' : '精确比率未超过 80%' }}
+                  </span>
+                </div>
+                <div v-if="metricRecord" class="info-box mt-sm">
+                  <p class="small">口径：<code class="mono">{{ metricRecord.definitionCode }}</code></p>
+                  <p class="small">各对平均 {{ metricRecord.value }} · 最低 {{ metricRecord.minimumValue }}</p>
+                  <details v-if="metricRecord.pairs?.length" class="ref-box">
+                    <summary>查看 {{ metricRecord.pairCount }} 对计算依据</summary>
+                    <div class="table-wrap">
+                      <table class="tbl">
+                        <thead><tr><th>独立提案作者</th><th>共同边界</th><th>全部边界</th><th>比率</th></tr></thead>
+                        <tbody>
+                          <tr v-for="pair in metricRecord.pairs" :key="pair.leftProposalId + pair.rightProposalId">
+                            <td>{{ proposalAuthor(pair.leftProposalId) }} / {{ proposalAuthor(pair.rightProposalId) }}</td>
+                            <td>{{ pair.intersection }}</td><td>{{ pair.union }}</td><td>{{ pair.value }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                </div>
+                <p class="note mt">
+                  精确比率须严格大于 80%（等于 80% 不通过）。
+                </p>
+              </section>
+            </section>
+          </template>
+        </AdjudicationPanes>
+      </div>
     </template>
 
     <!-- 2. 要素裁定 -->
@@ -1241,7 +1256,9 @@ onMounted(loadAll)
         <div class="card-head">
           <h2>逐片段要素裁定</h2>
           <span class="spacer"></span>
-          <span class="note">点击片段行可锁定当前裁定对象；分歧项以暖色左线突出</span>
+          <button v-if="!roundEditBlocked" class="btn-mini" @click="tableMode = !tableMode">
+            {{ tableMode ? '逐片段裁定' : '查看全部来源对照表' }}
+          </button>
         </div>
 
         <DecisionProgress
@@ -1262,154 +1279,200 @@ onMounted(loadAll)
         />
 
         <p v-if="roundEditBlocked" class="empty">确认有效的比较来源后可作要素裁定。</p>
-        <div v-else class="table-wrap element-comparison" tabindex="0" aria-label="片段与全部来源对照表">
-          <table class="tbl">
-            <thead>
-              <tr>
-                <th style="width: 96px">片段</th>
-                <th>原文</th>
-                <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">{{ source.ownerName }}</th>
-                <th style="width: 140px">当前裁定</th>
-                <th style="width: 300px">裁定操作（采纳 / 重标 / 撤销）</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="segment in displayedSegments"
-                :id="`adj-seg-row-${segment.segmentId}`"
-                :key="segment.segmentId"
-                :class="{
-                  'row-diff': diffSegmentIds.has(segment.segmentId),
-                  'row-agreed': !diffSegmentIds.has(segment.segmentId),
-                  'row-active': selectedSegmentId === segment.segmentId
-                }"
-                @click="selectedSegmentId = segment.segmentId"
-              >
-                <td>
-                  <b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b>
-                  <div class="mt-sm">
-                    <span :class="segmentStatusTag(segment.segmentId).cls">{{ segmentStatusTag(segment.segmentId).text }}</span>
-                  </div>
-                </td>
-                <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
-                <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell">
-                  <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
-                  <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
-                    @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>
-                </td>
-                <td data-column="当前裁定">
-                  <LabelBadge :code="currentElement(segment.segmentId)?.labelCode" />
-                  <div v-if="elementDecision(segment.segmentId)" class="note mt-sm">
-                    {{ elementSourceText(segment.segmentId) }}
-                  </div>
-                </td>
-                <td>
-                  <div class="row tight">
-                    <select
-                      class="relabel-select"
-                      :aria-label="`P${segment.ordinal} 裁定者重标`"
-                      :value="''"
-                      :disabled="busy"
-                      @change="relabelElement(segment.segmentId, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
-                    >
-                      <option value="">裁定者重标…</option>
-                      <option v-for="label in ruleSet?.labels" :key="label.code" :value="label.code">{{ label.code }} · {{ label.definition }}</option>
-                    </select>
-                    <button
-                      v-if="elementDecisionId(segment.segmentId)"
-                      type="button"
-                      class="btn-mini btn-mini-danger"
-                      :disabled="busy"
-                      @click="revoke(elementDecisionId(segment.segmentId)!)"
-                    >
-                      撤销
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <AdjudicationPanes v-else :single="tableMode">
+          <template #left>
+            <section class="card segment-picker">
+              <div class="card-head"><h2>统一片段</h2><span class="note">{{ displayedSegments.length }} 段</span></div>
+              <button v-for="seg in displayedSegments" :key="seg.segmentId" :id="'choice-' + seg.segmentId"
+                class="target-choice" :aria-pressed="focusId === seg.segmentId" @click="focusSegmentRow(seg.segmentId)">
+                <span class="row">
+                  <b>§ {{ seg.ordinal }}</b>
+                  <span :class="segmentStatusTag(seg.segmentId).cls">{{ segmentStatusTag(seg.segmentId).text }}</span>
+                </span>
+                <span>{{ seg.quote }}</span>
+              </button>
+            </section>
+          </template>
+          <template #right>
+            <div class="table-wrap element-comparison" :class="{ focused: !tableMode }" tabindex="0" aria-label="片段与全部来源对照表">
+              <div v-if="!displayedSegments.length" class="empty">当前筛选下暂无片段。</div>
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th style="width: 96px">片段</th>
+                    <th>原文</th>
+                    <th v-for="source in draft?.submissions" :key="source.snapshotId" scope="col">{{ source.ownerName }}</th>
+                    <th style="width: 140px">当前裁定</th>
+                    <th style="width: 300px">裁定操作（采纳 / 重标 / 撤销）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="segment in displayedSegments"
+                    :id="`adj-seg-row-${segment.segmentId}`"
+                    :key="segment.segmentId"
+                    :class="{
+                      'row-diff': diffSegmentIds.has(segment.segmentId),
+                      'row-agreed': !diffSegmentIds.has(segment.segmentId),
+                      'row-active': focusId === segment.segmentId
+                    }"
+                    @click="selectedSegmentId = segment.segmentId"
+                  >
+                    <td>
+                      <b class="mono" style="color: var(--accent)">P{{ segment.ordinal }}</b>
+                      <div class="mt-sm">
+                        <span :class="segmentStatusTag(segment.segmentId).cls">{{ segmentStatusTag(segment.segmentId).text }}</span>
+                      </div>
+                    </td>
+                    <td class="segment-quote" data-column="原文">{{ segment.quote }}</td>
+                    <td v-for="source in draft?.submissions" :key="source.snapshotId" :data-column="source.ownerName" class="element-source-cell">
+                      <LabelBadge :code="labelOf(segment.segmentId, source.snapshotId)" />
+                      <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || !source.valid || !labelOf(segment.segmentId, source.snapshotId)"
+                        @click="adoptElement(source.snapshotId, segment.segmentId)">采纳 {{ source.ownerName }}</button>
+                    </td>
+                    <td data-column="当前裁定">
+                      <LabelBadge :code="currentElement(segment.segmentId)?.labelCode" />
+                      <p v-if="currentElement(segment.segmentId)?.propositionText">{{ currentElement(segment.segmentId)?.propositionText }}</p>
+                      <div v-if="elementDecision(segment.segmentId)" class="note mt-sm">
+                        {{ elementSourceText(segment.segmentId) }}
+                      </div>
+                    </td>
+                    <td>
+                      <div class="row tight">
+                        <select
+                          class="relabel-select"
+                          :aria-label="`P${segment.ordinal} 裁定者重标`"
+                          :value="''"
+                          :disabled="busy"
+                          @change="relabelElement(segment.segmentId, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
+                        >
+                          <option value="">裁定者重标…</option>
+                          <option v-for="label in ruleSet?.labels" :key="label.code" :value="label.code">{{ label.code }} · {{ label.definition }}</option>
+                        </select>
+                        <button
+                          v-if="elementDecisionId(segment.segmentId)"
+                          type="button"
+                          class="btn-mini btn-mini-danger"
+                          :disabled="busy"
+                          @click="revoke(elementDecisionId(segment.segmentId)!)"
+                        >
+                          撤销
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </AdjudicationPanes>
       </section>
     </template>
 
     <!-- 3. 关系裁定 -->
     <template v-else-if="tab === 'relation'">
-      <section v-if="draft?.comparisonRoundId" class="card">
-        <div class="card-head">
-          <h2>关系目标处理</h2>
-          <span class="pill" :class="openRelationCount ? 'pill-demo' : 'pill-ok'">{{ openRelationCount }} 项待处理</span>
-          <span class="spacer"></span>
-          <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(-1)">上一处待处理</button>
-          <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(1)">下一处待处理</button>
-          <button type="button" class="btn-mini" :aria-pressed="onlyOpenRelations" @click="onlyOpenRelations = !onlyOpenRelations">
-            {{ onlyOpenRelations ? '显示全部关系目标' : '仅看待处理关系' }}
-          </button>
-        </div>
-        <div v-if="!visibleRelationTargets.length" class="empty">当前筛选下无关系目标。</div>
-        <article
-          v-for="target in visibleRelationTargets"
-          :key="target.targetKey"
-          :data-relation-target="target.targetKey"
-          class="relation-target-item"
-          :class="{ 'is-active': activeRelationTargetKey === target.targetKey, 'is-open': relationOpen(target.status) }"
-          @click="activeRelationTargetKey = target.targetKey"
-        >
-          <div class="relation-target-head">
-            <span v-if="relationRootKind(target.targetKey)" class="rel-badge" :class="`rel-${relationRootKind(target.targetKey)}`">
-              {{ relationKindName(relationRootKind(target.targetKey)!) }}
-            </span>
-            <h3 class="relation-meaning">{{ relationMeaning(target.targetKey) }}</h3>
-            <span class="chip" :class="relationOpen(target.status) ? 'chip-half' : 'chip-ok'">
-              {{ relationStates[target.status] ?? target.status }}
-            </span>
-            <span class="spacer"></span>
-            <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked" @click="reviewRelation(target.targetKey)">提请专家复核</button>
-          </div>
-          <ul v-if="relationEvidenceSegments(target.targetKey).length" class="relation-evidence-list">
-            <li
-              v-for="seg in relationEvidenceSegments(target.targetKey)"
-              :key="seg.segmentId"
-              :class="{ 'is-selected-seg': selectedSegmentId === seg.segmentId }"
-            >
-              <button type="button" class="seg-jump-pill mono" @click.stop="selectedSegmentId = seg.segmentId">P{{ seg.ordinal }}</button>
-              <span>{{ seg.quote }}</span>
-            </li>
-          </ul>
-          <p class="relation-expr-supplement">
-            形式化表达式：<code class="relation-target-key">{{ readableRelationKey(target.targetKey) }}</code>
-          </p>
-          <ul class="round-source-list relation-source-actions">
-            <li v-for="source in target.sources" :key="`${source.snapshotId}:${source.rootNodeId}`">
-              <div>
-                <span class="relation-source-owner">{{ sourceName(source.snapshotId) }}</span>
-                <details v-if="source.originalTargetKey && source.originalTargetKey !== target.targetKey" class="inline-disclosure">
-                  <summary>原始关系引用</summary>
-                  <code>{{ readableRelationKey(source.originalTargetKey) }}</code>
-                </details>
-              </div>
-              <div class="row tight">
-                <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || roundEditBlocked"
-                  @click="adoptRelation(source.snapshotId, source.rootNodeId)">采纳子树</button>
-                <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
-                  @click="excludeRelation(target, source)">明确不采纳</button>
-              </div>
-            </li>
-          </ul>
-        </article>
-        <details v-if="draft.baseFinalRoots?.length" class="ref-box mt">
-          <summary>保留基准最终版中的结构</summary>
-          <p class="note">请在上方「本次裁定理由」中记录保留依据。</p>
-          <div v-for="root in draft.baseFinalRoots" :key="root.rootNodeId" class="base-root-row">
-            <div class="base-root-copy">
-              <span class="relation-meaning-inline">{{ relationMeaning(root.targetKey) }}</span>
-              <code class="relation-target-key relation-expr-inline">{{ readableRelationKey(root.targetKey) }}</code>
+      <AdjudicationPanes v-if="draft?.comparisonRoundId" thirds>
+        <template #left>
+          <section class="card">
+            <div class="card-head">
+              <h2>关系目标处理</h2>
+              <span class="pill" :class="openRelationCount ? 'pill-demo' : 'pill-ok'">{{ openRelationCount }} 项待处理</span>
+              <span class="spacer"></span>
+              <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(-1)">上一处待处理</button>
+              <button v-if="openRelationTargets.length > 1" type="button" class="btn-mini" @click="stepOpenRelation(1)">下一处待处理</button>
+              <button type="button" class="btn-mini" :aria-pressed="onlyOpenRelations" @click="onlyOpenRelations = !onlyOpenRelations">
+                {{ onlyOpenRelations ? '显示全部关系目标' : '仅看待处理关系' }}
+              </button>
             </div>
-            <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
-              @click="keepRelation(root)">保留当前结构</button>
-          </div>
-        </details>
-      </section>
+            <div v-if="!visibleRelationTargets.length" class="empty">当前筛选下无关系目标。</div>
+            <button v-for="(item, i) in visibleRelationTargets" :key="item.targetKey"
+              :data-relation-target="item.targetKey" class="target-choice"
+              :aria-pressed="item.targetKey === activeTarget?.targetKey" @click="activeRelationTargetKey = item.targetKey">
+              <span class="row"><b>根关系 {{ i + 1 }}</b>
+                <span class="chip" :class="relationOpen(item.status) ? 'chip-half' : 'chip-ok'">
+                  {{ relationStates[item.status] ?? item.status }}
+                </span>
+              </span>
+              <span>{{ relationMeaning(item.targetKey) }}</span>
+              <small>{{ item.sources.map(s => sourceName(s.snapshotId)).join(' · ') }}</small>
+            </button>
+          </section>
+        </template>
+        <template #middle>
+          <section class="card">
+            <div class="card-head"><h2>根关系裁定</h2></div>
+            <article v-for="target in activeTarget ? [activeTarget] : []" :key="target.targetKey">
+              <div class="relation-target-head">
+                <span v-if="relationRootKind(target.targetKey)" class="rel-badge" :class="`rel-${relationRootKind(target.targetKey)}`">
+                  {{ relationKindName(relationRootKind(target.targetKey)!) }}
+                </span>
+                <h3 class="relation-meaning">{{ relationMeaning(target.targetKey) }}</h3>
+                <span class="chip" :class="relationOpen(target.status) ? 'chip-half' : 'chip-ok'">
+                  {{ relationStates[target.status] ?? target.status }}
+                </span>
+                <span class="spacer"></span>
+                <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked" @click="reviewRelation(target.targetKey)">提请专家复核</button>
+              </div>
+              <p class="relation-expr-supplement">
+                形式化表达式：<code class="relation-target-key">{{ readableRelationKey(target.targetKey) }}</code>
+              </p>
+              <ul class="round-source-list relation-source-actions">
+                <li v-for="other in draft.submissions.filter(s => !target.sources.some(source => source.snapshotId === s.snapshotId))"
+                  :key="other.snapshotId">
+                  <b>{{ other.ownerName }}</b><span class="note">未提交此结构</span>
+                </li>
+                <li v-for="source in target.sources" :key="`${source.snapshotId}:${source.rootNodeId}`">
+                  <div>
+                    <span class="relation-source-owner">{{ sourceName(source.snapshotId) }}</span>
+                    <details v-if="source.originalTargetKey && source.originalTargetKey !== target.targetKey" class="inline-disclosure">
+                      <summary>原始关系引用</summary>
+                      <code>{{ readableRelationKey(source.originalTargetKey) }}</code>
+                    </details>
+                  </div>
+                  <div class="row tight">
+                    <button type="button" class="btn-mini btn-mini-ok" :disabled="busy || roundEditBlocked"
+                      @click="adoptRelation(source.snapshotId, source.rootNodeId)">采纳子树</button>
+                    <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
+                      @click="excludeRelation(target, source)">明确不采纳</button>
+                  </div>
+                </li>
+              </ul>
+            </article>
+            <details v-if="draft.baseFinalRoots?.length" class="ref-box mt">
+              <summary>保留基准最终版中的结构</summary>
+              <p class="note">请在上方「本次裁定理由」中记录保留依据。</p>
+              <div v-for="root in draft.baseFinalRoots" :key="root.rootNodeId" class="base-root-row">
+                <div class="base-root-copy">
+                  <span class="relation-meaning-inline">{{ relationMeaning(root.targetKey) }}</span>
+                  <code class="relation-target-key relation-expr-inline">{{ readableRelationKey(root.targetKey) }}</code>
+                </div>
+                <button type="button" class="btn-mini" :disabled="busy || roundEditBlocked"
+                  @click="keepRelation(root)">保留当前结构</button>
+              </div>
+            </details>
+          </section>
+        </template>
+        <template #right>
+          <section class="card">
+            <div class="card-head"><h2>关系依据</h2><span class="chip chip-half">候选结构</span></div>
+            <template v-for="target in activeTarget ? [activeTarget] : []" :key="target.targetKey">
+              <AdjudicationEvidence :expression="readableRelationKey(target.targetKey)" :labels="graphLabels"
+                :selected="selectedSegment?.ordinal" @select="locateEvidence" />
+              <h3>引用片段</h3>
+              <ul v-if="relationEvidenceSegments(target.targetKey).length" class="relation-evidence-list">
+                <li
+                  v-for="seg in relationEvidenceSegments(target.targetKey)"
+                  :key="seg.segmentId" :id="'adj-evidence-' + seg.ordinal"
+                  :class="{ 'is-selected-seg': selectedSegmentId === seg.segmentId }"
+                >
+                  <button type="button" class="seg-jump-pill mono" @click.stop="selectedSegmentId = seg.segmentId">P{{ seg.ordinal }}</button>
+                  <span>{{ seg.quote }}</span>
+                </li>
+              </ul>
+            </template>
+          </section>
+        </template>
+      </AdjudicationPanes>
 
       <section v-if="relationPairs.length" class="card">
         <div class="card-head">
@@ -1475,6 +1538,13 @@ onMounted(loadAll)
               class="adj-line relation-sub-item"
             >
               <div class="relation-sub-copy">
+                <button v-if="task.kind === 'DEMO'" class="btn-mini"
+                  @click="demoExpression = demoExpression === expression ? '' : expression">
+                  {{ demoExpression === expression ? '收起图示' : '查看候选图示' }}
+                </button>
+                <AdjudicationEvidence v-if="task.kind === 'DEMO' && demoExpression === expression"
+                  :expression="readableRelationKey(expression)" :labels="graphLabels" :selected="selectedSegment?.ordinal"
+                  @select="locateEvidence" />
                 <div class="row tight">
                   <span v-if="relationRootKind(expression)" class="rel-badge" :class="`rel-${relationRootKind(expression)}`">
                     {{ relationKindName(relationRootKind(expression)!) }}
@@ -1482,7 +1552,8 @@ onMounted(loadAll)
                   <span class="relation-meaning-inline">{{ relationMeaning(expression) }}</span>
                 </div>
                 <ul v-if="relationEvidenceSegments(expression).length" class="relation-evidence-list compact">
-                  <li v-for="seg in relationEvidenceSegments(expression)" :key="seg.segmentId">
+                  <li v-for="seg in relationEvidenceSegments(expression)" :key="seg.segmentId"
+                    :class="{ 'is-selected-seg': selectedSegmentId === seg.segmentId }">
                     <b class="mono">P{{ seg.ordinal }}</b>
                     <span>{{ seg.quote }}</span>
                   </li>
@@ -1554,79 +1625,98 @@ onMounted(loadAll)
 
     <!-- 4. 图示与最终确认 -->
     <template v-else-if="tab === 'graph'">
-      <div class="grid-2 graph-final-grid">
-        <section class="card">
-          <div class="card-head">
-            <h2>裁定论证图预览</h2>
-          </div>
-          <GraphCanvas
-            :graph="draft?.graph"
-            :highlight="highlightRelation"
-            :selected-segment-id="selectedSegmentId"
-            @select-segment="(id) => (selectedSegmentId = id)"
-            @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
-          />
-          <div class="legend">
-            <span class="legend-item"><span class="legend-dot sym-S">●</span><b>S</b>支持</span>
-            <span class="legend-item"><span class="legend-dot sym-A">○</span><b>A</b>反对</span>
-            <span class="legend-item"><span class="legend-dot sym-J">+</span><b>J</b>组合</span>
-            <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
-            <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
-          </div>
-
-          <div v-if="selectedSegment" class="info-box mt graph-selected-seg">
-            <div class="row tight">
-              <b class="mono" style="color: var(--accent)">所选命题 · P{{ selectedSegment.ordinal }}</b>
-              <LabelBadge :code="currentElement(selectedSegment.segmentId)?.labelCode" />
-              <span class="note">{{ elementSourceText(selectedSegment.segmentId) }}</span>
-              <span class="spacer"></span>
-              <button type="button" class="btn-mini" @click="tab = 'element'; focusSegmentRow(selectedSegment.segmentId)">前往要素裁定定位</button>
+      <AdjudicationPanes>
+        <template #left>
+          <section class="card">
+            <div class="card-head">
+              <h2>裁定论证图预览</h2>
+              <span class="chip chip-ok">{{ draft?.expressions?.length ?? 0 }} 条根关系</span>
             </div>
-            <p class="selected-seg-quote mt-sm">{{ selectedSegment.quote }}</p>
-          </div>
-          <p v-else class="note mt-sm">点击上方论证图中的命题节点，可在此核对对应原文片段与当前裁定标签。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>{{ task.kind === 'DEMO' ? '示范稿核验清单' : '最终确认核验清单' }}</h2>
-          </div>
-
-          <ReviewStatusPanel
-            :task-id="taskId"
-            :task-kind="task.kind"
-            :decided-element-count="decidedElementCount"
-            :total-segments="segments.length"
-            :has-round-or-open-relations="Boolean(draft?.comparisonRoundId || openRelationCount > 0)"
-            :open-relation-count="openRelationCount"
-            :warnings="draft?.warnings ?? []"
-            :unresolved-reviews="unresolved"
-            :resolved-reviews="resolvedCount"
-            :round-blocked="Boolean(draft?.comparisonRoundId && roundEditBlocked)"
-            :waiting-for-round="task.kind === 'FORMAL' && !draft?.comparisonRoundId"
-            :allow-graph="canConfirmGraph"
-            :allow-final="canFinalize"
-            :graph-confirmed="Boolean(draft?.graphConfirmed)"
-            :busy="busy"
-            :current-final-id="task.currentFinalId"
-            :published-demo-id="task.publishedDemoId"
-            :demo-prepared-id="task.demoPreparedId"
-            @go-tab="(nextTab) => (tab = nextTab)"
-            @confirm-graph="confirmGraph"
-            @finalize="finalize"
-          >
-            <template #after-actions>
-              <details class="final-expr-details mt">
-                <summary>形式化表达式（{{ draft?.expressions?.length ?? 0 }} 条）</summary>
-                <div class="expr-panel mt-sm">
-                  <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
-                  <div v-if="!draft?.expressions?.length" class="note">当前无根关系。</div>
-                </div>
-              </details>
+            <label v-if="reviewGroups.length" class="row">
+              复核范围
+              <select v-model="reviewGroup" aria-label="复核范围">
+                <option :value="-1">完整论证图</option>
+                <option v-for="(group, index) in reviewGroups" :key="index" :value="index">
+                  结构 {{ index + 1 }} · {{ group.length }} 条根关系
+                </option>
+              </select>
+            </label>
+            <template v-if="reviewGroups[reviewGroup]">
+              <p class="note">当前为分组预览，图示确认针对完整裁定稿。</p>
+              <AdjudicationEvidence v-for="(expression, i) in reviewGroups[reviewGroup]" :key="i"
+                :expression="expression" :labels="graphLabels" :selected="selectedSegment?.ordinal" @select="locateEvidence"/>
             </template>
-          </ReviewStatusPanel>
-        </section>
-      </div>
+            <GraphCanvas
+              v-else
+              :graph="draft?.graph"
+              :highlight="highlightRelation"
+              :selected-segment-id="selectedSegmentId"
+              @select-segment="(id) => (selectedSegmentId = id)"
+              @select-relation="(ids) => (highlightRelation = ids[0] ?? null)"
+            />
+            <div class="legend">
+              <span class="legend-item"><span class="legend-dot sym-S">●</span><b>S</b>支持</span>
+              <span class="legend-item"><span class="legend-dot sym-A">○</span><b>A</b>反对</span>
+              <span class="legend-item"><span class="legend-dot sym-J">+</span><b>J</b>组合</span>
+              <span class="legend-item"><span class="legend-dot sym-M">+</span><b>M</b>匹配</span>
+              <span class="legend-item"><span class="legend-dot sym-I">/</span><b>I</b>同一</span>
+            </div>
+
+            <div v-if="selectedSegment" class="info-box mt graph-selected-seg">
+              <div class="row tight">
+                <b class="mono" style="color: var(--accent)">所选命题 · P{{ selectedSegment.ordinal }}</b>
+                <LabelBadge :code="currentElement(selectedSegment.segmentId)?.labelCode" />
+                <span class="note">{{ elementSourceText(selectedSegment.segmentId) }}</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn-mini" @click="tab = 'element'; focusSegmentRow(selectedSegment.segmentId)">前往要素裁定定位</button>
+              </div>
+              <p class="selected-seg-quote mt-sm">{{ selectedSegment.quote }}</p>
+            </div>
+            <p v-else class="note mt-sm">点击上方论证图中的命题节点，可在此核对对应原文片段与当前裁定标签。</p>
+          </section>
+        </template>
+        <template #right>
+          <section class="card">
+            <div class="card-head">
+              <h2>{{ task.kind === 'DEMO' ? '示范稿核验清单' : '最终确认核验清单' }}</h2>
+            </div>
+
+            <ReviewStatusPanel
+              :task-id="taskId"
+              :task-kind="task.kind"
+              :decided-element-count="decidedElementCount"
+              :total-segments="segments.length"
+              :has-round-or-open-relations="Boolean(draft?.comparisonRoundId || openRelationCount > 0)"
+              :open-relation-count="openRelationCount"
+              :warnings="draft?.warnings ?? []"
+              :unresolved-reviews="unresolved"
+              :resolved-reviews="resolvedCount"
+              :round-blocked="Boolean(draft?.comparisonRoundId && roundEditBlocked)"
+              :waiting-for-round="task.kind === 'FORMAL' && !draft?.comparisonRoundId"
+              :allow-graph="canConfirmGraph"
+              :allow-final="canFinalize"
+              :graph-confirmed="Boolean(draft?.graphConfirmed)"
+              :busy="busy"
+              :current-final-id="task.currentFinalId"
+              :published-demo-id="task.publishedDemoId"
+              :demo-prepared-id="task.demoPreparedId"
+              @go-tab="(nextTab) => (tab = nextTab)"
+              @confirm-graph="confirmGraph"
+              @finalize="finalize"
+            >
+              <template #after-actions>
+                <details class="final-expr-details mt">
+                  <summary>形式化表达式（{{ draft?.expressions?.length ?? 0 }} 条）</summary>
+                  <div class="expr-panel mt-sm">
+                    <code v-for="(expression, index) in draft?.expressions" :key="index">{{ expression }}</code>
+                    <div v-if="!draft?.expressions?.length" class="note">当前无根关系。</div>
+                  </div>
+                </details>
+              </template>
+            </ReviewStatusPanel>
+          </section>
+        </template>
+      </AdjudicationPanes>
     </template>
 
     <!-- 5. 专家复核 -->
@@ -1743,6 +1833,7 @@ onMounted(loadAll)
     <div class="row mt">
       <router-link class="btn btn-ghost sm" :to="`/tasks/${taskId}/result`">查看成果与导出</router-link>
       <router-link class="btn btn-ghost sm" to="/tasks">返回任务列表</router-link>
+    </div>
     </div>
   </template>
   </div>
@@ -1908,8 +1999,6 @@ onMounted(loadAll)
 .element-comparison .row-agreed td { opacity: 0.92; }
 .element-comparison .row-active { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-bg); }
 .element-comparison .row-active td { opacity: 1; }
-.relation-target-item.is-open { border-left: 3px solid var(--warn); padding-left: 14px; }
-.relation-target-item.is-active { background: var(--surface-2); border-radius: var(--radius-xs); padding-inline: 14px; }
 .seg-jump-pill {
   padding: 1px 7px;
   border: 1px solid var(--accent-line);
@@ -1955,14 +2044,6 @@ onMounted(loadAll)
 .adjudication-page :deep(.adj-line) { flex-wrap: wrap; gap: 12px; font-size: 15px; }
 .adjudication-page :deep(.expr-panel code) { font-size: 15px; }
 .adjudication-page :deep(.checklist) { font-size: 15px; line-height: 1.75; }
-.relation-target-item {
-  padding: 18px 0;
-  border-top: 1px solid var(--line);
-}
-.relation-target-item:first-of-type {
-  border-top: 0;
-  padding-top: 4px;
-}
 .relation-target-head {
   display: flex;
   align-items: center;
@@ -2163,4 +2244,101 @@ onMounted(loadAll)
   .element-comparison td { grid-column: 1; }
   .adjudication-page :deep(.tbl th), .adjudication-page :deep(.tbl td) { word-break: normal; overflow-wrap: anywhere; }
 }
+
+.adjudication-page {
+  --accent:#154f42;
+  --accent-bg:#eaf4ee;
+  --line:#dce6de;
+  --radius:16px;
+  --radius-sm:9px;
+  color:#193a32;
+  background:white;
+  min-height:calc(100vh - 70px);
+}
+.ruling-hero.hero.page-head {
+  min-height:126px; margin:0; padding:22px 2.6%; gap:24px;
+  background:linear-gradient(110deg,#fff 18%,#fbfaf6 48%,#edf4f0);
+}
+.ruling-hero h1 {
+  border-left:6px double #976139; padding-left:16px; flex:none;
+  font:600 37px/1.1 var(--font-serif); letter-spacing:.05em; color:#145043; margin:0;
+}
+.ruling-hero em {
+  font:500 32px/1.2 'Microsoft YaHei',sans-serif;
+  background:linear-gradient(var(--angle,155deg),#155043 45%,#a46232 64%);
+  background-clip:text; color:transparent;
+}
+.case-name { border-left:1px solid #d9ded5; padding-left:24px; min-width:0; overflow-wrap:anywhere; font-size:16px }
+.ruling-guide { margin-left:auto; flex:none; text-decoration:none; color:#154f42; background:#fff; padding:10px 16px; border:1px solid #d3dfd7; border-radius:24px; font-size:14px }
+.ruling-guide:hover { background:#eaf4ee }
+.ruling-body { padding:10px 2.6% 36px; max-width:1840px; margin:auto }
+.ruling-stages,.stage-list,.stage-list button { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.ruling-stages { margin:0 0 10px }
+.stage-list { gap:8px 22px; margin-right:auto }
+.stage-list button { background:none; border:none; border-bottom:2px solid transparent; padding:10px 0; color:#52675f; font-weight:600; cursor:pointer; gap:7px }
+.stage-list i { font:15px/28px Georgia; color:#93603b }
+.stage-list button[aria-selected=true],.stage-list button:hover:enabled { color:var(--accent); border-color:var(--accent) }
+.stage-list button[aria-selected=true] i { color:white; background:var(--accent); border-radius:50%; width:28px }
+.stage-list button:disabled { opacity:.5; cursor:not-allowed }
+.stage-list small { color:#95551f; background:#fff4de; padding:2px 5px; border-radius:6px }
+.ruling-body .card,.ruling-body .round-strip { border:1px solid var(--line); border-radius:18px; box-shadow:0 8px 26px #1a4b3210; padding:16px; background:white }
+.ruling-body .card + .card { margin-top:14px }
+.ruling-body .card-head { padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid #e7ede7; justify-content:space-between }
+.ruling-body .card-head h2 { font:600 18px/1.4 var(--font-serif); display:flex; align-items:center; gap:9px; margin:0; color:#13463a }
+.ruling-body .card-head h2::before { content:''; width:3px; height:15px; background:linear-gradient(#17584b 64%,white 64% 74%,#ad7440 74%) }
+.ruling-body :deep(.btn),.ruling-body :deep(.btn-mini) { border-radius:24px; transition:background .15s }
+.ruling-body :deep(.btn-primary) { background:var(--accent); color:white }
+.ruling-body :deep(.btn-primary:enabled:hover) { background:#24705e }
+.ruling-body :deep(.btn-mini:hover:enabled) { background:#e8f3ec; color:#144538 }
+.ruling-body .adj-context-strip { padding:0; border:0; justify-content:flex-end; margin-bottom:6px }
+.adj-technical[open] { flex-basis:100%; overflow-wrap:anywhere }
+.ruling-hero :deep(.margins) { mask-image:linear-gradient(90deg,transparent 36%,black 60%,black 82%,transparent 93%) }
+.adj-context-strip.compact:not(:has(details[open])) { margin:0; min-height:18px }
+.adj-context-strip.compact:not(:has(details[open])) summary { font-size:13px; padding:0 }
+.ruling-body .adj-context-strip.compact { align-items:center }
+.ruling-body .source-summary-strip { border-radius:12px }
+.ruling-body .element-comparison { border-radius:10px; max-height:60vh; overflow:auto }
+.element-comparison th { position:sticky; top:0; background:#f0f6f2; z-index:1 }
+.adj-technical summary { text-align:right }
+.ruling-body .source-passage { background:none; padding:4px 0; line-height:2.35; border:none }
+.ruling-body .boundary-marker { line-height:1.65; background:#eaf4ed; border:none; border-bottom:2px solid #42816a; color:#155042 }
+.ruling-body .boundary-marker.disputed { color:#8d4a19; background:#fff2df; border-color:#ac6a3b }
+.proposal,.target-choice { display:grid; gap:10px; margin:10px 0; padding:15px; width:100%; background:white; border-radius:12px; border:1px solid var(--line); color:inherit; text-align:left; overflow-wrap:anywhere }
+.proposal.picked,.target-choice[aria-pressed=true],.target-choice:hover { background:#eff6f1; border-color:#7aac95 }
+.proposal p { margin:0 }
+.target-choice { cursor:pointer; line-height:1.65 }
+.target-choice small { color:var(--ink-3) }
+.metric-block { margin-top:20px; padding-top:15px; border-top:1px solid var(--line) }
+.relation-source-actions li { background:#fafcfb; padding:14px; border-radius:12px; border:1px solid var(--line); flex-wrap:wrap }
+.ruling-body .relation-evidence-list li.is-selected-seg { background:#e4f1e9 }
+.ruling-body [role=tabpanel] { outline-offset:4px }
+@media(min-width:1051px) {
+  .ruling-body .adj-context-strip:not(.compact):not(:has(details[open])) {
+    position:sticky; top:70px; z-index:5; background:white; padding:6px 0;
+  }
+  .passage-card { min-height:max(495px,calc(100dvh - 366px)) }
+}
+@media(max-width:800px) {
+  .ruling-hero.hero.page-head { flex-wrap:wrap; padding:18px 14px; gap:14px }
+  .ruling-hero h1,.ruling-hero em { font-size:24px }
+  .ruling-hero h1 { padding-left:8px }
+  .ruling-guide { font-size:12px; padding:8px }
+  .case-name { order:3; width:100%; padding:0; border:none }
+  .ruling-body { padding:8px 12px 32px }
+  .stage-list { gap:4px 14px }
+  .ruling-body .card { padding:12px }
+  .adj-reason-inline { flex-wrap:wrap }
+}
+.ruling-body .segment-picker { box-shadow:none; max-height:55vh }
+.element-comparison.focused .tbl { display:block; width:100%; min-width:0; border:none }
+.focused .tbl thead,.focused .tbl tr:not(.row-active) { display:none }
+.focused .tbl tbody { display:block }
+.focused .tbl tr.row-active { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr)); gap:12px; box-shadow:none; outline:0; border-radius:12px; padding:10px }
+.focused .tbl tr.row-active td { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px; border:1px solid var(--line); border-radius:10px; min-width:0; overflow-wrap:anywhere; background:white }
+.focused .tbl tr.row-active td.element-source-cell { grid-column:auto; align-items:flex-start; flex-direction:column; background:#f7faf8 }
+.focused .tbl td[data-column]::before { display:block; content:attr(data-column); font-weight:600; color:#225343 }
+.focused .tbl .segment-quote { font:17px/1.8 var(--font-serif) }
+.focused .tbl .row { width:100% }
+.focused .tbl .relabel-select { width:100%; min-width:0 }
+@media(max-width:1050px) { .ruling-body .segment-picker { max-height:32vh; overflow:auto } }
 </style>

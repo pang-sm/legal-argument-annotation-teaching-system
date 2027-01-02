@@ -129,6 +129,21 @@ beforeEach(() => {
 })
 
 describe('裁定工作台交互与历史留痕', () => {
+  it('在分栏和整表间切换时保留选择的片段与未提交的理由', async () => {
+    const w = mount(AdjudicationView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await w.get('#choice-s2').trigger('click')
+    await w.get('#adj-reason-input').setValue('根据片段原文')
+    const toggle = () => w.findAll('button').find(b => ['逐片段裁定', '查看全部来源对照表'].includes(b.text()))!
+    await toggle().trigger('click')
+    expect(w.find('.segment-picker').exists()).toBe(false)
+    expect(w.get('tr.row-active').attributes('id')).toBe('adj-seg-row-s2')
+    await toggle().trigger('click')
+    expect(w.get('#choice-s2').attributes('aria-pressed')).toBe('true')
+    expect((w.get('#adj-reason-input').element as HTMLInputElement).value).toBe('根据片段原文')
+    w.unmount()
+  })
+
   it('清晰标示分歧片段、区分裁定者重标并展示裁定历史', async () => {
     const wrapper = mount(AdjudicationView, { global: { stubs: { RouterLink: true } } })
     await flushPromises()

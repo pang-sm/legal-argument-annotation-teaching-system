@@ -1,5 +1,32 @@
 export type RelationKind = 'S' | 'A' | 'J' | 'M' | 'I'
 
+/** Group root expressions by shared propositions, including indirect connections. */
+export function groupRelationRoots(expressions: string[], ordinals: Map<string, number>) {
+  const parent = expressions.map((_, i) => i)
+  const owners = new Map<number, number>()
+  function root(i: number): number {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]]
+      i = parent[i]
+    }
+    return i
+  }
+  expressions.forEach((expression, i) => {
+    for (const ordinal of extractRelationOrdinals(expression, ordinals)) {
+      const previous = owners.get(ordinal)
+      if (previous == null) owners.set(ordinal, i)
+      else parent[root(i)] = root(previous)
+    }
+  })
+  const groups = new Map<number, string[]>()
+  expressions.forEach((expression, i) => {
+    const key = root(i)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(resolveRelationKey(expression, ordinals))
+  })
+  return [...groups.values()]
+}
+
 export const relationKindLabels: Record<RelationKind, string> = {
   S: '支持',
   A: '反对',
@@ -54,7 +81,7 @@ export function resolveRelationKey(
   })
 }
 
-function parseRelationAst(
+export function parseRelationAst(
   input: string,
   ordinalBySegmentId: Map<string, number>
 ): ParsedNode | null {

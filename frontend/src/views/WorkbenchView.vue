@@ -532,7 +532,7 @@ onMounted(loadAll)
         <strong :title="task.name">{{ task.name }}</strong>
         <small>{{ task.kind === 'DEMO' ? '示范任务' : '正式任务' }}　/　{{ task.documentTitle }}</small>
       </div>
-      <router-link class="guide" :to="stage === 'segment' ? segmentationGuideLink : '/guide?version=' + task.guideVersionId">标注指南　{{ task.guideVersionCode }} ↗</router-link>
+      <router-link class="guide" target="_blank" rel="noopener" :to="stage === 'segment' ? segmentationGuideLink : '/guide?version=' + task.guideVersionId">标注指南　{{ task.guideVersionCode }} ↗</router-link>
     </HomeHero>
     <div class="bench-wrap">
     <div v-if="!task.canAnnotate" class="empty">
@@ -769,7 +769,7 @@ onMounted(loadAll)
                     <LabelBadge :code="activeDefinitionLabel.code" />
                     <b>{{ extractLabelName(activeDefinitionLabel) }}</b>
                     <span v-if="activeDefinitionSection" class="note">{{ activeDefinitionSection }}</span>
-                    <router-link v-if="activeDefinitionGuideLink" class="mini-link" :to="activeDefinitionGuideLink">查阅指南章节 ↗</router-link>
+                    <router-link v-if="activeDefinitionGuideLink" class="mini-link" target="_blank" rel="noopener" :to="activeDefinitionGuideLink">查阅指南章节 ↗</router-link>
                     <span class="spacer"></span>
                     <span v-if="isPreviewingOtherLabel" class="pill pill-demo">正在预览释义 · 回车或点击应用</span>
                     <span v-else class="pill pill-formal">当前已选</span>

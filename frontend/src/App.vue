@@ -17,7 +17,7 @@ const showShell = computed(() => route.name !== 'login' && route.name !== 'landi
 const isTaskList = computed(() => route.name === 'tasks')
 const isDocuments = computed(() => route.name === 'documents')
 const isWorkbench = computed(() => route.name === 'workbench')
-const useHomeChrome = computed(() => route.name === 'home' || isTaskList.value || isDocuments.value || isWorkbench.value)
+const useHomeChrome = computed(() => route.name === 'home' || route.name === 'guide' || isTaskList.value || isDocuments.value || isWorkbench.value)
 const taskIdentity = computed(() => JSON.stringify([session.user?.userId, session.user?.roles]))
 const isWideWorkspace = computed(() => route.name === 'adjudication')
 

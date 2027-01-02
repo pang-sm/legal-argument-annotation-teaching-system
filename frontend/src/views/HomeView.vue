@@ -183,13 +183,15 @@ onBeforeUnmount(() => { generation++ })
         <aside>
           <h2>快捷入口</h2>
           <div class="ribbons">
-            <router-link v-for="entry in quickLinks.slice(0, 3)" :key="entry.to" :to="entry.to" @click="visit(entry.to)">
+            <router-link v-for="entry in quickLinks.slice(0, 3)" :key="entry.to" :to="entry.to"
+              :target="entry.to === '/guide' ? '_blank' : undefined" rel="noopener" @click="visit(entry.to)">
               <HomeIcon :name="entry.icon" /><span class="arrow">↗</span>
               <span>{{ entry.title }}<small>{{ entry.hint }}</small></span>
             </router-link>
           </div>
           <div v-if="quickLinks.length > 3" class="extra">
-            <router-link v-for="entry in quickLinks.slice(3)" :key="entry.to" :to="entry.to" @click="visit(entry.to)">{{ entry.title }} ↗</router-link>
+            <router-link v-for="entry in quickLinks.slice(3)" :key="entry.to" :to="entry.to"
+              :target="entry.to === '/guide' ? '_blank' : undefined" rel="noopener" @click="visit(entry.to)">{{ entry.title }} ↗</router-link>
           </div>
           <h2>最近访问</h2>
           <p v-if="!recent.length" class="note">从首页打开的页面会显示在这里。</p>

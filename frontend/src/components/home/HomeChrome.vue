@@ -55,6 +55,7 @@ function apply() {
       <div v-for="group in groups" :key="group.label">
         <small>{{ group.label }}</small>
         <router-link v-for="item in group.items" :key="item.to" :to="item.to" :aria-label="item.label"
+          :target="item.to === '/guide' && !item.active ? '_blank' : undefined" rel="noopener"
           :title="item.label" :aria-current="item.active ? 'page' : undefined" @click="open = false">
           <HomeIcon :name="item.icon" /><span>{{ item.label }}</span>
         </router-link>
